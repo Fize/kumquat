@@ -58,63 +58,6 @@ func (s *AuthService) Login(ctx context.Context, username, password string) (str
 	return token, user, nil
 }
 
-// Register user registration (using transaction)
-func (s *AuthService) Register(ctx context.Context, username, email, password, nickname string) (*model.User, error) {
-	// Pre-check
-	exists, err := s.repo.ExistsByUsername(ctx, username)
-	if err != nil {
-		return nil, apperr.WrapCode(apperr.CodeInternal, err)
-	}
-	if exists {
-		log.WarnContext(ctx, "register failed: username exists", "username", username)
-		return nil, apperr.New(apperr.CodeUsernameExists, "")
-	}
-
-	exists, err = s.repo.ExistsByEmail(ctx, email)
-	if err != nil {
-		return nil, apperr.WrapCode(apperr.CodeInternal, err)
-	}
-	if exists {
-		log.WarnContext(ctx, "register failed: email exists", "email", email)
-		return nil, apperr.New(apperr.CodeEmailExists, "")
-	}
-
-	var user model.User
-	var role model.Role
-
-	// Create user in transaction
-	err = repository.WithTransaction(s.db, ctx, func(tx *gorm.DB) error {
-		// Query default role
-		if err := tx.Where("name = ?", model.RoleGuest).First(&role).Error; err != nil {
-			log.ErrorContext(ctx, "register failed: default role not found", "err", err)
-			return err
-		}
-
-		user = model.User{
-			Username: username,
-			Email:    email,
-			Nickname: nickname,
-			RoleID:   role.ID,
-		}
-		user.SetPassword(password)
-
-		if err := tx.Create(&user).Error; err != nil {
-			log.ErrorContext(ctx, "register failed: create user error", "err", err, "username", username)
-			return err
-		}
-
-		return nil
-	})
-
-	if err != nil {
-		return nil, apperr.WrapCode(apperr.CodeInternal, err)
-	}
-
-	user.Role = role
-	log.InfoContext(ctx, "user registered", "user_id", user.ID, "username", username, "email", email)
-	return &user, nil
-}
-
 // ChangePassword changes password
 func (s *AuthService) ChangePassword(ctx context.Context, userID uint, oldPassword, newPassword string) error {
 	user, err := s.repo.GetByID(ctx, userID)

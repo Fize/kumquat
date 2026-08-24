@@ -15,15 +15,6 @@ type LoginRequest struct {
 	Password string `json:"password" binding:"required" example:"admin123"`
 }
 
-// RegisterRequest represents registration request
-// swagger:model
-type RegisterRequest struct {
-	Username string `json:"username" binding:"required,min=3,max=32" example:"john_doe"`
-	Email    string `json:"email" binding:"required,email" example:"john@example.com"`
-	Password string `json:"password" binding:"required,min=6,max=32" example:"password123"`
-	Nickname string `json:"nickname" example:"John"`
-}
-
 // ChangePasswordRequest represents change password request
 // swagger:model
 type ChangePasswordRequest struct {
@@ -33,7 +24,7 @@ type ChangePasswordRequest struct {
 
 // AuthController handles authentication (manual routing, not using RestfulAPI)
 type AuthController struct {
-	authService   *service.AuthService
+	authService    *service.AuthService
 	authMiddleware *middleware.AuthMiddleware
 }
 
@@ -47,7 +38,6 @@ func (h *AuthController) SetupRoutes(api *gin.RouterGroup) {
 	auth := api.Group("/auth")
 	{
 		auth.POST("/login", h.Login)
-		auth.POST("/register", h.DoRegister)
 		protected := auth.Group("")
 		protected.Use(h.authMiddleware.Auth())
 		{
@@ -86,39 +76,6 @@ func (h *AuthController) Login(c *gin.Context) {
 	}
 	log.InfoContext(c.Request.Context(), "user logged in", "user_id", user.ID, "username", user.Username)
 	utils.Success(c, gin.H{"token": token, "user": user.ToResponse()})
-}
-
-// DoRegister handles user registration
-// @Summary User registration
-// @Description Register a new user account with default role guest
-// @Tags auth
-// @Accept json
-// @Produce json
-// @Param request body RegisterRequest true "registration request"
-// @Success 200 {object} map[string]interface{} "{\"code\":0,\"data\":{user}}"
-// @Failure 400 {object} map[string]interface{} "{\"code\":400,\"message\":\"...\"}"
-// @Failure 409 {object} map[string]interface{} "{\"code\":409,\"message\":\"username or email already exists\"}"
-// @Router /auth/register [post]
-func (h *AuthController) DoRegister(c *gin.Context) {
-	var req struct {
-		Username string `json:"username" binding:"required,min=3,max=32"`
-		Email    string `json:"email" binding:"required,email"`
-		Password string `json:"password" binding:"required,min=6,max=32"`
-		Nickname string `json:"nickname"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		log.WarnContext(c.Request.Context(), "register request validation failed", "err", err)
-		utils.BadRequest(c, err.Error())
-		return
-	}
-	user, err := h.authService.Register(c.Request.Context(), req.Username, req.Email, req.Password, req.Nickname)
-	if err != nil {
-		log.WarnContext(c.Request.Context(), "register failed", "username", req.Username, "err", err)
-		utils.Conflict(c, err.Error())
-		return
-	}
-	log.InfoContext(c.Request.Context(), "user registered", "user_id", user.ID, "username", user.Username)
-	utils.Success(c, user.ToResponse())
 }
 
 // Me retrieves current user info
