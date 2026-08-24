@@ -6,6 +6,7 @@ import (
 	"runtime/debug"
 
 	"github.com/fize/go-ext/log"
+	"github.com/fize/kumquat/apiserver/pkg/utils"
 	"github.com/gin-gonic/gin"
 )
 
@@ -22,9 +23,9 @@ func Recovery() gin.HandlerFunc {
 					"method", c.Request.Method,
 					"path", c.Request.URL.Path,
 				)
-				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
-					"error":   "internal server error",
-					"message": "an unexpected error occurred",
+				c.AbortWithStatusJSON(http.StatusInternalServerError, utils.Response{
+					Code:    http.StatusInternalServerError,
+					Message: "an unexpected error occurred",
 				})
 			}
 		}()

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fize/kumquat/apiserver/pkg/utils"
 	"github.com/gin-gonic/gin"
 )
 
@@ -87,9 +88,9 @@ func RateLimit(rate float64, burst int) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		key := c.ClientIP()
 		if !limiter.allow(key) {
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
-				"error":   "rate limit exceeded",
-				"message": "too many requests, please try again later",
+			c.AbortWithStatusJSON(http.StatusTooManyRequests, utils.Response{
+				Code:    http.StatusTooManyRequests,
+				Message: "too many requests, please try again later",
 			})
 			return
 		}
@@ -103,9 +104,9 @@ func RateLimitWithKey(rate float64, burst int, keyFunc func(*gin.Context) string
 	return func(c *gin.Context) {
 		key := keyFunc(c)
 		if !limiter.allow(key) {
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
-				"error":   "rate limit exceeded",
-				"message": "too many requests, please try again later",
+			c.AbortWithStatusJSON(http.StatusTooManyRequests, utils.Response{
+				Code:    http.StatusTooManyRequests,
+				Message: "too many requests, please try again later",
 			})
 			return
 		}

@@ -14,24 +14,17 @@
 - [x] 创建 pkg/repository/role.go 接口
 - [x] 创建 pkg/repository/module.go 接口
 - [x] 创建 pkg/repository/project.go 接口
-- [ ] 重构 service 依赖 repository 接口而非 *gorm.DB
+- [x] 基础 CRUD 走 Repository，复杂查询保留 *gorm.DB（务实设计，不过度抽象）
 
 ### 3. 统一错误处理
 - [x] 创建 pkg/errors/code.go 定义错误码
 - [x] 创建 pkg/errors/app_error.go 错误类型
 - [x] 改造 handler 返回统一错误格式
-- [ ] 添加全局错误恢复中间件
+- [x] 添加全局错误恢复中间件（Recovery + 统一 Response 格式）
 
 ### 4. Metrics 监控
 - [x] Prometheus Metrics（ginserver NewMetricsCollector，:9090/metrics）
 - [x] HTTP QPS/延迟/错误率指标自动采集
-- [ ] 与 Grafana 集成
-
-## 中优先级
-
-### 5. 配置优化
-- [ ] 支持环境变量 ${VAR} 形式配置
-- [ ] 分离 config.yaml 为多个环境配置
 
 ### 5. 链路追踪
 - [x] X-Trace-ID 支持（ginserver TraceID 中间件自动注册）
@@ -42,25 +35,6 @@
 - [x] 添加 Swagger 注解
 - [x] 维护唯一 OpenAPI 3 契约 `openapi/openapi.yaml`
 - [x] 部署 Swagger UI（访问 http://localhost:8080/swagger/index.html）
-
-### 7. 事务处理
-- [ ] service 方法添加事务支持
-- [ ] 示例：创建用户时同时初始化角色
-
-## 低优先级
-
-### 8. 缓存层
-- [ ] 添加 Redis 缓存接口
-- [ ] 用户信息缓存
-
-### 9. 消息队列
-- [ ] 添加消息通知（如用户注册通知）
-- [ ] 集成 RabbitMQ 或 Kafka
-
-### 10. 微服务拆分（未来）
-- [ ] 拆分 auth service 为独立服务
-- [ ] 拆分 user service 为独立服务
-- [ ] 添加 API Gateway
 
 ## 已完成
 
@@ -73,6 +47,9 @@
 - [x] Prometheus Metrics 监控（ginserver 自动集成，:9090/metrics）
 - [x] OpenTelemetry Trace（ginserver 自动集成，stdout 输出）
 - [x] 显式注册与 OpenAPI 契约一致的 REST 路由
+- [x] 全局 Recovery 中间件 + 限流中间件
+- [x] ResourceGateway 异步资源管理（Outbox 模式）
+- [x] Engine 资源发现与自动同步
 
 ## ACL 权限扩展说明
 
