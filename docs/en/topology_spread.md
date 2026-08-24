@@ -39,12 +39,26 @@ metadata:
 
 2. Set the total replica count on the Application (`spec.replicas`).
 
+## Application-Level Scheduling Strategy Control
+
+- The scheduler uses the `Spread` strategy by default to distribute replicas across available clusters.
+- You can explicitly control the scheduling strategy for a specific Application using the `apps.kumquat.io/scheduler-strategy` annotation (`Spread` or `SingleCluster`):
+
+```yaml
+apiVersion: apps.kumquat.io/v1alpha1
+kind: Application
+metadata:
+  name: my-app
+  annotations:
+    apps.kumquat.io/scheduler-strategy: SingleCluster  # or Spread
+spec:
+  replicas: 6
+  # ...
+```
+
 ## Current Limitations
 
-- Kumquat Engine currently does **not** expose a per-Application switch to enable the `Spread` strategy.
-- The `Spread` strategy and the `TopologySpread` score plugin are scheduler-internal configuration. Enabling/changing them requires a custom manager configuration/build.
-
-If you need multi-zone distribution today, a practical workaround is to split workloads into multiple Applications and use `spec.clusterAffinity` to target clusters by zone labels.
+- The `TopologySpread` score plugin is internal scheduler configuration. Enabling or changing it requires custom manager configuration.
 
 ## How Topology Spread Scoring Works
 

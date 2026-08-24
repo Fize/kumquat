@@ -9,9 +9,9 @@ import (
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 func TestUpdateAddonStatus(t *testing.T) {
@@ -25,13 +25,13 @@ func TestUpdateAddonStatus(t *testing.T) {
 		wantIdx  int
 	}{
 		{
-			name:    "empty statuses - add new",
+			name:     "empty statuses - add new",
 			statuses: []storagev1alpha1.AddonStatus{},
-			addon:   "test-addon",
-			state:   "Applied",
-			message: "success",
-			wantLen: 1,
-			wantIdx: 0,
+			addon:    "test-addon",
+			state:    "Applied",
+			message:  "success",
+			wantLen:  1,
+			wantIdx:  0,
 		},
 		{
 			name: "existing status - update",

@@ -701,7 +701,7 @@ spec:
     - name: kruise-rollout
       enabled: true
       config:
-        chartVersion: "0.5.0"  # 可选，指定 chart 版本
+        chartVersion: "0.6.2"  # 可选，指定 chart 版本
 ```
 
 ### 发布策略
@@ -964,7 +964,7 @@ spec:
     - name: kruise-rollout
       enabled: true
       config:
-        chartVersion: "0.5.0"
+        chartVersion: "0.6.2"
 
 ---
 # 场景 3: Edge 集群运行业务应用
@@ -1001,7 +1001,7 @@ spec:
 
 | 配置键 | 描述 | 默认值 |
 |-------|------|--------|
-| `chartVersion` | kruise-rollout chart 版本 | `0.5.0` |
+| `chartVersion` | kruise-rollout chart 版本 | `0.6.2` |
 | `chartRepoURL` | Helm Chart 仓库地址 | 官方仓库 |
 | `chartName` | Chart 名称 | `kruise-rollout` |
 | `valuesConfigMap` | 自定义 Helm values 的 ConfigMap | - |
@@ -1144,8 +1144,8 @@ spec:
 
 | 配置键 | 描述 | 默认值 |
 |-------|------|--------|
-| `vmChartVersion` | VictoriaMetrics chart 版本 | `0.33.0` |
-| `vmAgentChartVersion` | vmagent chart 版本 | `0.34.0` |
+| `vmChartVersion` | VictoriaMetrics chart 版本 | `0.35.0` |
+| `vmAgentChartVersion` | vmagent chart 版本 | `0.36.0` |
 | `vmStorageClass` | VictoriaMetrics 持久化存储类 | 无（不持久化） |
 | `vmStorageSize` | 持久化存储大小 | `16Gi` |
 | `vmValuesConfigMap` | 自定义 Helm values 的 ConfigMap 名称 | - |

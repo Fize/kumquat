@@ -34,7 +34,7 @@ spec:
   # 工作负载类型
   workload:
     apiVersion: apps/v1
-    kind: Deployment  # 支持: Deployment, StatefulSet, Job, CronJob
+    kind: Deployment  # 支持: Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob
   
   # 标签选择器
   selector:
@@ -149,12 +149,23 @@ status:
     replicas: 3
     readyReplicas: 3
     availableReplicas: 3
+    # 金丝雀发布状态（若启用了 RolloutStrategy）
+    rollout:
+      phase: Succeeded
+      currentStep: 2
+      currentStepWeight: 100
+      readyReplicas: 3
   - clusterName: cluster-b
     phase: Progressing
     replicas: 3
     readyReplicas: 2
     availableReplicas: 2
     message: "Waiting for rollout to finish"
+    rollout:
+      phase: Progressing
+      currentStep: 1
+      currentStepWeight: 50
+      readyReplicas: 2
   
   # 状态条件
   conditions:
@@ -172,7 +183,7 @@ status:
 
 | 字段 | 类型 | 必填 | 描述 |
 |------|------|------|------|
-| `workload` | WorkloadGVK | 是 | 工作负载类型 (apiVersion + kind) |
+| `workload` | WorkloadGVK | 是 | 工作负载类型 (apiVersion + kind，支持 Deployment/StatefulSet/DaemonSet/ReplicaSet/Job/CronJob) |
 | `replicas` | *int32 | 否 | 期望的总副本数 |
 | `selector` | *LabelSelector | 否 | Pod 选择器 |
 | `template` | RawExtension | 否 | Pod 模板（任意 K8s 资源模板） |
@@ -183,6 +194,19 @@ status:
 | `clusterTolerations` | []Toleration | 否 | 集群容忍 |
 | `overrides` | []PolicyOverride | 否 | 集群特定配置覆盖 |
 | `resiliency` | *ResiliencyPolicy | 否 | 弹性策略 (PDB) |
+| `rolloutStrategy` | *RolloutStrategy | 否 | 跨集群渐进式发布策略 (Canary / BlueGreen / ABTest) |
+
+### RolloutStrategy 结构
+
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| `type` | RolloutType | 发布类型 (`Canary`, `BlueGreen`, `ABTest`) |
+| `canary` | *CanaryStrategy | 金丝雀发布步骤与跨集群分布配置 |
+| `blueGreen` | *BlueGreenStrategy | 蓝绿发布服务与切换延迟配置 |
+| `abTest` | *ABTestStrategy | A/B 测试基线与候选集群配置 |
+| `clusterOrder` | *ClusterOrder | 集群发布顺序 (`Sequential` 或 `Parallel`) |
+| `paused` | bool | 是否暂停发布 |
+| `rollback` | bool | 是否回滚到上一版本 |
 
 ### PolicyOverride 结构
 
@@ -406,8 +430,8 @@ status:
 | 字段 | 类型 | 必填 | 描述 |
 |------|------|------|------|
 | `connectionMode` | string | 否 | 连接模式: Hub 或 Edge，默认 Hub |
-| `apiServer` | string | 否 | Kubernetes API Server 地址 |
-| `secretRef` | *LocalObjectReference | Hub 模式需要 | 凭证 Secret 引用 |
+| `apiServer` | string | 否 | Kubernetes API Server 地址。若连接 Hub 集群自身，可填 `in-cluster://` |
+| `secretRef` | *LocalObjectReference | 条件必填 | 凭证 Secret 引用。CEL 规则要求：在 Hub 模式下若 `apiServer != 'in-cluster://'` 则必须提供 |
 | `taints` | []Taint | 否 | 集群污点 |
 | `addons` | []ClusterAddon | 否 | Addon 配置 |
 
@@ -437,7 +461,7 @@ data:
 
 #### Hub 模式
 
-Manager 直接连接集群，需要提供凭证：
+Manager 直接连接集群，需要提供凭证（连接 Hub 本地集群时可使用 `apiServer: in-cluster://` 并省略 `secretRef`）：
 
 ```yaml
 apiVersion: storage.kumquat.io/v1alpha1
@@ -526,10 +550,13 @@ spec:
           memory: 128Mi
 
 status:
-  # 已应用的集群
+  # 已成功应用的集群
   appliedClusters:
   - cluster-a
   - cluster-b
+  
+  # 下发失败的集群列表及原因
+  failedClusters: []
   
   # 状态条件
   conditions:
@@ -545,7 +572,15 @@ status:
 |------|------|------|------|
 | `name` | string | 否 | 命名空间名称，默认使用 Workspace 名称 |
 | `clusterSelector` | *LabelSelector | 否 | 选择目标集群 |
-| `resourceConstraints` | *WorkspaceConstraints | 否 | 资源约束配置 |
+| `resourceConstraints` | *WorkspaceConstraints | 否 | 资源约束配置（Quota 及 LimitRange） |
+
+### Status 字段说明
+
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| `appliedClusters` | []string | 成功下发命名空间与配额的集群名称列表 |
+| `failedClusters` | []ClusterError | 下发失败的集群及错误详情（包含 `name`, `message`, `lastTransitionTime`） |
+| `conditions` | []Condition | 状态条件列表 |
 
 ### 使用示例
 
@@ -567,6 +602,20 @@ spec:
         requests.memory: "100Gi"
         pods: "500"
 ```
+
+---
+
+## 北向 REST API 体系
+
+除了底层的 Kubernetes CRD 声明式接口之外，Kumquat 还通过 `apiserver` 组件向上层平台、CLI (`kumctl`) 以及开发者提供了一整套**北向 HTTP REST API**：
+
+- **认证与用户**：`/api/v1/auth/login`, `/api/v1/auth/me`, `/api/v1/users`, `/api/v1/roles`
+- **层级租户模型**：`/api/v1/modules`（树形模块管理）, `/api/v1/projects`（项目归属）
+- **多集群资源管控**：`/api/v1/workspaces`, `/api/v1/applications`, `/api/v1/clusters`
+- **异步操作与幂等追溯**：`/api/v1/operations/{id}`（支持通过 `Idempotency-Key` 保证写入幂等与异步任务追踪）
+
+完整的 REST API 契约定义与入参出参结构，请查阅 OpenAPI 规范文件：
+- [`apiserver/openapi/openapi.yaml`](../../apiserver/openapi/openapi.yaml)
 
 ---
 

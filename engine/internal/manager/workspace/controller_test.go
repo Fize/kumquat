@@ -184,7 +184,7 @@ func TestWorkspaceReconciler_PartialFailure(t *testing.T) {
 		Spec: storagev1alpha1.ManagedClusterSpec{
 			ConnectionMode: storagev1alpha1.ClusterConnectionModeHub,
 			APIServer:      "https://localhost:6443",
-			SecretRef: &corev1.LocalObjectReference{Name: "cluster-a-secret"},
+			SecretRef:      &corev1.LocalObjectReference{Name: "cluster-a-secret"},
 		},
 	}
 

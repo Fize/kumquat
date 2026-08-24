@@ -76,7 +76,7 @@ The Scheduler adopts a plugin-based architecture similar to Kubernetes Scheduler
 | Affinity | Filter/Score | Filter by required affinity, score by preferred affinity |
 | TaintToleration | Filter | Check if cluster taints are tolerated by application |
 | Capacity | Filter | Check if cluster has sufficient resources |
-| VolumeRestriction | Filter | Check if cluster supports required storage types |
+| VolumeRestriction | Filter | For workloads with PVCs, locks scheduling to existing clusters during re-scheduling/scaling |
 | Resource | Score | Score by resource utilization (LeastAllocated/MostAllocated strategies) |
 | TopologySpread | Score | Prefer topology domains with fewer replicas (optional, disabled by default) |
 
@@ -120,7 +120,7 @@ TunnelServer provides reverse tunnel connections for Edge clusters.
 2. Manager verifies Agent identity (Bootstrap Token or SA Token)
 
 3. After connection established, Agent maintains heartbeat
-   Agent ────heartbeat (30s)────► Manager
+   Agent ────heartbeat (60s)────► Manager
 
 4. When Manager needs to access Edge cluster, requests are forwarded through Tunnel
    Manager ────API Request────► Tunnel ────► Agent ────► Local API Server

@@ -43,8 +43,10 @@ helm install engine-manager ../charts/manager -n kumquat-system --create-namespa
 
 # 部署 Agent
 helm install engine-agent ../charts/agent -n kumquat-system \
-  --set hub.url=<hub-url> \
-  --set clusterName=<cluster-name>
+  --set clustername=<cluster-name> \
+  --set manager.master=<hub-api-url> \
+  --set manager.tunnel=<hub-tunnel-url> \
+  --set manager.existingSecret=<bootstrap-secret-name>
 ```
 
 ## E2E 测试

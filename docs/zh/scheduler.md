@@ -24,7 +24,7 @@ Kumquat Engine 调度器采用插件化架构，类似于 Kubernetes 调度框�
 | **Affinity** | 亲和性匹配 | 根据 `clusterAffinity.requiredDuringSchedulingIgnoredDuringExecution` 筛选 |
 | **TaintToleration** | 污点容忍 | 检查集群污点是否被应用的容忍规则接受 |
 | **Capacity** | 资源检查 | 检查集群剩余资源是否满足工作负载需求 |
-| **VolumeRestriction** | 存储限制 | 检查集群是否支持所需的存储类型 |
+| **VolumeRestriction** | 存储拓扑限制 | 针对使用 PVC 的应用，在重调度与扩缩容时锁定既有集群拓扑，防止数据跨集群漂移 |
 
 ### 2. 评分阶段 (Score)
 

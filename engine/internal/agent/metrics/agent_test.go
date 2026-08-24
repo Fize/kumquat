@@ -10,9 +10,9 @@ import (
 
 func TestRecordHeartbeat(t *testing.T) {
 	tests := []struct {
-		name     string
-		result   string
-		latency  time.Duration
+		name    string
+		result  string
+		latency time.Duration
 	}{
 		{
 			name:    "successful heartbeat",

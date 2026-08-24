@@ -19,72 +19,65 @@ Kumquat Engine 支持两种集群连接模式：
 
 ## 连接流程
 
-1. **Agent 启动**：Agent 读取配置，准备连接到 Manager
-2. **建立连接**：Agent 向 Manager 的 `/connect` 端点发起 WebSocket 连接
-3. **身份验证**：Manager 验证 Agent 提供的认证凭据
-4. **维持心跳**：连接建立后，Agent 每 30 秒发送心跳
+1. **Agent 启动**：Agent 读取配置和 Secret 凭据，准备连接到 Manager
+2. **建立连接**：Agent 向 Manager 的 `/connect` 端点发起 WebSocket 隧道连接
+3. **身份验证**：Manager 验证 Agent 提供的 Bootstrap Token / ServiceAccount 凭据
+4. **维持心跳**：连接建立后，Agent 每 60 秒发送一次心跳保活
 5. **请求转发**：Manager 的 API 请求通过隧道转发到 Edge 集群
 
 ## 部署 Agent
 
 ### 前提条件
 
-- Hub 集群已部署 Kumquat Engine Manager
-- Edge 集群可访问 Manager 的 WebSocket 端口
-- 已准备好 Bootstrap Token 或 ServiceAccount Token
+- Hub 集群已部署 Kumquat Engine Manager 并生成证书
+- Edge 集群可访问 Manager 的 WebSocket 隧道端口
+- 已通过 Bootstrap 脚本在 Hub 与 Edge 生成凭证 Secret
 
 ### 使用 Helm 安装
 
 ```bash
-# 添加 Kumquat Engine Helm 仓库
-helm repo add kumquat https://fize.github.io/kumquat
-helm repo update
-
 # 创建命名空间
 kubectl create namespace kumquat-system
 
 # 安装 Agent
-helm install engine-agent kumquat/agent \
+helm install engine-agent ./charts/agent \
   --namespace kumquat-system \
-  --set manager.endpoint="wss://manager.example.com:8443" \
-  --set cluster.name="edge-cluster-01" \
-  --set auth.bootstrapToken="<bootstrap-token>"
+  --set clustername="edge-cluster-01" \
+  --set manager.master="https://HUB_API_SERVER:6443" \
+  --set manager.tunnel="wss://manager.example.com:8443" \
+  --set manager.existingSecret="engine-agent-bootstrap"
 ```
 
 ### Helm 配置参数
 
 ```yaml
 # values.yaml 示例
+# 集群名称（必须唯一，与 Hub 侧 ManagedCluster 资源名一致）
+clustername: "edge-cluster-01"
+heartbeatInterval: 1m
+
 manager:
-  # Manager 的 WebSocket 端点地址
-  endpoint: "wss://manager.example.com:8443"
+  # Hub API Server 地址
+  master: "https://HUB_API_SERVER:6443"
+  # Manager WebSocket 隧道端点
+  tunnel: "wss://manager.example.com:8443"
+  # 凭证 Secret 名称（包含 token, hub-ca.crt, tunnel-ca.crt）
+  existingSecret: "engine-agent-bootstrap"
+  tokenKey: token
+  hubCAKey: hub-ca.crt
+  tunnelCAKey: tunnel-ca.crt
 
-cluster:
-  # 集群名称（必须唯一）
-  name: "edge-cluster-01"
-  # 集群标签（用于调度）
-  labels:
-    env: production
-    region: edge-site-1
-    topology.kubernetes.io/zone: zone-a
+image:
+  repository: kumquat/engine
+  tag: latest
 
-auth:
-  # Bootstrap Token（用于初始认证）
-  bootstrapToken: ""
-  # 或使用已存在的 Secret
-  existingSecret: ""
-
-agent:
-  image:
-    repository: ghcr.io/fize/engine-agent
-    tag: latest
-  resources:
-    requests:
-      cpu: 100m
-      memory: 128Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
 ```
 
 ## 注册 Edge 集群
@@ -125,83 +118,60 @@ kubectl get managedcluster edge-cluster-01 -o yaml
 
 ```yaml
 status:
-  # 连接状态
-  connectionStatus: Connected
-  
-  # 就绪状态
-  ready: true
-  
-  # 最后心跳时间
-  lastHeartbeatTime: "2026-02-02T12:00:00Z"
+  # 集群状态 (Pending | Ready | Offline | Rejected)
+  state: Ready
   
   # Kubernetes 版本
-  version:
-    gitVersion: v1.28.0
+  kubernetesVersion: v1.28.0
   
-  # 可分配资源
-  allocatable:
-    cpu: "8"
-    memory: "32Gi"
-    pods: "110"
+  # Agent 版本
+  agentVersion: latest
   
-  # 已请求资源
-  requested:
-    cpu: "2"
-    memory: "8Gi"
+  # API Server URL (Agent 上报)
+  apiServerURL: https://kubernetes.default.svc:443
+  
+  # 最后保活心跳时间
+  lastKeepAliveTime: "2026-02-02T12:00:00Z"
+  
+  # 节点统计
+  nodeSummary:
+  - name: default
+    totalNum: 3
+    readyNum: 3
+  
+  # 资源统计
+  resourceSummary:
+  - name: default
+    allocatable:
+      cpu: "8"
+      memory: "32Gi"
+      pods: "110"
+    allocated:
+      cpu: "2"
+      memory: "8Gi"
   
   # 状态条件
   conditions:
   - type: Ready
     status: "True"
-  - type: AgentConnected
-    status: "True"
+    reason: ClusterHealthy
+    message: "Cluster is healthy and responding"
 ```
 
-## 认证方式
+## 认证与安全机制
 
-### Bootstrap Token
+### 远程 Agent Bootstrap 机制
 
-Bootstrap Token 用于 Agent 的初始认证，格式为 `<token-id>.<token-secret>`。
+Kumquat Engine 推荐使用外部管理的 Bootstrap 材料（详见 [Remote Agent Bootstrap 指南](../../charts/manager/REMOTE_BOOTSTRAP.md)）。
 
-在 Hub 集群创建 Bootstrap Token：
+通过 `./charts/manager/scripts/create-bootstrap-secrets.sh` 脚本可自动完成 Hub 侧与 Edge 侧的 Secret 初始化：
 
-```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: bootstrap-token-<token-id>
-  namespace: kube-system
-type: bootstrap.kubernetes.io/token
-data:
-  token-id: <base64-encoded-token-id>
-  token-secret: <base64-encoded-token-secret>
-  usage-bootstrap-authentication: dHJ1ZQ==
-```
+1. **Hub 侧 Token**：生成具有特定 cluster claim 的 Bootstrap Secret，赋予专属 RBAC 组（`system:bootstrappers:engine-agent:<cluster>`），仅能访问该集群对应的 `ManagedCluster` 资源。
+2. **Edge 侧凭证 Secret**：包含 `token`、`hub-ca.crt`、`tunnel-ca.crt`，保证 Agent 双向 TLS 连接的安全校验。
 
-### ServiceAccount Token（推荐用于生产）
+### Agent RBAC 权限（最小权限原则）
 
-初始注册后，建议切换到 ServiceAccount Token：
-
-```yaml
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: engine-agent
-  namespace: kumquat-system
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: engine-agent
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: cluster-admin
-subjects:
-- kind: ServiceAccount
-  name: engine-agent
-  namespace: kumquat-system
-```
+Agent 遵循最小权限原则，仅拥有 Engine 进行工作空间和应用下发所需的 Kubernetes 权限（命名空间、配额、工作负载控制器、Jobs/CronJobs 和 PDBs），**无需且不应授予 `cluster-admin` 角色**。如果需要开启 Addon 安装能力，可通过 `--set addons.enabled=true` 单独启用 Helm 部署相关权限。
 
 ## 常见问题排查
 
@@ -215,13 +185,13 @@ subjects:
 
 2. **验证认证凭据**
    ```bash
-   # 检查 Bootstrap Token 是否存在
-   kubectl get secret -n kube-system | grep bootstrap-token
+   # 检查 Secret 是否存在于 kumquat-system
+   kubectl get secret engine-agent-bootstrap -n kumquat-system
    ```
 
 3. **查看 Agent 日志**
    ```bash
-   kubectl logs -n kumquat-system -l app=engine-agent -f
+   kubectl logs -n kumquat-system -l app.kubernetes.io/name=agent -f
    ```
 
 ### 连接不稳定
@@ -231,15 +201,15 @@ subjects:
    ping manager.example.com
    ```
 
-2. **调整心跳超时**
-   - 默认：30 秒心跳间隔，90 秒超时
-   - 高延迟网络可适当增加超时时间
+2. **调整心跳与超时时间**
+   - 默认：60 秒心跳间隔（`--heartbeat-interval=1m`），5 分钟离线判定（`--heartbeat-timeout=5m`）
+   - 高延迟或不稳定网络可适当调整参数
 
-### 集群状态显示 Disconnected
+### 集群状态显示 Offline
 
 1. **检查 Agent 运行状态**
    ```bash
-   kubectl get pods -n kumquat-system -l app=engine-agent
+   kubectl get pods -n kumquat-system -l app.kubernetes.io/name=agent
    ```
 
 2. **查看 Agent 日志**
@@ -258,13 +228,13 @@ subjects:
 ### 网络安全
 
 1. **TLS 加密**：所有隧道通信都通过 TLS 加密
-2. **证书验证**：Agent 验证 Manager 的 TLS 证书
+2. **证书验证**：Agent 通过 `tunnel-ca.crt` 验证 Manager 的 TLS 证书
 3. **最小化暴露**：只需从 Edge 集群出站到 Manager
 
 ### 认证安全
 
-1. **定期轮换 Token**：定期更新 Bootstrap Token
-2. **最小权限原则**：为 Agent 的 ServiceAccount 配置最小必要权限
+1. **定期轮换 Token**：定期更新 Bootstrap Token，Secret 挂载文件会自动热加载
+2. **最小权限原则**：为 Agent 的 ServiceAccount 配置最小必要权限，避免使用 `cluster-admin`
 3. **审计日志**：启用隧道连接的审计日志
 
 ### 生产环境建议配置

@@ -24,7 +24,7 @@ The filter phase excludes clusters that don't meet requirements, keeping only ca
 | **Affinity** | Affinity matching | Filters based on `clusterAffinity.requiredDuringSchedulingIgnoredDuringExecution` |
 | **TaintToleration** | Taint toleration | Checks if cluster taints are tolerated by application |
 | **Capacity** | Resource check | Checks if cluster has sufficient resources for workload |
-| **VolumeRestriction** | Storage restriction | Checks if cluster supports required storage types |
+| **VolumeRestriction** | Storage topology restriction | For workloads with PVCs, locks scheduling to existing clusters during re-scheduling/scaling to prevent data drift |
 
 ### 2. Score Phase
 

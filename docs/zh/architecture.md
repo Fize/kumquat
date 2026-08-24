@@ -76,7 +76,7 @@ Engine Manager 运行在 Hub 集群中，是多集群控制面的执行核心。
 | Affinity | 过滤/评分 | 根据亲和性规则筛选和评分 |
 | TaintToleration | 过滤 | 处理集群污点和容忍 |
 | Capacity | 过滤 | 检查集群资源容量是否满足需求 |
-| VolumeRestriction | 过滤 | 检查集群是否支持所需的存储类型 |
+| VolumeRestriction | 过滤 | 针对使用 PVC 的应用，在重调度与扩缩容时锁定既有集群拓扑，防止数据跨集群漂移 |
 | Resource | 评分 | 根据资源利用率评分 (支持 LeastAllocated/MostAllocated 策略) |
 | TopologySpread | 评分 | 优先选择副本数较少的拓扑域 (可选，默认未启用) |
 
@@ -114,7 +114,7 @@ Agent 主动建立到 Manager 的 WebSocket 连接，Manager 的请求通过此�
 
 1. **Agent 连接**：Agent 启动后主动连接 Manager 的 WebSocket 端点 (`/connect`)
 2. **身份验证**：Manager 验证 Agent 的 Bootstrap Token 或 ServiceAccount Token
-3. **维持心跳**：连接建立后，Agent 每 30 秒发送心跳
+3. **维持心跳**：连接建立后，Agent 每 60 秒发送一次心跳保活
 4. **请求转发**：Manager 需要访问 Edge 集群时，通过隧道转发请求
 
 ### 7. Agent

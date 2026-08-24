@@ -313,6 +313,17 @@ func convertToCluster(mc *storagev1alpha1.ManagedCluster) *clusterv1alpha1.Clust
 		},
 	}
 
+	if mc.Spec.Addons != nil {
+		c.Spec.Addons = make([]clusterv1alpha1.ClusterAddon, len(mc.Spec.Addons))
+		for i, a := range mc.Spec.Addons {
+			c.Spec.Addons[i] = clusterv1alpha1.ClusterAddon{
+				Name:    a.Name,
+				Enabled: a.Enabled,
+				Config:  a.Config,
+			}
+		}
+	}
+
 	c.Status = clusterv1alpha1.ClusterStatus{
 		State:             clusterv1alpha1.ClusterState(mc.Status.State),
 		ID:                mc.Status.ID,
@@ -346,6 +357,17 @@ func convertToCluster(mc *storagev1alpha1.ManagedCluster) *clusterv1alpha1.Clust
 		}
 	}
 
+	if mc.Status.AddonStatus != nil {
+		c.Status.AddonStatus = make([]clusterv1alpha1.AddonStatus, len(mc.Status.AddonStatus))
+		for i, as := range mc.Status.AddonStatus {
+			c.Status.AddonStatus[i] = clusterv1alpha1.AddonStatus{
+				Name:    as.Name,
+				State:   as.State,
+				Message: as.Message,
+			}
+		}
+	}
+
 	return c
 }
 
@@ -358,6 +380,17 @@ func convertToManagedCluster(c *clusterv1alpha1.Cluster) *storagev1alpha1.Manage
 			SecretRef:      c.Spec.SecretRef,
 			Taints:         c.Spec.Taints,
 		},
+	}
+
+	if c.Spec.Addons != nil {
+		mc.Spec.Addons = make([]storagev1alpha1.ClusterAddon, len(c.Spec.Addons))
+		for i, a := range c.Spec.Addons {
+			mc.Spec.Addons[i] = storagev1alpha1.ClusterAddon{
+				Name:    a.Name,
+				Enabled: a.Enabled,
+				Config:  a.Config,
+			}
+		}
 	}
 
 	mc.Status = storagev1alpha1.ManagedClusterStatus{
@@ -389,6 +422,17 @@ func convertToManagedCluster(c *clusterv1alpha1.Cluster) *storagev1alpha1.Manage
 				Allocatable: rs.Allocatable,
 				Allocating:  rs.Allocating,
 				Allocated:   rs.Allocated,
+			}
+		}
+	}
+
+	if c.Status.AddonStatus != nil {
+		mc.Status.AddonStatus = make([]storagev1alpha1.AddonStatus, len(c.Status.AddonStatus))
+		for i, as := range c.Status.AddonStatus {
+			mc.Status.AddonStatus[i] = storagev1alpha1.AddonStatus{
+				Name:    as.Name,
+				State:   as.State,
+				Message: as.Message,
 			}
 		}
 	}

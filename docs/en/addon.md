@@ -697,7 +697,7 @@ spec:
     - name: kruise-rollout
       enabled: true
       config:
-        chartVersion: "0.5.0"  # Optional, specify chart version
+        chartVersion: "0.6.2"  # Optional, specify chart version
 ```
 
 ### Rollout Strategies
@@ -960,7 +960,7 @@ spec:
     - name: kruise-rollout
       enabled: true
       config:
-        chartVersion: "0.5.0"
+        chartVersion: "0.6.2"
 
 ---
 # Scenario 3: Edge cluster runs workloads
@@ -997,7 +997,7 @@ Supported workload types:
 
 | Config Key | Description | Default |
 |------------|-------------|---------|
-| `chartVersion` | kruise-rollout chart version | `0.5.0` |
+| `chartVersion` | kruise-rollout chart version | `0.6.2` |
 | `chartRepoURL` | Helm Chart repository URL | Official repository |
 | `chartName` | Chart name | `kruise-rollout` |
 | `valuesConfigMap` | ConfigMap with custom Helm values | - |
@@ -1140,8 +1140,8 @@ spec:
 
 | Config Key | Description | Default |
 |-----------|-------------|---------|
-| `vmChartVersion` | VictoriaMetrics chart version | `0.33.0` |
-| `vmAgentChartVersion` | vmagent chart version | `0.34.0` |
+| `vmChartVersion` | VictoriaMetrics chart version | `0.35.0` |
+| `vmAgentChartVersion` | vmagent chart version | `0.36.0` |
 | `vmStorageClass` | Persistent storage class for VictoriaMetrics | None (no persistence) |
 | `vmStorageSize` | Persistent storage size | `16Gi` |
 | `vmValuesConfigMap` | ConfigMap name for custom Helm values | - |

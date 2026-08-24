@@ -11,8 +11,8 @@ type mockHelmClient struct {
 	installOrUpgradeErr error
 	uninstallErr        error
 	lastReleaseName     string
-	lastChartPath      string
-	lastValues         map[string]interface{}
+	lastChartPath       string
+	lastValues          map[string]interface{}
 }
 
 // InstallOrUpgrade mocks the Helm install or upgrade operation.

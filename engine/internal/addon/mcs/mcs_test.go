@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/fize/kumquat/engine/internal/addon"
-	"github.com/fize/kumquat/engine/pkg/helm"
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
+	"github.com/fize/kumquat/engine/pkg/helm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	helm_release "helm.sh/helm/v3/pkg/release"

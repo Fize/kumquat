@@ -3,8 +3,8 @@ package application
 import (
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
+	"github.com/stretchr/testify/assert"
 )
 
 func TestGlobalReplicaCalculator_CalculateReplicas_EqualDistribution(t *testing.T) {

@@ -36,7 +36,7 @@ This document focuses on Edge mode's tunnel connection mechanism, the Kumquat En
    └── Wait for connection confirmation
 
 3. Maintain Connection
-   ├── Send heartbeat every 30 seconds
+   ├── Send heartbeat every 60 seconds (1 minute)
    ├── Monitor connection status
    └── Auto reconnect on failure (exponential backoff)
 
@@ -46,149 +46,70 @@ This document focuses on Edge mode's tunnel connection mechanism, the Kumquat En
    └── Return response through tunnel
 ```
 
-### Authentication Methods
+### Authentication & Bootstrap Security
 
-#### Bootstrap Token Authentication
+#### Remote Bootstrap Mechanism
 
-Used for initial cluster registration:
+Kumquat Engine uses externally managed Bootstrap material (see [Remote Agent Bootstrap Guide](../../charts/manager/REMOTE_BOOTSTRAP.md)).
 
-```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: bootstrap-token-<token-id>
-  namespace: kube-system
-type: bootstrap.kubernetes.io/token
-data:
-  token-id: <base64-encoded>
-  token-secret: <base64-encoded>
-  usage-bootstrap-authentication: dHJ1ZQ==  # "true"
-```
+Run `./charts/manager/scripts/create-bootstrap-secrets.sh` to automatically generate Secret materials for both Hub and Edge:
 
-The token format is `<token-id>.<token-secret>`.
+1. **Hub Bootstrap Token**: Secret with cluster-derived ID and claim, bound to RBAC group `system:bootstrappers:engine-agent:<cluster>`.
+2. **Edge Credential Secret**: Contains `token`, `hub-ca.crt`, and `tunnel-ca.crt` for strict dual-TLS verification.
 
-#### ServiceAccount Token (Recommended for Production)
+#### Agent RBAC (Least Privilege)
 
-After initial registration, Agent uses ServiceAccount token:
-
-```yaml
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: engine-agent
-  namespace: kumquat-system
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: engine-agent
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: cluster-admin  # Or custom role with required permissions
-subjects:
-- kind: ServiceAccount
-  name: engine-agent
-  namespace: kumquat-system
-```
+The agent uses least privilege RBAC, having only permissions for workspace and application projection (namespaces, quotas, limits, workloads, Jobs/CronJobs, PDBs). **Do not grant `cluster-admin` to the agent.** Addon installation permissions can be opted-in via `--set addons.enabled=true`.
 
 ## Agent Deployment
 
 ### Prerequisites
 
-1. Hub cluster with Kumquat Engine Manager running
-2. Network connectivity from Edge cluster to Manager's WebSocket port
-3. Bootstrap token or ServiceAccount configured
+1. Hub cluster with Kumquat Engine Manager running and TLS certificate configured
+2. Network connectivity from Edge cluster to Manager's WebSocket tunnel port
+3. Bootstrap credential Secret created on both Hub and Edge
 
 ### Installation via Helm
 
 ```bash
-# Add Kumquat Engine Helm repository
-helm repo add kumquat https://fize.github.io/kumquat
-helm repo update
-
 # Create namespace
 kubectl create namespace kumquat-system
 
 # Install Agent
-helm install engine-agent kumquat/agent \
+helm install engine-agent ./charts/agent \
   --namespace kumquat-system \
-  --set manager.endpoint="wss://manager.example.com:8443" \
-  --set cluster.name="edge-cluster-01" \
-  --set auth.bootstrapToken="<bootstrap-token>"
+  --set clustername="edge-cluster-01" \
+  --set manager.master="https://HUB_API_SERVER:6443" \
+  --set manager.tunnel="wss://manager.example.com:8443" \
+  --set manager.existingSecret="engine-agent-bootstrap"
 ```
 
 ### Helm Values
 
 ```yaml
 # charts/agent/values.yaml
+clustername: "edge-cluster-01"
+heartbeatInterval: 1m
+
 manager:
-  # Manager WebSocket endpoint
-  endpoint: "wss://manager.example.com:8443"
+  master: "https://HUB_API_SERVER:6443"
+  tunnel: "wss://manager.example.com:8443"
+  existingSecret: "engine-agent-bootstrap"
+  tokenKey: token
+  hubCAKey: hub-ca.crt
+  tunnelCAKey: tunnel-ca.crt
 
-cluster:
-  # Unique cluster name
-  name: "edge-cluster-01"
-  # Labels for scheduling
-  labels:
-    env: production
-    region: edge-site-1
+image:
+  repository: kumquat/engine
+  tag: latest
 
-auth:
-  # Bootstrap token for initial registration
-  bootstrapToken: ""
-  # Or use existing secret
-  existingSecret: ""
-
-agent:
-  image:
-    repository: ghcr.io/fize/engine-agent
-    tag: latest
-  resources:
-    requests:
-      cpu: 100m
-      memory: 128Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
-```
-
-### Manual Deployment
-
-```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: engine-agent
-  namespace: kumquat-system
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: engine-agent
-  template:
-    metadata:
-      labels:
-        app: engine-agent
-    spec:
-      serviceAccountName: engine-agent
-      containers:
-      - name: agent
-        image: ghcr.io/fize/engine-agent:latest
-        args:
-        - --manager-endpoint=wss://manager.example.com:8443
-        - --cluster-name=edge-cluster-01
-        - --bootstrap-token=$(BOOTSTRAP_TOKEN)
-        env:
-        - name: BOOTSTRAP_TOKEN
-          valueFrom:
-            secretKeyRef:
-              name: engine-agent-token
-              key: token
-        resources:
-          requests:
-            cpu: 100m
-            memory: 128Mi
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
 ```
 
 ## ManagedCluster Configuration
@@ -222,19 +143,29 @@ kubectl get managedcluster edge-cluster-01 -o yaml
 
 # Status output
 status:
-  connectionStatus: Connected
-  ready: true
-  lastHeartbeatTime: "2024-01-01T12:00:00Z"
-  version:
-    gitVersion: v1.28.0
-  allocatable:
-    cpu: "8"
-    memory: "32Gi"
+  state: Ready  # Pending | Ready | Offline | Rejected
+  kubernetesVersion: v1.28.0
+  agentVersion: latest
+  apiServerURL: https://kubernetes.default.svc:443
+  lastKeepAliveTime: "2026-02-02T12:00:00Z"
+  nodeSummary:
+  - name: default
+    totalNum: 3
+    readyNum: 3
+  resourceSummary:
+  - name: default
+    allocatable:
+      cpu: "8"
+      memory: "32Gi"
+      pods: "110"
+    allocated:
+      cpu: "2"
+      memory: "8Gi"
   conditions:
   - type: Ready
     status: "True"
-  - type: AgentConnected
-    status: "True"
+    reason: ClusterHealthy
+    message: "Cluster is healthy and responding"
 ```
 
 ## Troubleshooting

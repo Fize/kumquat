@@ -16,10 +16,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	schedcache "github.com/fize/kumquat/engine/internal/manager/scheduler/cache"
-	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
-	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/framework"
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/queue"
+	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
+	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 )
 
 // Test helpers

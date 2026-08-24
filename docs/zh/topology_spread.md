@@ -39,9 +39,25 @@ metadata:
 
 2. 在 Application 上设置总副本数（`spec.replicas`）。
 
+## 应用级调度策略控制
+
+- 调度器默认采用 `Spread` 策略将副本打散到多个集群。
+- 你可以通过在 Application 上添加注解 `apps.kumquat.io/scheduler-strategy` 来显式控制单个应用的调度策略（`Spread` 或 `SingleCluster`）：
+
+```yaml
+apiVersion: apps.kumquat.io/v1alpha1
+kind: Application
+metadata:
+  name: my-app
+  annotations:
+    apps.kumquat.io/scheduler-strategy: SingleCluster  # 或 Spread
+spec:
+  replicas: 6
+  # ...
+```
+
 ## 当前限制
 
-- Kumquat Engine 目前**不提供**通过单个 Application 级别开关来启用 `Spread` 策略。
 - `Spread` 策略以及 `TopologySpread` 打分插件属于调度器内部配置；启用/调整需要自定义 manager 配置/构建。
 
 如果你需要跨可用区分布副本，一个可行的替代方案是把工作负载拆成多个 Application，并通过 `spec.clusterAffinity` 结合集群的可用区标签进行定向调度。
