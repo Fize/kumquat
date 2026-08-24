@@ -13,7 +13,6 @@ import (
 	workspacev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/workspace/v1alpha1"
 )
 
-// Scheme is the default scheme for Kumquat
 var Scheme = runtime.NewScheme()
 
 func init() {

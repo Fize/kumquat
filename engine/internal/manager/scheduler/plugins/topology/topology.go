@@ -10,21 +10,18 @@ import (
 
 const Name = "TopologySpread"
 
-// TopologySpread is a plugin that favors spreading replicas across different topology domains.
 type TopologySpread struct {
 	topologyKey string
 }
 
 var _ framework.ScorePlugin = &TopologySpread{}
 
-// New creates a new TopologySpread plugin with default topology key.
 func New() framework.Plugin {
 	return &TopologySpread{
 		topologyKey: "topology.kubernetes.io/zone",
 	}
 }
 
-// NewWithTopologyKey creates a new TopologySpread plugin with custom topology key.
 func NewWithTopologyKey(key string) framework.Plugin {
 	return &TopologySpread{
 		topologyKey: key,
@@ -35,7 +32,6 @@ func (pl *TopologySpread) Name() string {
 	return Name
 }
 
-// Score favors clusters in topology domains with fewer replicas.
 func (pl *TopologySpread) Score(ctx context.Context, state *framework.CycleState, app *appsv1alpha1.Application, cluster *clusterv1alpha1.ManagedCluster) (int64, *framework.Status) {
 	topologyValue, hasTopology := cluster.Labels[pl.topologyKey]
 	if !hasTopology {
@@ -85,7 +81,6 @@ func (pl *TopologySpread) NormalizeScore(ctx context.Context, state *framework.C
 
 const topologyDistributionKey = "TopologyDistribution"
 
-// UpdateTopologyDistribution updates the topology distribution in the cycle state.
 func UpdateTopologyDistribution(state *framework.CycleState, clusters []*clusterv1alpha1.ManagedCluster, placements []appsv1alpha1.ClusterTopology, topologyKey string) {
 	distribution := make(map[string]int32)
 

@@ -10,32 +10,27 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ApplicationService provides operations for application management
 type ApplicationService struct {
 	k8sClient client.Client
 }
 
-// NewApplicationService creates a new application service
 func NewApplicationService(k8sClient client.Client) *ApplicationService {
 	return &ApplicationService{k8sClient: k8sClient}
 }
 
-// ListApplicationsRequest application list query parameters
 type ListApplicationsRequest struct {
 	Namespace       string
-	SchedulingPhase string // Pending, Scheduling, Scheduled, Descheduling, Failed
-	HealthPhase     string // Healthy, Progressing, Degraded, Unknown
-	Limit           int64  // page size, 0 means no limit
-	Continue        string // pagination cursor
+	SchedulingPhase string
+	HealthPhase     string
+	Limit           int64
+	Continue        string
 }
 
-// ListApplicationsResponse application list response
 type ListApplicationsResponse struct {
 	Items    []appsv1alpha1.Application `json:"items"`
-	Continue string                     `json:"continue,omitempty"` // next page cursor
+	Continue string                     `json:"continue,omitempty"`
 }
 
-// List lists applications
 func (s *ApplicationService) List(ctx context.Context, req *ListApplicationsRequest) (*ListApplicationsResponse, error) {
 	appList := &appsv1alpha1.ApplicationList{}
 	opts := []client.ListOption{}

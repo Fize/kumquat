@@ -25,7 +25,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// ApplyOverrides applies the overrides defined in the Application spec to the Unstructured workload
 func ApplyOverrides(u *unstructured.Unstructured, app *appsv1alpha1.Application, clusterLabels map[string]string) error {
 	for _, override := range app.Spec.Overrides {
 		matches, err := matchesCluster(override.ClusterSelector, clusterLabels)
@@ -53,14 +52,12 @@ func matchesCluster(selector *metav1.LabelSelector, clusterLabels map[string]str
 }
 
 func applyOverride(u *unstructured.Unstructured, override appsv1alpha1.PolicyOverride) error {
-	// We assume the workload has a standard PodTemplateSpec at spec.template
 	containers, found, err := unstructured.NestedSlice(u.Object, "spec", "template", "spec", "containers")
 	if err != nil || !found {
 		return nil
 	}
 
 	if len(containers) > 0 {
-		// Apply to the first container
 		container := containers[0].(map[string]interface{})
 
 		if override.Image != "" {
@@ -68,7 +65,6 @@ func applyOverride(u *unstructured.Unstructured, override appsv1alpha1.PolicyOve
 		}
 
 		if len(override.Command) > 0 {
-			// Convert []string to []interface{}
 			cmdSlice := make([]interface{}, len(override.Command))
 			for i, v := range override.Command {
 				cmdSlice[i] = v
@@ -77,7 +73,6 @@ func applyOverride(u *unstructured.Unstructured, override appsv1alpha1.PolicyOve
 		}
 
 		if len(override.Args) > 0 {
-			// Convert []string to []interface{}
 			argsSlice := make([]interface{}, len(override.Args))
 			for i, v := range override.Args {
 				argsSlice[i] = v
@@ -114,7 +109,6 @@ func mergeEnv(current []interface{}, overrides []corev1.EnvVar) ([]interface{}, 
 	envMap := make(map[string]interface{})
 	var result []interface{}
 
-	// Index current env vars
 	for _, e := range current {
 		if em, ok := e.(map[string]interface{}); ok {
 			if name, ok := em["name"].(string); ok {
@@ -124,7 +118,6 @@ func mergeEnv(current []interface{}, overrides []corev1.EnvVar) ([]interface{}, 
 		}
 	}
 
-	// Apply overrides
 	for _, override := range overrides {
 		overrideMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&override)
 		if err != nil {
@@ -133,7 +126,6 @@ func mergeEnv(current []interface{}, overrides []corev1.EnvVar) ([]interface{}, 
 
 		name := override.Name
 		if _, exists := envMap[name]; exists {
-			// Replace
 			for i, e := range result {
 				if em, ok := e.(map[string]interface{}); ok {
 					if em["name"] == name {
@@ -143,7 +135,6 @@ func mergeEnv(current []interface{}, overrides []corev1.EnvVar) ([]interface{}, 
 				}
 			}
 		} else {
-			// Append
 			result = append(result, overrideMap)
 			envMap[name] = overrideMap
 		}

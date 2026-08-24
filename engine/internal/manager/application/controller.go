@@ -51,7 +51,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// ApplicationReconciler reconciles a Application object
 type ApplicationReconciler struct {
 	client.Client
 	Scheme             *runtime.Scheme
@@ -70,8 +69,6 @@ const (
 	ApplicationFinalizer = "apps.kumquat.io/finalizer"
 )
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
 func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := observability.TraceLogger(ctx, log.FromContext(ctx))
 
@@ -88,18 +85,15 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	)
 	defer span.End()
 
-	// Update managed application total count
 	appList := &appsv1alpha1.ApplicationList{}
 	if err := r.List(ctx, appList); err == nil {
 		managermetrics.SetManagedApplicationTotal(len(appList.Items))
 	}
 
-	// Handle deletion
 	if !app.DeletionTimestamp.IsZero() {
 		return r.reconcileDelete(ctx, &app)
 	}
 
-	// Add finalizer if not present
 	if !controllerutil.ContainsFinalizer(&app, ApplicationFinalizer) {
 		controllerutil.AddFinalizer(&app, ApplicationFinalizer)
 		if err := r.Update(ctx, &app); err != nil {
@@ -108,7 +102,6 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, nil
 	}
 
-	// 1. Validate
 	if app.Spec.Workload.APIVersion == "" || app.Spec.Workload.Kind == "" || len(app.Spec.Template.Raw) == 0 {
 		logger.Error(nil, "Application spec is invalid", "name", app.Name)
 		app.Status.SchedulingPhase = appsv1alpha1.Failed
@@ -125,11 +118,9 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, nil
 	}
 
-	// 2. Iterate over placement topology
 	currentClusters := make(map[string]bool)
 	cumulativeReplicas := int32(0)
 
-	// Ensure topology is sorted deterministically
 	topologyList := make([]appsv1alpha1.ClusterTopology, len(app.Status.Placement.Topology))
 	copy(topologyList, app.Status.Placement.Topology)
 	sort.Slice(topologyList, func(i, j int) bool {
@@ -173,7 +164,6 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			}
 		}
 
-		// Get Cluster object
 		var clusterObj clusterv1alpha1.ManagedCluster
 		if err := r.Get(ctx, client.ObjectKey{Name: topology.Name}, &clusterObj); err != nil {
 			if errors.IsNotFound(err) {
@@ -183,15 +173,12 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			return ctrl.Result{}, err
 		}
 
-		// Get Client for the cluster (Hub or Edge)
 		targetClient, err := r.ClientManager.GetClient(ctx, topology.Name)
 		if err != nil {
 			logger.Error(err, "Failed to get client for cluster", "cluster", topology.Name)
-			// We continue to next cluster instead of failing entirely
 			continue
 		}
 
-		// Ordinal calculation for StatefulSet
 		ordinalStart := int32(0)
 		if app.Spec.Workload.Kind == "StatefulSet" {
 			ordinalStart = cumulativeReplicas
@@ -211,7 +198,6 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			return ctrl.Result{}, err
 		}
 
-		// Reconcile Rollout if strategy specified
 		if app.Spec.RolloutStrategy != nil {
 			if err := r.RolloutCoordinator.ReconcileRollout(ctx, &app, app.Status.Placement.Topology); err != nil {
 				logger.Error(err, "Failed to reconcile rollout", "cluster", topology.Name)
@@ -220,7 +206,6 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 	}
 
-	// 3. Handle cleanup for clusters removed from Placement
 	for _, oldCluster := range app.Status.AppliedClusters {
 		if !currentClusters[oldCluster] {
 			logger.Info("Removing workload from cluster no longer in placement", "cluster", oldCluster)
@@ -252,7 +237,6 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 	}
 
-	// 4. Update Status (AppliedClusters + Aggregation)
 	var newAppliedClusters []string
 	for c := range currentClusters {
 		newAppliedClusters = append(newAppliedClusters, c)
@@ -269,7 +253,6 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			Phase:       appsv1alpha1.ClusterPhaseUnknown,
 		}
 
-		// Get Client (Expect cache hit)
 		targetClient, err := r.ClientManager.GetClient(ctx, clusterName)
 		if err != nil {
 			cs.Message = fmt.Sprintf("Failed to get client: %v", err)
@@ -289,7 +272,6 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			continue
 		}
 
-		// Extract Status Fields
 		replicas, found, _ := unstructured.NestedInt64(u.Object, "status", "replicas")
 		if !found {
 			replicas = 0
@@ -307,9 +289,6 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		cs.ReadyReplicas = int32(readyReplicas)
 		cs.AvailableReplicas = int32(availableReplicas)
 
-		// Determine Cluster Phase
-		// Simple logic: If Replicas == Ready, Healthy. Else Progressing.
-		// Note: Deployment has 'updatedReplicas' which is also important but keeping it simple for now.
 		if cs.Replicas == cs.ReadyReplicas && cs.Replicas > 0 {
 			cs.Phase = appsv1alpha1.ClusterPhaseHealthy
 		} else {
@@ -318,19 +297,16 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 		clusterStatuses = append(clusterStatuses, cs)
 
-		// Aggregate Global
 		globalReady += cs.ReadyReplicas
 		if app.Spec.Replicas != nil {
-			globalReplicas += *app.Spec.Replicas // Ideal total (from spec, not status)
+			globalReplicas += *app.Spec.Replicas
 		} else {
-			globalReplicas += cs.Replicas // Fallback to observed replicas
+			globalReplicas += cs.Replicas
 		}
 
-		// Record status sync metric
 		managermetrics.RecordStatusSync(app.Name, clusterName, "success")
 	}
 
-	// Update application health phase metric
 	managermetrics.ClearApplicationHealthPhase(app.Name)
 	for _, cs := range clusterStatuses {
 		managermetrics.SetApplicationHealthPhase(app.Name, string(cs.Phase))
@@ -340,8 +316,6 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	app.Status.AppliedClusters = newAppliedClusters
 	app.Status.GlobalReadyReplicas = globalReady
-	// GlobalReplicas should be the sum of Desired Replicas in topologies
-	// Recalculate GlobalReplicas based on Placement Topology to be accurate to Spec
 	var totalDesired int32
 	if app.Status.Placement.Topology != nil {
 		for _, t := range app.Status.Placement.Topology {
@@ -351,7 +325,6 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	app.Status.GlobalReplicas = totalDesired
 	app.Status.ClustersStatus = clusterStatuses
 
-	// Aggregate Rollout status
 	if app.Spec.RolloutStrategy != nil {
 		if err := r.RolloutStatusAggr.AggregateRolloutStatus(ctx, &app, newAppliedClusters); err != nil {
 			logger.Error(err, "Failed to aggregate rollout status")
@@ -375,7 +348,6 @@ func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1
 	for _, clusterName := range app.Status.AppliedClusters {
 		targetClient, err := r.ClientManager.GetClient(ctx, clusterName)
 		if err != nil {
-			// If the cluster object is gone, we can't clean up, so we skip and allow finalizer removal.
 			if errors.IsNotFound(err) || (err != nil && strings.Contains(err.Error(), "not found")) {
 				logger.Info("Cluster object not found during deletion, skipping cleanup", "cluster", clusterName)
 				continue
@@ -386,7 +358,6 @@ func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1
 			continue
 		}
 
-		// Delete Workload
 		u := &unstructured.Unstructured{}
 		u.SetAPIVersion(app.Spec.Workload.APIVersion)
 		u.SetKind(app.Spec.Workload.Kind)
@@ -400,7 +371,6 @@ func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1
 			}
 		}
 
-		// Delete PDB (Best effort, but we track errors to ensure full cleanup)
 		if app.Spec.Resiliency != nil {
 			pdb := &unstructured.Unstructured{}
 			pdb.SetAPIVersion("policy/v1")
@@ -417,8 +387,7 @@ func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1
 		}
 	}
 
-	// 2. If any errors occurred, do NOT remove the finalizer.
-	// This ensures we retry until everything is clean.
+	// 2. If any errors occurred, do NOT remove the finalizer to ensure retry.
 	if len(errs) > 0 {
 		return ctrl.Result{}, fmt.Errorf("failed to clean up resources on %d clusters, first error: %v", len(errs), errs[0])
 	}
@@ -434,20 +403,15 @@ func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1
 
 func (r *ApplicationReconciler) reconcileWorkload(ctx context.Context, cli client.Client, app *appsv1alpha1.Application, cluster *clusterv1alpha1.ManagedCluster, ordinalStart int32) error {
 	log := log.FromContext(ctx)
-	// Create Unstructured object
 	u := &unstructured.Unstructured{}
 	u.SetAPIVersion(app.Spec.Workload.APIVersion)
 	u.SetKind(app.Spec.Workload.Kind)
 	u.SetName(app.Name)
 	u.SetNamespace(app.Namespace)
 
-	// Set managed-by label
 	labels.CopyBusinessIdentity(u, app)
-
-	// Convert PodTemplateSpec to map
 	log.Info("Reconciling workload", "template", app.Spec.Template)
 
-	// Apply workload specific configurations
 	if err := r.configureWorkload(u, app.Spec, ordinalStart); err != nil {
 		return err
 	}
@@ -458,27 +422,20 @@ func (r *ApplicationReconciler) reconcileWorkload(ctx context.Context, cli clien
 		return err
 	}
 
-	// Apply Overrides
 	if err := overrides.ApplyOverrides(u, app, cluster.Labels); err != nil {
 		return err
 	}
 
-	// Set OwnerReference (Only if local cluster)
-	// If remote, we can't set OwnerReference to an object that doesn't exist there.
-	// For now, we skip OwnerReference for remote clusters or handle it differently.
+	// Set OwnerReference only if local cluster; remote clusters cannot reference non-existent manager objects.
 	if cli == r.Client {
 		if err := controllerutil.SetControllerReference(app, u, r.Scheme); err != nil {
 			return err
 		}
 	}
 
-	// Apply (Server-Side Apply)
-	// We use Patch with Apply to create or update the resource.
-	// This avoids Read-Modify-Write conflicts.
+	// Server-Side Apply to avoid Read-Modify-Write conflicts.
 	if err := cli.Patch(ctx, u, client.Apply, client.FieldOwner("application-controller"), client.ForceOwnership); err != nil {
 		if errors.IsNotFound(err) || strings.Contains(err.Error(), "apply patches are not supported") {
-			// If Patch fails with NotFound, it might be because the object doesn't exist
-			// and the client doesn't support SSA-create (like some fake clients).
 			if err := cli.Create(ctx, u); err != nil {
 				return err
 			}
@@ -487,7 +444,6 @@ func (r *ApplicationReconciler) reconcileWorkload(ctx context.Context, cli clien
 		}
 	}
 
-	// Update Status
 	condition := metav1.Condition{
 		Type:    "ClusterStatus-" + cluster.Name,
 		Status:  metav1.ConditionTrue,
@@ -522,7 +478,6 @@ func (r *ApplicationReconciler) reconcileWorkload(ctx context.Context, cli clien
 
 	if err := r.Status().Patch(ctx, patch, client.Apply, client.FieldOwner("application-controller-"+cluster.Name)); err != nil {
 		if strings.Contains(err.Error(), "apply patches are not supported") {
-			// Fallback for fake client in unit tests
 			return r.Status().Update(ctx, app)
 		}
 		return err
@@ -556,8 +511,6 @@ func preserveLiveWorkloadSelector(ctx context.Context, cli client.Client, desire
 	return unstructured.SetNestedMap(desired.Object, liveSelector, "spec", "selector")
 }
 
-// configureWorkload acts as a unified handler to apply Application specifications to the target Workload.
-// It determines the strategy based on the Workload Kind or Group.
 func (r *ApplicationReconciler) configureWorkload(u *unstructured.Unstructured, spec appsv1alpha1.ApplicationSpec, ordinalStart int32) error {
 	var templateMap map[string]interface{}
 	if err := json.Unmarshal(spec.Template.Raw, &templateMap); err != nil {
@@ -566,52 +519,19 @@ func (r *ApplicationReconciler) configureWorkload(u *unstructured.Unstructured, 
 
 	kind := u.GetKind()
 
-	// 1. Template placement
 	templatePath := []string{"spec", "template"}
 	if kind == "CronJob" {
 		templatePath = []string{"spec", "jobTemplate", "spec", "template"}
 	}
 
-	// Important: Fix the selector issue for Deployment/Reference
-	// The problem is that unstructured.SetNestedField overwrites `spec.template` completely,
-	// but the `spec.selector` in the top level Application object might not match the labels inside `spec.template.metadata.labels`.
-	// For Deployments, spec.selector must match spec.template.metadata.labels.
-	// We need to ensure that if selector is not provided in the original template, we should verify/construct it?
-	// Or rather, the simple fix is to make sure we copy the selector from the template if it's not set, or let the user be responsible.
-	// HOWEVER, the error log says:
-	// "Deployment.apps "push-app" is invalid: [spec.selector: Required value, spec.template.metadata.labels: Invalid value: map[string]string{"app":"push-test"}: `selector` does not match template `labels`]"
-	// This implies `spec.selector` is missing (Required value) AND/OR not matching.
-
-	// The logic below copies the raw template into the target object.
 	if err := unstructured.SetNestedField(u.Object, templateMap, templatePath...); err != nil {
 		return err
 	}
 
-	// For Deployment/StatefulSet/DaemonSet/ReplicaSet, we usually need a Selector.
-	// If the user's Template (in ApplicationSpec) contains a Selector, it will be in the top level of the Unstructured object if we were copying everything.
-	// BUT, we are ONLY copying `templateMap` into `spec.template`. We are NOT copying `spec.selector` from anywhere yet!
-
-	// We should check if the workload kind requires a selector and if we can infer it or if it's in the spec.
-	// In the ApplicationSpec, we have `Workload` which defines Kind/APIVersion, and `Template` which is likely just a PodTemplateSpec?
-	// Waiting... Checking the CRD definition might be useful, but assuming `spec.template` is `runtime.RawExtension`, it likely contains metadata and spec of the Pod.
-	// The `templateMap` we unmarshaled is put into `spec.template`.
-
-	// If the Target Workload (e.g. Deployment) needs a `spec.selector`, we must provide it.
-	// We can try to extract labels from `templateMap` (which is `spec.template`) and create a selector.
-
 	templateLabels, found, err := unstructured.NestedStringMap(u.Object, append(templatePath, "metadata", "labels")...)
 	if err == nil && found {
-		// Try to set selector if it's missing or empty
 		currentSelector, found, _ := unstructured.NestedMap(u.Object, "spec", "selector")
 		if !found || len(currentSelector) == 0 {
-			// Construct a simple MatchLabels selector
-			// Note: unstructured.SetNestedField has a bug/limitation where it panics if we pass map[string]string inside `selector`.
-			// The selector map we created: map[string]interface{"matchLabels": map[string]string{...}}
-			// `matchLabels` is map[string]string.
-			// SetNestedField -> DeepCopyJSONValue -> cannot deep copy map[string]string.
-			// It expects map[string]interface{}.
-
-			// So we need to convert map[string]string to map[string]interface{}.
 			matchLabels := make(map[string]interface{})
 			for _, key := range []string{labels.ApplicationIDKey, labels.WorkspaceIDKey, labels.ManagedByKey} {
 				if value := templateLabels[key]; value != "" {
@@ -653,15 +573,13 @@ func (r *ApplicationReconciler) configureWorkload(u *unstructured.Unstructured, 
 				return err
 			}
 		}
-		// For Job, Replicas -> Parallelism (if not explicitly set)
 		if spec.Replicas != nil && (spec.JobAttributes == nil || spec.JobAttributes.Parallelism == nil) {
 			if err := unstructured.SetNestedField(u.Object, int64(*spec.Replicas), "spec", "parallelism"); err != nil {
 				return err
 			}
 		}
 
-	default: // Deployment, StatefulSet, DaemonSet, ReplicaSet
-		// Set Selector
+	default:
 		if spec.Selector != nil {
 			selectorMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(spec.Selector)
 			if err != nil {
@@ -672,14 +590,12 @@ func (r *ApplicationReconciler) configureWorkload(u *unstructured.Unstructured, 
 			}
 		}
 
-		// Set Replicas
 		if spec.Replicas != nil && kind != "DaemonSet" {
 			if err := unstructured.SetNestedField(u.Object, int64(*spec.Replicas), "spec", "replicas"); err != nil {
 				return err
 			}
 		}
 
-		// Set Ordinals for StatefulSet
 		if kind == "StatefulSet" && ordinalStart > 0 {
 			if err := unstructured.SetNestedField(u.Object, int64(ordinalStart), "spec", "ordinals", "start"); err != nil {
 				return err
@@ -687,12 +603,7 @@ func (r *ApplicationReconciler) configureWorkload(u *unstructured.Unstructured, 
 		}
 	}
 
-	// 3. Common Fields
 	if spec.Suspend != nil {
-		// Most controllers support spec.suspend (Job, CronJob, Deployment in recent versions?)
-		// Actually Deployment/STS don't usually have suspend, but CronJob/Job do.
-		// We can check or just attempt to set it if valid for that Kind.
-		// For safety, allow it to be set. Extra fields are usually ignored or valid.
 		if err := unstructured.SetNestedField(u.Object, *spec.Suspend, "spec", "suspend"); err != nil {
 			return err
 		}

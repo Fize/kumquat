@@ -32,10 +32,8 @@ func (pl *Affinity) Filter(ctx context.Context, state *framework.CycleState, app
 		return framework.NewStatus(framework.Success, "")
 	}
 
-	// Convert cluster labels to label selector for matching
 	clusterLabels := labels.Set(cluster.Labels)
 
-	// Check if cluster matches any of the node selector terms
 	for _, term := range affinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
 		if matchNodeSelectorTerm(term, clusterLabels) {
 			return framework.NewStatus(framework.Success, "")
@@ -46,14 +44,12 @@ func (pl *Affinity) Filter(ctx context.Context, state *framework.CycleState, app
 }
 
 func matchNodeSelectorTerm(term v1.NodeSelectorTerm, clusterLabels labels.Set) bool {
-	// Check MatchExpressions
 	for _, expr := range term.MatchExpressions {
 		if !matchExpression(expr, clusterLabels) {
 			return false
 		}
 	}
 
-	// Check MatchFields (typically not used for cluster scheduling)
 	for _, expr := range term.MatchFields {
 		if !matchExpression(expr, clusterLabels) {
 			return false
@@ -92,7 +88,6 @@ func matchExpression(expr v1.NodeSelectorRequirement, clusterLabels labels.Set) 
 	case v1.NodeSelectorOpDoesNotExist:
 		return !exists
 	case v1.NodeSelectorOpGt:
-		// Not typically used for labels, but we can implement basic string comparison
 		if !exists || len(expr.Values) == 0 {
 			return false
 		}
@@ -129,9 +124,7 @@ func (pl *Affinity) ScoreExtensions() framework.ScoreExtensions {
 	return pl
 }
 
-// NormalizeScore normalizes affinity scores to 0-100 range
 func (pl *Affinity) NormalizeScore(ctx context.Context, state *framework.CycleState, app *appsv1alpha1.Application, scores map[string]int64) *framework.Status {
-	// Find max score to normalize
 	var maxScore int64 = 0
 	for _, score := range scores {
 		if score > maxScore {
@@ -139,12 +132,10 @@ func (pl *Affinity) NormalizeScore(ctx context.Context, state *framework.CycleSt
 		}
 	}
 
-	// If all scores are 0, no normalization needed
 	if maxScore == 0 {
 		return framework.NewStatus(framework.Success, "")
 	}
 
-	// Normalize to 0-100 range
 	for cluster, score := range scores {
 		scores[cluster] = score * 100 / maxScore
 	}

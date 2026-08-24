@@ -17,7 +17,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// TunnelServer defines the interface for remotedialer.Server
 type TunnelServer interface {
 	HasSession(clientKey string) bool
 	Dialer(clientKey string) remotedialer.Dialer
@@ -25,7 +24,6 @@ type TunnelServer interface {
 
 var inClusterConfig = rest.InClusterConfig
 
-// ClientManager manages clients for clusters
 type ClientManager struct {
 	HubClient    client.Client
 	TunnelServer TunnelServer
@@ -35,12 +33,9 @@ type ClientManager struct {
 	clusters map[string]cluster.Cluster
 	cancels  map[string]context.CancelFunc
 
-	// ClientCreator is used to create new clients. Defaults to client.New.
-	// Useful for testing.
 	ClientCreator func(config *rest.Config, options client.Options) (client.Client, error)
 }
 
-// NewClientManager creates a new ClientManager
 func NewClientManager(hubClient client.Client, tunnelServer TunnelServer, namespace string) *ClientManager {
 	return &ClientManager{
 		HubClient:     hubClient,
@@ -52,7 +47,6 @@ func NewClientManager(hubClient client.Client, tunnelServer TunnelServer, namesp
 	}
 }
 
-// RemoveClient removes the client for the given cluster from the cache
 func (m *ClientManager) RemoveClient(clusterName string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -64,7 +58,6 @@ func (m *ClientManager) RemoveClient(clusterName string) {
 	delete(m.clusters, clusterName)
 }
 
-// GetCluster returns a cluster for the given cluster name
 func (m *ClientManager) GetCluster(ctx context.Context, clusterName string) (cluster.Cluster, error) {
 	m.mu.RLock()
 	c, ok := m.clusters[clusterName]
@@ -76,12 +69,10 @@ func (m *ClientManager) GetCluster(ctx context.Context, clusterName string) (clu
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Double check
 	if c, ok := m.clusters[clusterName]; ok {
 		return c, nil
 	}
 
-	// Get Cluster object
 	clusterObj := &clusterv1alpha1.ManagedCluster{}
 	if err := m.HubClient.Get(ctx, client.ObjectKey{Name: clusterName}, clusterObj); err != nil {
 		return nil, fmt.Errorf("failed to get cluster %s: %w", clusterName, err)
@@ -100,7 +91,6 @@ func (m *ClientManager) GetCluster(ctx context.Context, clusterName string) (clu
 		return nil, err
 	}
 
-	// Create cluster
 	c, err = cluster.New(cfg, func(o *cluster.Options) {
 		o.Scheme = scheme.Scheme
 		o.NewClient = m.ClientCreator
@@ -109,7 +99,6 @@ func (m *ClientManager) GetCluster(ctx context.Context, clusterName string) (clu
 		return nil, fmt.Errorf("failed to create cluster accessor for %s: %w", clusterName, err)
 	}
 
-	// Start cluster in background
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		if err := c.Start(ctx); err != nil {
@@ -117,19 +106,12 @@ func (m *ClientManager) GetCluster(ctx context.Context, clusterName string) (clu
 		}
 	}()
 
-	// Wait for cache to sync?
-	// Usually we want to wait, but GetCluster might be called in reconcile loop.
-	// If we wait here, it might block.
-	// But if we don't wait, the first client call might fail or wait.
-	// controller-runtime client waits for cache sync automatically.
-
 	m.clusters[clusterName] = c
 	m.cancels[clusterName] = cancel
 
 	return c, nil
 }
 
-// GetClient returns a client for the given cluster
 func (m *ClientManager) GetClient(ctx context.Context, clusterName string) (client.Client, error) {
 	c, err := m.GetCluster(ctx, clusterName)
 	if err != nil {

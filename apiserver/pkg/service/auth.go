@@ -12,7 +12,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// AuthService authentication service
 type AuthService struct {
 	repo       repository.UserRepository
 	roleRepo   repository.RoleRepository
@@ -20,12 +19,10 @@ type AuthService struct {
 	db         *gorm.DB
 }
 
-// NewAuthService creates authentication service
 func NewAuthService(repo repository.UserRepository, roleRepo repository.RoleRepository, jwtService *JWTService, db *gorm.DB) *AuthService {
 	return &AuthService{repo: repo, roleRepo: roleRepo, jwtService: jwtService, db: db}
 }
 
-// Login user login
 func (s *AuthService) Login(ctx context.Context, username, password string) (string, *model.User, error) {
 	user, err := s.repo.GetByUsername(ctx, username)
 	if err != nil {
@@ -42,7 +39,6 @@ func (s *AuthService) Login(ctx context.Context, username, password string) (str
 		return "", nil, apperr.New(apperr.CodeInvalidPassword, "invalid username or password")
 	}
 
-	// Load role
 	if err := s.db.Model(user).Association("Role").Find(&user.Role); err != nil {
 		log.ErrorContext(ctx, "login failed: load role error", "err", err, "user_id", user.ID)
 		return "", nil, apperr.WrapCode(apperr.CodeInternal, err)
@@ -58,7 +54,6 @@ func (s *AuthService) Login(ctx context.Context, username, password string) (str
 	return token, user, nil
 }
 
-// ChangePassword changes password
 func (s *AuthService) ChangePassword(ctx context.Context, userID uint, oldPassword, newPassword string) error {
 	user, err := s.repo.GetByID(ctx, userID)
 	if err != nil {
@@ -81,7 +76,6 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uint, oldPasswo
 	return nil
 }
 
-// GetUserByID gets user by ID
 func (s *AuthService) GetUserByID(ctx context.Context, userID uint) (*model.User, error) {
 	user, err := s.repo.GetByID(ctx, userID)
 	if err != nil {
@@ -99,13 +93,11 @@ func (s *AuthService) InitAdminUser(ctx context.Context, username, email, passwo
 	if username == "" || password == "" {
 		return errors.New("bootstrap admin username and password are required")
 	}
-	// Find the admin role
 	var adminRole model.Role
 	if err := s.db.WithContext(ctx).Where("name = ?", model.RoleAdmin).First(&adminRole).Error; err != nil {
 		return fmt.Errorf("admin role not found: %w", err)
 	}
 
-	// Check if admin user already exists
 	adminUser, err := s.repo.GetByUsername(ctx, username)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return fmt.Errorf("failed to check admin user: %w", err)
@@ -115,7 +107,6 @@ func (s *AuthService) InitAdminUser(ctx context.Context, username, email, passwo
 		return errors.New("bootstrap admin username already exists; refusing to promote a preclaimed account")
 	}
 
-	// Create admin user with default credentials
 	user := model.User{
 		Username: username,
 		Email:    email,

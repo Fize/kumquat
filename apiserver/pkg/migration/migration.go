@@ -10,7 +10,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// Migrate performs database migration
 func Migrate(db *gorm.DB) error {
 	// Existing installations did not have public_id. Add it as nullable and
 	// backfill before the model's NOT NULL constraint is applied; SQLite cannot

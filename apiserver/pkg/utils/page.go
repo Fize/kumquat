@@ -1,11 +1,11 @@
 package utils
 
 import (
-	"github.com/gin-gonic/gin"
 	"strconv"
+
+	"github.com/gin-gonic/gin"
 )
 
-// GetPageSize parses pagination parameters
 func GetPageSize(c *gin.Context) (page, size int) {
 	page, _ = strconv.Atoi(c.DefaultQuery("page", "1"))
 	size, _ = strconv.Atoi(c.DefaultQuery("size", "20"))

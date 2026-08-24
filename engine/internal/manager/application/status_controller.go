@@ -24,7 +24,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
-// StatusReconciler reconciles the status of Application objects
 type StatusReconciler struct {
 	client.Client
 	Scheme        *runtime.Scheme
@@ -32,51 +31,43 @@ type StatusReconciler struct {
 	ShardManager  *sharding.ShardManager
 
 	ctrl            controller.Controller
-	watchedClusters sync.Map // map[string]bool
+	watchedClusters sync.Map
 }
 
-// Reconcile reads that state of the cluster for a Application object and makes changes based on the state read
 func (r *StatusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	app := &appsv1alpha1.Application{}
 	if err := r.Get(ctx, req.NamespacedName, app); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	// If application is being deleted, we don't need to update status
 	if !app.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
 
-	// If not yet scheduled, nothing to do
 	if len(app.Status.AppliedClusters) == 0 {
 		return ctrl.Result{}, nil
 	}
 
 	needsRequeue := false
 
-	// Ensure we are watching the clusters where this app is deployed
 	for _, clusterName := range app.Status.AppliedClusters {
-		// Check sharding responsibility
 		if !r.ShardManager.IsResponsibleFor(clusterName) {
 			continue
 		}
 
 		if err := r.ensureWatch(ctx, clusterName, app.Spec.Workload); err != nil {
 			log.FromContext(ctx).Error(err, "Failed to ensure watch for cluster", "cluster", clusterName)
-			// If tunnel is not connected yet, we need to requeue
 			if isTunnelNotConnected(err) {
 				needsRequeue = true
 			}
 		}
 	}
 
-	// Aggregate status
 	newStatus, err := r.aggregateStatus(ctx, app)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// Check if any cluster has tunnel connection issues in the aggregated status
 	for _, cs := range newStatus.ClustersStatus {
 		if strings.Contains(cs.Message, "not connected via tunnel") {
 			needsRequeue = true
@@ -91,7 +82,6 @@ func (r *StatusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, err
 	}
 
-	// If any cluster had tunnel connection issues, requeue to retry later
 	if needsRequeue {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
@@ -99,7 +89,6 @@ func (r *StatusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return ctrl.Result{}, nil
 }
 
-// isTunnelNotConnected checks if the error is due to tunnel not being connected
 func isTunnelNotConnected(err error) bool {
 	if err == nil {
 		return false
@@ -108,18 +97,15 @@ func isTunnelNotConnected(err error) bool {
 }
 
 func (r *StatusReconciler) mergeClusterStatus(existing, new []appsv1alpha1.ClusterStatus) []appsv1alpha1.ClusterStatus {
-	// Create a map of existing
 	statusMap := make(map[string]appsv1alpha1.ClusterStatus)
 	for _, s := range existing {
 		statusMap[s.ClusterName] = s
 	}
 
-	// Update with new (only for clusters we manage)
 	for _, s := range new {
 		statusMap[s.ClusterName] = s
 	}
 
-	// Convert back to list
 	result := make([]appsv1alpha1.ClusterStatus, 0, len(statusMap))
 	for _, s := range statusMap {
 		result = append(result, s)
@@ -152,7 +138,6 @@ func (r *StatusReconciler) calculatePhase(statuses []appsv1alpha1.ClusterStatus)
 }
 
 func (r *StatusReconciler) ensureWatch(ctx context.Context, clusterName string, workload appsv1alpha1.WorkloadGVK) error {
-	// Check if already watching
 	key := fmt.Sprintf("%s/%s/%s", clusterName, workload.APIVersion, workload.Kind)
 	if _, ok := r.watchedClusters.Load(key); ok {
 		return nil
@@ -163,18 +148,15 @@ func (r *StatusReconciler) ensureWatch(ctx context.Context, clusterName string, 
 		return err
 	}
 
-	// Determine object to watch based on GVK
 	u := &unstructured.Unstructured{}
 	u.SetAPIVersion(workload.APIVersion)
 	u.SetKind(workload.Kind)
 
-	// Get informer
 	informer, err := c.GetCache().GetInformer(ctx, u)
 	if err != nil {
 		return err
 	}
 
-	// Watch
 	src := &source.Informer{
 		Informer: informer,
 		Handler: handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, o client.Object) []reconcile.Request {
@@ -209,7 +191,6 @@ func (r *StatusReconciler) aggregateStatus(ctx context.Context, app *appsv1alpha
 	status := &appsv1alpha1.ApplicationStatus{}
 	status.ClustersStatus = []appsv1alpha1.ClusterStatus{}
 
-	// We iterate over AppliedClusters
 	for _, clusterName := range app.Status.AppliedClusters {
 		if !r.ShardManager.IsResponsibleFor(clusterName) {
 			continue
@@ -227,7 +208,6 @@ func (r *StatusReconciler) aggregateStatus(ctx context.Context, app *appsv1alpha
 			continue
 		}
 
-		// Get workload dynamically using Unstructured
 		u := &unstructured.Unstructured{}
 		u.SetAPIVersion(app.Spec.Workload.APIVersion)
 		u.SetKind(app.Spec.Workload.Kind)
@@ -240,8 +220,6 @@ func (r *StatusReconciler) aggregateStatus(ctx context.Context, app *appsv1alpha
 				clusterStatus.Message = err.Error()
 			}
 		} else {
-			// Extract status fields generically
-			// Most workloads (Deployment, StatefulSet, Kruise cloneset) have these fields
 			replicas, _, _ := unstructured.NestedInt64(u.Object, "spec", "replicas")
 			readyReplicas, _, _ := unstructured.NestedInt64(u.Object, "status", "readyReplicas")
 
@@ -254,7 +232,6 @@ func (r *StatusReconciler) aggregateStatus(ctx context.Context, app *appsv1alpha
 				clusterStatus.Phase = appsv1alpha1.ClusterPhaseProgressing
 			}
 
-			// Check for common error conditions in status.conditions
 			if conditions, found, _ := unstructured.NestedSlice(u.Object, "status", "conditions"); found {
 				for _, cond := range conditions {
 					if cMap, ok := cond.(map[string]interface{}); ok {
@@ -262,7 +239,6 @@ func (r *StatusReconciler) aggregateStatus(ctx context.Context, app *appsv1alpha
 						cStatus, _ := cMap["status"].(string)
 						cMessage, _ := cMap["message"].(string)
 
-						// Common failure signals in Deployment/StatefulSet
 						if (cType == "Progressing" && cStatus == "False") ||
 							(cType == "ReplicaFailure" && cStatus == "True") {
 							clusterStatus.Phase = appsv1alpha1.ClusterPhaseDegraded
@@ -276,7 +252,6 @@ func (r *StatusReconciler) aggregateStatus(ctx context.Context, app *appsv1alpha
 		status.ClustersStatus = append(status.ClustersStatus, clusterStatus)
 	}
 
-	// Determine overall phase
 	if len(status.ClustersStatus) == 0 {
 		status.HealthPhase = appsv1alpha1.Unknown
 	} else {
@@ -303,7 +278,6 @@ func (r *StatusReconciler) aggregateStatus(ctx context.Context, app *appsv1alpha
 	return status, nil
 }
 
-// SetupWithManager sets up the controller with the Manager.
 func (r *StatusReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	c, err := controller.New("application-status-controller", mgr, controller.Options{
 		Reconciler: r,

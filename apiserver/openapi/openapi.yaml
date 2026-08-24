@@ -170,6 +170,7 @@ components:
     ModuleCreate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ModuleCreate'}}}}
     ModuleUpdate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ModuleUpdate'}}}}
     ProjectCreate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ProjectCreate'}}}}
+    ProjectUpdate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ProjectUpdate'}}}}
     WorkspaceCreate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WorkspaceCreate'}}}}
     WorkspaceUpdate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WorkspaceUpdate'}}}}
     ApplicationCreate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ApplicationCreate'}}}}
@@ -187,6 +188,7 @@ components:
     ModuleUpdate: {type: object, additionalProperties: false, properties: {name: {type: string}, parentId: {$ref: '#/components/schemas/PublicID'}, sort: {type: integer}}}
     ProjectConfig: {type: object, additionalProperties: {oneOf: [{type: string}, {type: number}, {type: integer}, {type: boolean}]}}
     ProjectCreate: {type: object, additionalProperties: false, required: [name, moduleId], properties: {name: {type: string}, moduleId: {$ref: '#/components/schemas/PublicID'}, config: {$ref: '#/components/schemas/ProjectConfig'}}}
+    ProjectUpdate: {type: object, additionalProperties: false, properties: {name: {type: string}, moduleId: {$ref: '#/components/schemas/PublicID'}, config: {$ref: '#/components/schemas/ProjectConfig'}}}
     WorkloadRef: {type: object, additionalProperties: false, required: [apiVersion, kind], properties: {apiVersion: {type: string}, kind: {type: string, enum: [Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob]}}}
     SecretKeyRef: {type: object, additionalProperties: false, required: [secretName, key], properties: {secretName: {type: string, minLength: 1}, key: {type: string, minLength: 1}, optional: {type: boolean}}}
     EnvironmentVariable: {type: object, additionalProperties: false, required: [name, valueFrom], properties: {name: {type: string}, valueFrom: {$ref: '#/components/schemas/SecretKeyRef'}}}

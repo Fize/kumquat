@@ -35,7 +35,6 @@ import (
 	pkglabel "github.com/fize/kumquat/engine/pkg/util/labels"
 )
 
-// WorkspaceReconciler reconciles a Workspace object
 type WorkspaceReconciler struct {
 	client.Client
 	Scheme        *runtime.Scheme
@@ -46,7 +45,6 @@ type WorkspaceReconciler struct {
 // +kubebuilder:rbac:groups=workspace.kumquat.io,resources=workspaces/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=storage.kumquat.io,resources=managedclusters,verbs=get;list;watch
 
-// Reconcile is part of the main kubernetes reconciliation loop
 func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
@@ -60,32 +58,27 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		nsName = workspace.Name
 	}
 
-	// 0. Ensure namespace exists in Hub cluster
 	hubNS := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: nsName,
 		},
 	}
-	// Create or Update the Namespace, ensuring the OwnerReference is set (Adoption)
 	if _, err := ctrl.CreateOrUpdate(ctx, r.Client, hubNS, func() error {
 		pkglabel.CopyBusinessIdentity(hubNS, &workspace)
 
-		// This block is executed for both Create (before) and Update (after fetching)
-		// It ensures that even if the Namespace exists, we try to adopt it by setting the OwnerRef.
+		// Set OwnerReference to adopt existing namespace if present.
 		return controllerutil.SetControllerReference(&workspace, hubNS, r.Scheme)
 	}); err != nil {
 		logger.Error(err, "Failed to reconcile hub namespace")
 		return ctrl.Result{}, err
 	}
 
-	// 1. List all ManagedClusters
 	var clusterList storagev1alpha1.ManagedClusterList
 	if err := r.List(ctx, &clusterList); err != nil {
 		logger.Error(err, "Failed to list managed clusters")
 		return ctrl.Result{}, err
 	}
 
-	// 2. Filter clusters
 	var targetClusters []storagev1alpha1.ManagedCluster
 	selector, err := metav1.LabelSelectorAsSelector(workspace.Spec.ClusterSelector)
 	if err != nil {
@@ -99,7 +92,6 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 	}
 
-	// 3. Propagate to each cluster
 	var appliedClusters []string
 	var failedClusters []workspacev1alpha1.ClusterError
 	now := metav1.Now()
@@ -117,11 +109,9 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		appliedClusters = append(appliedClusters, c.Name)
 	}
 
-	// 4. Update status
 	workspace.Status.AppliedClusters = appliedClusters
 	workspace.Status.FailedClusters = failedClusters
 
-	// Set Ready condition
 	readyCondition := metav1.Condition{
 		Type:               "Ready",
 		LastTransitionTime: now,
@@ -144,7 +134,6 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		readyCondition.Message = "No clusters match the selector"
 	}
 
-	// Update or add the condition
 	found := false
 	for i, cond := range workspace.Status.Conditions {
 		if cond.Type == "Ready" {
@@ -161,7 +150,6 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 
-	// Requeue if there are failures to retry
 	if len(failedClusters) > 0 {
 		return ctrl.Result{RequeueAfter: 30}, nil
 	}
@@ -169,14 +157,12 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return ctrl.Result{}, nil
 }
 
-// reconcileCluster reconciles the workspace resources in a single cluster
 func (r *WorkspaceReconciler) reconcileCluster(ctx context.Context, workspace *workspacev1alpha1.Workspace, clusterName, nsName string) error {
 	edgeClient, err := r.ClientManager.GetClient(ctx, clusterName)
 	if err != nil {
 		return fmt.Errorf("failed to get client: %w", err)
 	}
 
-	// Create namespace
 	ns := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: nsName,
@@ -189,7 +175,6 @@ func (r *WorkspaceReconciler) reconcileCluster(ctx context.Context, workspace *w
 		return fmt.Errorf("failed to reconcile namespace: %w", err)
 	}
 
-	// Create ResourceQuota if specified
 	if workspace.Spec.ResourceConstraints != nil && workspace.Spec.ResourceConstraints.Quota != nil {
 		quota := &corev1.ResourceQuota{
 			ObjectMeta: metav1.ObjectMeta{
@@ -206,7 +191,6 @@ func (r *WorkspaceReconciler) reconcileCluster(ctx context.Context, workspace *w
 		}
 	}
 
-	// Create LimitRange if specified
 	if workspace.Spec.ResourceConstraints != nil && workspace.Spec.ResourceConstraints.LimitRange != nil {
 		limits := &corev1.LimitRange{
 			ObjectMeta: metav1.ObjectMeta{
@@ -226,7 +210,6 @@ func (r *WorkspaceReconciler) reconcileCluster(ctx context.Context, workspace *w
 	return nil
 }
 
-// SetupWithManager sets up the controller with the Manager.
 func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacev1alpha1.Workspace{}).

@@ -8,7 +8,6 @@ import (
 )
 
 var (
-	// HeartbeatTotal counts agent heartbeat attempts.
 	HeartbeatTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "kumquat",
@@ -19,7 +18,6 @@ var (
 		[]string{"result"},
 	)
 
-	// HeartbeatLatency records the round-trip latency of heartbeat requests.
 	HeartbeatLatency = prometheus.NewHistogram(
 		prometheus.HistogramOpts{
 			Namespace: "kumquat",
@@ -30,7 +28,6 @@ var (
 		},
 	)
 
-	// TunnelConnected records whether the agent's tunnel connection is active (1=connected, 0=disconnected).
 	TunnelConnected = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Namespace: "kumquat",
@@ -40,7 +37,6 @@ var (
 		},
 	)
 
-	// TunnelReconnectTotal counts agent tunnel reconnection attempts.
 	TunnelReconnectTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "kumquat",
@@ -61,13 +57,11 @@ func init() {
 	)
 }
 
-// RecordHeartbeat records a heartbeat send attempt.
 func RecordHeartbeat(result string, latency time.Duration) {
 	HeartbeatTotal.WithLabelValues(result).Inc()
 	HeartbeatLatency.Observe(latency.Seconds())
 }
 
-// SetTunnelConnected sets the tunnel connection gauge.
 func SetTunnelConnected(connected bool) {
 	v := 0.0
 	if connected {
@@ -76,7 +70,6 @@ func SetTunnelConnected(connected bool) {
 	TunnelConnected.Set(v)
 }
 
-// RecordTunnelReconnect records a tunnel reconnection attempt.
 func RecordTunnelReconnect(result string) {
 	TunnelReconnectTotal.WithLabelValues(result).Inc()
 }

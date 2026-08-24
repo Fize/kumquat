@@ -8,7 +8,6 @@ import (
 )
 
 var (
-	// AddonReconcileTotal counts addon reconcile operations.
 	AddonReconcileTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "kumquat",
@@ -19,7 +18,6 @@ var (
 		[]string{"name", "result"},
 	)
 
-	// AddonReconcileDuration records addon reconcile duration.
 	AddonReconcileDuration = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Namespace: "kumquat",
@@ -31,7 +29,6 @@ var (
 		[]string{"name"},
 	)
 
-	// AddonHelmOperationTotal counts Helm operations for addons.
 	AddonHelmOperationTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "kumquat",
@@ -42,7 +39,6 @@ var (
 		[]string{"name", "operation", "result"},
 	)
 
-	// AddonHelmOperationDuration records Helm operation duration.
 	AddonHelmOperationDuration = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Namespace: "kumquat",
@@ -64,13 +60,11 @@ func init() {
 	)
 }
 
-// RecordAddonReconcile records an addon reconcile operation.
 func RecordAddonReconcile(name, result string, duration time.Duration) {
 	AddonReconcileTotal.WithLabelValues(name, result).Inc()
 	AddonReconcileDuration.WithLabelValues(name).Observe(duration.Seconds())
 }
 
-// RecordAddonHelmOperation records a Helm operation for an addon.
 func RecordAddonHelmOperation(name, operation, result string, duration time.Duration) {
 	AddonHelmOperationTotal.WithLabelValues(name, operation, result).Inc()
 	AddonHelmOperationDuration.WithLabelValues(name, operation).Observe(duration.Seconds())

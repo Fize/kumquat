@@ -8,30 +8,25 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// WorkspaceService provides operations for workspace management
 type WorkspaceService struct {
 	k8sClient client.Client
 }
 
-// NewWorkspaceService creates a new workspace service
 func NewWorkspaceService(k8sClient client.Client) *WorkspaceService {
 	return &WorkspaceService{k8sClient: k8sClient}
 }
 
-// ListWorkspacesRequest workspace list query parameters
 type ListWorkspacesRequest struct {
-	Cluster  string // filter workspaces on a specific cluster
-	Limit    int64  // page size, 0 means no limit
-	Continue string // pagination cursor
+	Cluster  string
+	Limit    int64
+	Continue string
 }
 
-// ListWorkspacesResponse workspace list response
 type ListWorkspacesResponse struct {
 	Items    []workspacev1alpha1.Workspace `json:"items"`
-	Continue string                        `json:"continue,omitempty"` // next page cursor
+	Continue string                        `json:"continue,omitempty"`
 }
 
-// List lists all workspaces
 func (s *WorkspaceService) List(ctx context.Context, req *ListWorkspacesRequest) (*ListWorkspacesResponse, error) {
 	workspaceList := &workspacev1alpha1.WorkspaceList{}
 	opts := []client.ListOption{}

@@ -9,20 +9,16 @@ import (
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 )
 
-// RolloutBuilder builds Rollout resources for kruise-rollout
 type RolloutBuilder struct {
 	calculator *GlobalReplicaCalculator
 }
 
-// NewRolloutBuilder creates a new RolloutBuilder
 func NewRolloutBuilder() *RolloutBuilder {
 	return &RolloutBuilder{
 		calculator: NewGlobalReplicaCalculator(),
 	}
 }
 
-// BuildRollout builds a Rollout resource for the given application and cluster
-// assignment: the replica assignment for this cluster (canary/stable replicas)
 func (b *RolloutBuilder) BuildRollout(
 	app *appsv1alpha1.Application,
 	clusterName string,
@@ -44,8 +40,8 @@ func (b *RolloutBuilder) BuildRollout(
 				"labels": map[string]interface{}{
 					"app.kubernetes.io/name":       app.Name,
 					"app.kubernetes.io/managed-by": "kumquat",
-					"kumquat.io/application":        app.Name,
-					"kumquat.io/cluster":            clusterName,
+					"kumquat.io/application":       app.Name,
+					"kumquat.io/cluster":           clusterName,
 				},
 				"ownerReferences": []interface{}{
 					map[string]interface{}{
@@ -65,7 +61,6 @@ func (b *RolloutBuilder) BuildRollout(
 	return rollout, nil
 }
 
-// buildRolloutSpec builds the spec for Rollout
 func (b *RolloutBuilder) buildRolloutSpec(
 	app *appsv1alpha1.Application,
 	strategy *appsv1alpha1.RolloutStrategy,
@@ -81,7 +76,6 @@ func (b *RolloutBuilder) buildRolloutSpec(
 		},
 	}
 
-	// Build strategy-specific configuration
 	switch strategy.Type {
 	case appsv1alpha1.RolloutTypeCanary:
 		if s := b.buildCanaryStrategy(strategy, assignment); s != nil {
@@ -100,9 +94,8 @@ func (b *RolloutBuilder) buildRolloutSpec(
 	return spec
 }
 
-// buildCanaryStrategy builds canary rollout strategy
-// When GlobalReplicaDistribution is enabled, it uses absolute replica counts
-// Otherwise, it falls back to percentage-based steps
+// When GlobalReplicaDistribution is enabled, it uses absolute replica counts;
+// otherwise, it falls back to percentage-based steps.
 func (b *RolloutBuilder) buildCanaryStrategy(strategy *appsv1alpha1.RolloutStrategy, assignment *ClusterReplicaAssignment) map[string]interface{} {
 	if strategy.Canary == nil {
 		return nil
@@ -110,17 +103,13 @@ func (b *RolloutBuilder) buildCanaryStrategy(strategy *appsv1alpha1.RolloutStrat
 
 	var steps []interface{}
 
-	// Check if global distribution is enabled
 	if strategy.Canary.GlobalReplicaDistribution != nil && assignment != nil {
-		// Use absolute replica count for this cluster
-		// The canary replicas are already calculated by GlobalReplicaCalculator
 		steps = []interface{}{
 			map[string]interface{}{
-				"replicas": int64(assignment.CanaryReplicas), // Use int64 for JSON compatibility
+				"replicas": int64(assignment.CanaryReplicas),
 			},
 		}
 	} else {
-		// Fall back to percentage-based steps
 		steps = b.buildCanarySteps(strategy.Canary.Steps)
 	}
 
@@ -128,7 +117,6 @@ func (b *RolloutBuilder) buildCanaryStrategy(strategy *appsv1alpha1.RolloutStrat
 		"steps": steps,
 	}
 
-	// Add traffic routing if specified
 	if strategy.Canary.TrafficRouting != nil {
 		canary["trafficRouting"] = b.buildTrafficRouting(strategy.Canary.TrafficRouting)
 	}
@@ -138,7 +126,6 @@ func (b *RolloutBuilder) buildCanaryStrategy(strategy *appsv1alpha1.RolloutStrat
 	}
 }
 
-// buildBlueGreenStrategy builds blue-green rollout strategy
 func (b *RolloutBuilder) buildBlueGreenStrategy(strategy *appsv1alpha1.RolloutStrategy) map[string]interface{} {
 	if strategy.BlueGreen == nil {
 		return nil
@@ -165,14 +152,11 @@ func (b *RolloutBuilder) buildBlueGreenStrategy(strategy *appsv1alpha1.RolloutSt
 	}
 }
 
-// buildABTestStrategy builds A/B test rollout strategy
-// In cross-cluster scenarios, ABTest uses different replicas based on cluster role
 func (b *RolloutBuilder) buildABTestStrategy(strategy *appsv1alpha1.RolloutStrategy, assignment *ClusterReplicaAssignment) map[string]interface{} {
 	if strategy.ABTest == nil || assignment == nil {
 		return nil
 	}
 
-	// Check if this cluster is a candidate cluster
 	isCandidate := false
 	for _, c := range strategy.ABTest.CandidateClusters {
 		if c == assignment.ClusterName {
@@ -183,16 +167,14 @@ func (b *RolloutBuilder) buildABTestStrategy(strategy *appsv1alpha1.RolloutStrat
 
 	var canaryReplicas int32
 	if isCandidate {
-		// Candidate cluster gets the specified percentage
 		canaryReplicas = int32(float64(assignment.TotalReplicas) * float64(strategy.ABTest.TrafficSplit) / 100.0)
 	} else {
-		// Baseline cluster gets no canary (all stable)
 		canaryReplicas = 0
 	}
 
 	steps := []interface{}{
 		map[string]interface{}{
-			"replicas": int64(canaryReplicas), // Use int64 for JSON compatibility
+			"replicas": int64(canaryReplicas),
 		},
 	}
 
@@ -205,7 +187,6 @@ func (b *RolloutBuilder) buildABTestStrategy(strategy *appsv1alpha1.RolloutStrat
 	}
 }
 
-// buildCanarySteps builds canary steps
 func (b *RolloutBuilder) buildCanarySteps(steps []appsv1alpha1.CanaryStep) []interface{} {
 	var result []interface{}
 
@@ -214,7 +195,6 @@ func (b *RolloutBuilder) buildCanarySteps(steps []appsv1alpha1.CanaryStep) []int
 			"replicas": fmt.Sprintf("%d%%", step.Weight),
 		}
 
-		// Add pause configuration
 		if step.Pause != nil && step.Pause.Duration != nil {
 			stepObj["pause"] = map[string]interface{}{
 				"duration": int64(*step.Pause.Duration),
@@ -227,7 +207,6 @@ func (b *RolloutBuilder) buildCanarySteps(steps []appsv1alpha1.CanaryStep) []int
 	return result
 }
 
-// buildTrafficRouting builds traffic routing configuration
 func (b *RolloutBuilder) buildTrafficRouting(tr *appsv1alpha1.TrafficRouting) map[string]interface{} {
 	traffic := map[string]interface{}{}
 
@@ -256,7 +235,6 @@ func (b *RolloutBuilder) buildTrafficRouting(tr *appsv1alpha1.TrafficRouting) ma
 	return traffic
 }
 
-// BuildEmptyRollout builds an empty Rollout for deletion
 func (b *RolloutBuilder) BuildEmptyRollout(app *appsv1alpha1.Application) *unstructured.Unstructured {
 	return &unstructured.Unstructured{
 		Object: map[string]interface{}{
@@ -270,7 +248,6 @@ func (b *RolloutBuilder) BuildEmptyRollout(app *appsv1alpha1.Application) *unstr
 	}
 }
 
-// getRolloutGVK returns the GroupVersionKind for Rollout
 func getRolloutGVK() schema.GroupVersionKind {
 	return schema.GroupVersionKind{
 		Group:   "rollouts.kruise.io",

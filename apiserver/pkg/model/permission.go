@@ -1,24 +1,20 @@
 package model
 
-// Resource type constants
 type ResourceType string
 
 const (
-	// Original resources
 	ResourceModule  = "module"
 	ResourceProject = "project"
 	ResourceUser    = "user"
 	ResourceRole    = "role"
 	ResourceAll     = "*"
 
-	// New K8s CRD resources
-	ResourceCluster     = "cluster"     // Cluster resource - Admin only
-	ResourceAddon       = "addon"       // Addon resource - Admin only
-	ResourceApplication = "application" // Application resource - Admin/Member
-	ResourceWorkspace   = "workspace"   // Workspace - Admin/Member
+	ResourceCluster     = "cluster"
+	ResourceAddon       = "addon"
+	ResourceApplication = "application"
+	ResourceWorkspace   = "workspace"
 )
 
-// Action type constants
 const (
 	ActionRead   = "read"
 	ActionWrite  = "write"
@@ -26,22 +22,19 @@ const (
 	ActionAll    = "*"
 )
 
-// Permission permission model, ACL rule table
 type Permission struct {
 	Base
 	RoleID   uint   `json:"role_id" gorm:"index;not null"`
 	Role     Role   `json:"role" gorm:"foreignKey:RoleID"`
-	Resource string `json:"resource" gorm:"size:64;not null"` // module, project, user, role, cluster, addon, application, workspace, *
-	Action   string `json:"action" gorm:"size:32;not null"`   // read, write, delete, *
-	Effect   string `json:"effect" gorm:"size:16;not null;default:allow"` // allow, deny
+	Resource string `json:"resource" gorm:"size:64;not null"`
+	Action   string `json:"action" gorm:"size:32;not null"`
+	Effect   string `json:"effect" gorm:"size:16;not null;default:allow"`
 }
 
-// TableName specifies table name
 func (Permission) TableName() string {
 	return "permissions"
 }
 
-// PermissionEffect permission effect constants
 const (
 	EffectAllow = "allow"
 	EffectDeny  = "deny"

@@ -10,13 +10,10 @@ import (
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 )
 
-// Health is a plugin that filters out clusters that are not ready or reachable.
 type Health struct{}
 
-// Name returns the plugin name.
 func (h *Health) Name() string { return "Health" }
 
-// Filter checks if the cluster is ready and reachable.
 func (h *Health) Filter(ctx context.Context, state *framework.CycleState, app *appsv1alpha1.Application, cluster *clusterv1alpha1.ManagedCluster) *framework.Status {
 	for _, cond := range cluster.Status.Conditions {
 		switch cond.Type {
@@ -33,5 +30,4 @@ func (h *Health) Filter(ctx context.Context, state *framework.CycleState, app *a
 	return framework.NewStatus(framework.Success, "")
 }
 
-// New initializes a new Health plugin.
 func New() framework.Plugin { return &Health{} }

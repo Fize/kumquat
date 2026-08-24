@@ -13,8 +13,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// CreateUserRequest represents create user request
-// swagger:model
 type CreateUserRequest struct {
 	Username string `json:"username" binding:"required,min=3,max=32" example:"john_doe"`
 	Email    string `json:"email" binding:"required,email" example:"john@example.com"`
@@ -24,22 +22,18 @@ type CreateUserRequest struct {
 	ModuleID *uint  `json:"module_id" example:"1"`
 }
 
-// UpdateUserRequest represents update user request
-// swagger:model
 type UpdateUserRequest struct {
 	Nickname string `json:"nickname" example:"John Updated"`
 	RoleID   uint   `json:"role_id" example:"2"`
 	ModuleID *uint  `json:"module_id" example:"1"`
 }
 
-// UserController implements RestController interface
 type UserController struct {
 	svc            *service.UserService
 	rs             *service.RoleService
 	authMiddleware *middleware.AuthMiddleware
 }
 
-// NewUserController creates a new user controller
 func NewUserController(userSvc *service.UserService, roleSvc *service.RoleService, authMiddleware *middleware.AuthMiddleware) *UserController {
 	return &UserController{svc: userSvc, rs: roleSvc, authMiddleware: authMiddleware}
 }
@@ -60,19 +54,6 @@ func (c *UserController) Middlewares() []ginserver.MiddlewaresObject {
 	}
 }
 
-// List retrieves user list
-// @Summary Get user list (paginated)
-// @Description Get paginated user list, requires admin role or user:read permission
-// @Tags users
-// @Accept json
-// @Produce json
-// @Security Bearer
-// @Param page query int false "page number" default(1)
-// @Param size query int false "page size" default(10)
-// @Success 200 {object} map[string]interface{} "{\"code\":0,\"data\":{users},\"pagination\":{...}}"
-// @Failure 401 {object} map[string]interface{} "{\"code\":401,\"message\":\"unauthorized\"}"
-// @Failure 403 {object} map[string]interface{} "{\"code\":403,\"message\":\"no permission\"}"
-// @Router /users [get]
 func (c *UserController) List() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		page, size := utils.GetPageSize(ctx)
@@ -98,19 +79,6 @@ func (c *UserController) List() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Get retrieves a single user
-// @Summary Get user information by ID
-// @Description Get user details by specified ID
-// @Tags users
-// @Accept json
-// @Produce json
-// @Security Bearer
-// @Param id path int true "user ID"
-// @Success 200 {object} map[string]interface{} "{\"code\":0,\"data\":{user}}"
-// @Failure 400 {object} map[string]interface{} "{\"code\":400,\"message\":\"invalid user ID\"}"
-// @Failure 401 {object} map[string]interface{} "{\"code\":401,\"message\":\"unauthorized\"}"
-// @Failure 404 {object} map[string]interface{} "{\"code\":404,\"message\":\"user not found\"}"
-// @Router /users/{id} [get]
 func (c *UserController) Get() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		id, err := strconv.ParseUint(ctx.Param("id"), 10, 32)
@@ -135,20 +103,6 @@ func (c *UserController) Get() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Create creates a user
-// @Summary Create new user
-// @Description Create new user account, only admin role can perform
-// @Tags users
-// @Accept json
-// @Produce json
-// @Security Bearer
-// @Param request body CreateUserRequest true "create user request"
-// @Success 200 {object} map[string]interface{} "{\"code\":0,\"data\":{user}}"
-// @Failure 400 {object} map[string]interface{} "{\"code\":400,\"message\":\"invalid request parameters\"}"
-// @Failure 401 {object} map[string]interface{} "{\"code\":401,\"message\":\"unauthorized\"}"
-// @Failure 403 {object} map[string]interface{} "{\"code\":403,\"message\":\"no permission\"}"
-// @Failure 409 {object} map[string]interface{} "{\"code\":409,\"message\":\"username or email already exists\"}"
-// @Router /users [post]
 func (c *UserController) Create() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		var req struct {
@@ -170,26 +124,11 @@ func (c *UserController) Create() (gin.HandlerFunc, error) {
 			utils.Conflict(ctx, err.Error())
 			return
 		}
-		log.InfoContext(ctx.Request.Context(), "user created", "user_id", user.ID, "username", user.Username)
+		log.InfoContext(ctx, "user created", "user_id", user.ID, "username", user.Username)
 		utils.Success(ctx, user.ToResponse())
 	}, nil
 }
 
-// Update updates user
-// @Summary Update user information
-// @Description Update specified user information, only admin role can perform
-// @Tags users
-// @Accept json
-// @Produce json
-// @Security Bearer
-// @Param id path int true "user ID"
-// @Param request body UpdateUserRequest true "update user request"
-// @Success 200 {object} map[string]interface{} "{\"code\":0,\"data\":{user}}"
-// @Failure 400 {object} map[string]interface{} "{\"code\":400,\"message\":\"invalid request parameters\"}"
-// @Failure 401 {object} map[string]interface{} "{\"code\":401,\"message\":\"unauthorized\"}"
-// @Failure 403 {object} map[string]interface{} "{\"code\":403,\"message\":\"no permission\"}"
-// @Failure 404 {object} map[string]interface{} "{\"code\":404,\"message\":\"user not found\"}"
-// @Router /users/{id} [put]
 func (c *UserController) Update() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		id, err := strconv.ParseUint(ctx.Param("id"), 10, 32)
@@ -213,24 +152,11 @@ func (c *UserController) Update() (gin.HandlerFunc, error) {
 			utils.NotFound(ctx, err.Error())
 			return
 		}
-		log.InfoContext(ctx.Request.Context(), "user updated", "user_id", user.ID)
+		log.InfoContext(ctx, "user updated", "user_id", user.ID)
 		utils.Success(ctx, user.ToResponse())
 	}, nil
 }
 
-// Delete deletes user
-// @Summary Delete user
-// @Description Delete specified user, only admin role can perform. Cannot delete last admin user.
-// @Tags users
-// @Accept json
-// @Produce json
-// @Security Bearer
-// @Param id path int true "user ID"
-// @Success 200 {object} map[string]interface{} "{\"code\":0,\"message\":\"deleted\"}"
-// @Failure 401 {object} map[string]interface{} "{\"code\":401,\"message\":\"unauthorized\"}"
-// @Failure 403 {object} map[string]interface{} "{\"code\":403,\"message\":\"cannot delete last admin user\"}"
-// @Failure 404 {object} map[string]interface{} "{\"code\":404,\"message\":\"user not found\"}"
-// @Router /users/{id} [delete]
 func (c *UserController) Delete() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		id, err := strconv.ParseUint(ctx.Param("id"), 10, 32)

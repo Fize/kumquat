@@ -32,7 +32,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// AgentOptions holds the configuration for the Agent
 type AgentOptions struct {
 	HubURL             string
 	TunnelURL          string
@@ -44,7 +43,6 @@ type AgentOptions struct {
 	HeartbeatInterval  time.Duration
 }
 
-// Agent is the edge agent that connects to the Hub
 type Agent struct {
 	Options     AgentOptions
 	HubClient   client.Client
@@ -56,14 +54,12 @@ var inClusterConfig = rest.InClusterConfig
 var serviceAccountTokenPath = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 var serviceAccountCAPath = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 
-// NewAgent creates a new Agent with the given options
 func NewAgent(opts AgentOptions) *Agent {
 	return &Agent{
 		Options: opts,
 	}
 }
 
-// InitHubClient initializes the client to talk to the Hub
 func (a *Agent) InitHubClient() error {
 	var config *rest.Config
 	var err error
@@ -141,19 +137,16 @@ func (a *Agent) tunnelTLSConfig() (*tls.Config, error) {
 func (a *Agent) getClusterCredentials() (map[string]string, error) {
 	creds := make(map[string]string)
 
-	// Read CA
 	caData, err := os.ReadFile(serviceAccountCAPath)
 	if err == nil {
 		creds[constants.AnnotationCredentialsCA] = base64.StdEncoding.EncodeToString(caData)
 	}
 
-	// Read Token
 	tokenData, err := os.ReadFile(serviceAccountTokenPath)
 	if err == nil {
 		creds[constants.AnnotationCredentialsToken] = string(tokenData)
 	}
 
-	// Determine APIServer URL
 	host := os.Getenv("KUBERNETES_SERVICE_HOST")
 	port := os.Getenv("KUBERNETES_SERVICE_PORT")
 	if host != "" && port != "" {
@@ -342,12 +335,10 @@ func (a *Agent) sendHeartbeat(ctx context.Context) error {
 	now := metav1.Now()
 	cluster.Status.LastKeepAliveTime = &now
 
-	// Collect and update resource summary from local cluster
 	if a.LocalClient != nil {
 		if rs := a.collectResourceSummary(ctx); rs != nil {
 			cluster.Status.ResourceSummary = rs
 		}
-		// Collect and update node summary from local cluster
 		if ns := a.collectNodeSummary(ctx); ns != nil {
 			cluster.Status.NodeSummary = ns
 		}
@@ -363,8 +354,6 @@ func (a *Agent) sendHeartbeat(ctx context.Context) error {
 	return nil
 }
 
-// collectResourceSummary collects resource information from the local cluster nodes
-// and returns a ResourceSummary slice for reporting to the Hub.
 func (a *Agent) collectResourceSummary(ctx context.Context) []clusterv1alpha1.ResourceSummary {
 	nodeList := &corev1.NodeList{}
 	if err := a.LocalClient.List(ctx, nodeList); err != nil {
@@ -380,7 +369,6 @@ func (a *Agent) collectResourceSummary(ctx context.Context) []clusterv1alpha1.Re
 
 	var totalAllocatable, totalAllocated corev1.ResourceList
 
-	// Sum allocatable resources from all nodes
 	for i := range nodeList.Items {
 		node := &nodeList.Items[i]
 		if totalAllocatable == nil {
@@ -396,7 +384,6 @@ func (a *Agent) collectResourceSummary(ctx context.Context) []clusterv1alpha1.Re
 		}
 	}
 
-	// Sum allocated resources from running pods
 	for i := range podList.Items {
 		pod := &podList.Items[i]
 		if pod.Status.Phase != corev1.PodRunning && pod.Status.Phase != corev1.PodPending {
@@ -434,8 +421,6 @@ func (a *Agent) collectResourceSummary(ctx context.Context) []clusterv1alpha1.Re
 	}
 }
 
-// collectNodeSummary collects node status information from the local cluster
-// and returns a NodeSummary slice for reporting to the Hub.
 func (a *Agent) collectNodeSummary(ctx context.Context) []clusterv1alpha1.NodeSummary {
 	nodeList := &corev1.NodeList{}
 	if err := a.LocalClient.List(ctx, nodeList); err != nil {

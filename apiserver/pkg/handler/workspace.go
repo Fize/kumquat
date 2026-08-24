@@ -3,11 +3,11 @@ package handler
 import (
 	"github.com/fize/go-ext/ginserver"
 	"github.com/fize/go-ext/log"
-	workspacev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/workspace/v1alpha1"
 	"github.com/fize/kumquat/apiserver/pkg/middleware"
 	"github.com/fize/kumquat/apiserver/pkg/model"
 	"github.com/fize/kumquat/apiserver/pkg/service"
 	"github.com/fize/kumquat/apiserver/pkg/utils"
+	workspacev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/workspace/v1alpha1"
 	"github.com/gin-gonic/gin"
 )
 
@@ -37,8 +37,6 @@ func (c *WorkspaceController) Version() string {
 	return "v1"
 }
 
-// Middlewares returns the middlewares for this controller
-// Workspace management: Admin/Member can read/write, Guest read-only
 func (c *WorkspaceController) Middlewares() []ginserver.MiddlewaresObject {
 	return []ginserver.MiddlewaresObject{
 		{
@@ -58,14 +56,12 @@ func (c *WorkspaceController) Middlewares() []ginserver.MiddlewaresObject {
 	}
 }
 
-// ListWorkspacesRequest represents workspace list query parameters
 type ListWorkspacesRequest struct {
 	Cluster  string `form:"cluster"`
-	Limit    int64  `form:"limit"`     // page size
-	Continue string `form:"continue"`  // pagination cursor
+	Limit    int64  `form:"limit"`
+	Continue string `form:"continue"`
 }
 
-// List GET /workspaces
 func (c *WorkspaceController) List() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		var req ListWorkspacesRequest
@@ -89,7 +85,6 @@ func (c *WorkspaceController) List() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Get GET /workspaces/:id
 func (c *WorkspaceController) Get() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		name := ctx.Param("id")
@@ -109,7 +104,6 @@ func (c *WorkspaceController) Get() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Create POST /workspaces
 func (c *WorkspaceController) Create() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		var workspace workspacev1alpha1.Workspace
@@ -130,7 +124,6 @@ func (c *WorkspaceController) Create() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Update PUT /workspaces/:id
 func (c *WorkspaceController) Update() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		name := ctx.Param("id")
@@ -145,10 +138,8 @@ func (c *WorkspaceController) Update() (gin.HandlerFunc, error) {
 			return
 		}
 
-		// Ensure the name matches the URL parameter
 		workspace.Name = name
 
-		// ResourceVersion is required for optimistic concurrency control
 		if workspace.ResourceVersion == "" {
 			utils.BadRequest(ctx, "resourceVersion is required for update operations")
 			return
@@ -166,7 +157,6 @@ func (c *WorkspaceController) Update() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Delete DELETE /workspaces/:id
 func (c *WorkspaceController) Delete() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		name := ctx.Param("id")
@@ -185,7 +175,6 @@ func (c *WorkspaceController) Delete() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// GetClusters GET /workspaces/:id/clusters
 func (c *WorkspaceController) GetClusters() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		name := ctx.Param("id")
@@ -208,7 +197,6 @@ func (c *WorkspaceController) GetClusters() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Patch implements partial update (not supported for workspace)
 func (c *WorkspaceController) Patch() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		utils.BadRequest(ctx, "patch not supported for workspaces")

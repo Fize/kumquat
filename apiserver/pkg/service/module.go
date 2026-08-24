@@ -12,19 +12,15 @@ import (
 	"gorm.io/gorm"
 )
 
-// ModuleService module service
-
 type ModuleService struct {
 	repo repository.ModuleRepository
-	db   *gorm.DB // reserved for recursive deletion transaction
+	db   *gorm.DB
 }
 
-// NewModuleService creates a module service
 func NewModuleService(repo repository.ModuleRepository, db *gorm.DB) *ModuleService {
 	return &ModuleService{repo: repo, db: db}
 }
 
-// List gets module list (tree structure)
 func (s *ModuleService) List(ctx context.Context) ([]model.Module, error) {
 	modules, err := s.repo.List(ctx)
 	if err != nil {
@@ -78,7 +74,6 @@ func (s *ModuleService) CanAccess(ctx context.Context, rootPublicID, targetPubli
 	return false, nil
 }
 
-// buildTree builds tree structure
 func (s *ModuleService) buildTree(modules []model.Module) []model.Module {
 	moduleMap := make(map[uint][]model.Module)
 	var roots []model.Module
@@ -110,7 +105,6 @@ func (s *ModuleService) buildTree(modules []model.Module) []model.Module {
 	return roots
 }
 
-// GetByID gets module by ID
 func (s *ModuleService) GetByID(ctx context.Context, id uint) (*model.Module, error) {
 	module, err := s.repo.GetByID(ctx, id)
 	if err != nil {
@@ -187,7 +181,6 @@ func (s *ModuleService) DeleteByPublicID(ctx context.Context, id string) error {
 	return s.Delete(ctx, m.ID)
 }
 
-// Create creates a module
 func (s *ModuleService) Create(ctx context.Context, name string, parentID *uint, sort int) (*model.Module, error) {
 	if parentID != nil {
 		parent, err := s.repo.GetByID(ctx, *parentID)
@@ -216,7 +209,6 @@ func (s *ModuleService) Create(ctx context.Context, name string, parentID *uint,
 	return s.repo.GetByID(ctx, module.ID)
 }
 
-// Update updates a module
 func (s *ModuleService) Update(ctx context.Context, id uint, name string, sort int) (*model.Module, error) {
 	module, err := s.repo.GetByID(ctx, id)
 	if err != nil {
@@ -261,9 +253,7 @@ func (s *ModuleService) Update(ctx context.Context, id uint, name string, sort i
 	return s.repo.GetByID(ctx, id)
 }
 
-// Delete deletes a module (recursively deletes child modules, using transaction)
 func (s *ModuleService) Delete(ctx context.Context, id uint) error {
-	// First check if module exists
 	_, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		log.WarnContext(ctx, "delete module failed: not found", "module_id", id)
@@ -285,7 +275,6 @@ func (s *ModuleService) Delete(ctx context.Context, id uint) error {
 		return apperr.New(apperr.CodeConflict, "module or descendants are still referenced")
 	}
 
-	// Recursively delete in transaction
 	return repository.WithTransaction(s.db, ctx, func(tx *gorm.DB) error {
 		if err := s.deleteChildrenTx(tx, id); err != nil {
 			log.ErrorContext(ctx, "delete module failed: delete children error", "err", err, "module_id", id)
@@ -333,7 +322,6 @@ func descendantModuleIDs(db *gorm.DB, root uint) ([]uint, error) {
 	return ids, nil
 }
 
-// deleteChildrenTx recursively deletes child modules in transaction
 func (s *ModuleService) deleteChildrenTx(tx *gorm.DB, parentID uint) error {
 	var children []model.Module
 	if err := tx.Where("parent_id = ?", parentID).Find(&children).Error; err != nil {

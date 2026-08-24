@@ -133,7 +133,6 @@ func (s *APIServer) installAPIResources(server *genericapiserver.GenericAPIServe
 
 	apiGroupInfo := genericapiserver.NewDefaultAPIGroupInfo(clusterv1alpha1.GroupVersion.Group, scheme, metav1.ParameterCodec, codecs)
 	apiGroupInfo.VersionedResourcesStorageMap[clusterv1alpha1.GroupVersion.Version] = v1alpha1storage
-	// Set the priority ordered version list (required by InstallAPIGroup)
 	apiGroupInfo.PrioritizedVersions = []schema.GroupVersion{clusterv1alpha1.GroupVersion}
 
 	return server.InstallAPIGroup(&apiGroupInfo)

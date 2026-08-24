@@ -7,10 +7,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// MaxModuleLevel maximum module level
+// MaxModuleLevel restricts organizational hierarchy depth to prevent deep tree traversal costs
 const MaxModuleLevel = 5
 
-// Module module model (tree structure)
 type Module struct {
 	Base
 	PublicID string   `json:"id" gorm:"size:40;not null;uniqueIndex;<-:create"`
@@ -23,12 +22,10 @@ type Module struct {
 	Children []Module `json:"children,omitempty" gorm:"-"`
 }
 
-// TableName specifies table name
 func (Module) TableName() string {
 	return "modules"
 }
 
-// BeforeCreate validates and calculates before creation
 func (m *Module) BeforeCreate(tx *gorm.DB) error {
 	if m.PublicID == "" {
 		m.PublicID = NewPublicID("module")
@@ -51,7 +48,6 @@ func (m *Module) BeforeCreate(tx *gorm.DB) error {
 	return nil
 }
 
-// GetPathSegments gets path segments
 func (m *Module) GetPathSegments() []string {
 	if m.Path == "" {
 		return []string{}

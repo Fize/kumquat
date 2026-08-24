@@ -100,22 +100,18 @@ func (a *MCSAddon) Manifests() []runtime.Object {
 	return []runtime.Object{}
 }
 
-// ManagerController implements the AddonController for the Hub side
 type ManagerController struct {
-	mgrClient  client.Client
-	once       sync.Once
-	helmClient helm.HelmClient // Supports dependency injection for testing
-	mu         sync.RWMutex
-	// Track last applied config to detect changes
+	mgrClient        client.Client
+	once             sync.Once
+	helmClient       helm.HelmClient
+	mu               sync.RWMutex
 	lastBrokerConfig map[string]string
 }
 
-// SetHelmClient allows setting a custom HelmClient for testing
 func (c *ManagerController) SetHelmClient(hc helm.HelmClient) {
 	c.helmClient = hc
 }
 
-// getHelmClient returns the helm client, creating one if needed
 func (c *ManagerController) getHelmClient(namespace string) (helm.HelmClient, error) {
 	if c.helmClient != nil {
 		return c.helmClient, nil
@@ -124,7 +120,6 @@ func (c *ManagerController) getHelmClient(namespace string) (helm.HelmClient, er
 }
 
 func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonConfig) error {
-	// 1. Check if Broker chart config changed (requires upgrade)
 	c.mu.Lock()
 	shouldUpdate := c.shouldUpdateBroker(config.Config)
 	c.mu.Unlock()
@@ -139,14 +134,11 @@ func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonCon
 		c.mu.Unlock()
 	}
 
-	// 3. Retrieve Broker Info
 	brokerInfo, err := c.getBrokerInfo(ctx, config.Config)
 	if err != nil {
 		return fmt.Errorf("failed to get broker info: %v", err)
 	}
 
-	// 4. Check if we need to update the Cluster Addon Config
-	// We verify if the current config in the ManagedCluster matches the broker info.
 	needUpdate := false
 	newConfig := make(map[string]string)
 	for k, v := range config.Config {
@@ -314,21 +306,18 @@ func (c *ManagerController) getBrokerInfo(ctx context.Context, config map[string
 	}, nil
 }
 
-// AgentController implements the AddonController for the Edge side
 type AgentController struct {
 	mgrClient            client.Client
 	namespace            string
-	helmClient           helm.HelmClient // Supports dependency injection for testing
+	helmClient           helm.HelmClient
 	mu                   sync.RWMutex
 	lastSubmarinerConfig map[string]string
 }
 
-// SetHelmClient allows setting a custom HelmClient for testing
 func (c *AgentController) SetHelmClient(hc helm.HelmClient) {
 	c.helmClient = hc
 }
 
-// getHelmClient returns the helm client, creating one if needed
 func (c *AgentController) getHelmClient(namespace string) (helm.HelmClient, error) {
 	if c.helmClient != nil {
 		return c.helmClient, nil
@@ -343,7 +332,6 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 	brokerNS := config.Config["brokerNamespace"]
 
 	if brokerURL == "" || brokerToken == "" {
-		// Prerequisites not met: broker info not available yet
 		return fmt.Errorf("%w: brokerURL or brokerToken not configured", addon.ErrPrerequisitesNotMet)
 	}
 
@@ -355,13 +343,10 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 		return fmt.Errorf("failed to prepare submariner operator RBAC: %w", err)
 	}
 
-	// Check if submariner chart config has changed (requires upgrade)
 	if c.hasSubmarinerConfigChanged(config.Config) {
-		// Clear last config to trigger re-install
 		c.lastSubmarinerConfig = nil
 	}
 
-	// Install Submariner (Lighthouse) via Helm
 	chartURL, err := resolveChartURL(chartURLConfig{
 		URL:          config.Config[ConfigSubmarinerChartURL],
 		RepoURL:      firstNonEmpty(config.Config[ConfigSubmarinerChartRepoURL], os.Getenv(EnvSubmarinerChart), defaultRepoURL),
@@ -387,7 +372,7 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 		},
 		"submariner": map[string]interface{}{
 			"clusterId":        config.ClusterName,
-			"natEnabled":       false, // Assume flat network for now or auto-detect
+			"natEnabled":       false,
 			"serviceDiscovery": true,
 		},
 		"serviceAccounts": map[string]interface{}{
@@ -397,8 +382,6 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 		},
 	}
 
-	// Check if already installed
-	// We assume InstallOrUpgrade handles idempotency
 	extraValues, err := loadValuesFromRef(ctx, config.Client, valuesRef{
 		ConfigMapName: config.Config[ConfigSubmarinerValuesConfigMap],
 		SecretName:    config.Config[ConfigSubmarinerValuesSecret],

@@ -3,24 +3,22 @@ package handler
 import (
 	"github.com/fize/go-ext/ginserver"
 	"github.com/fize/go-ext/log"
-	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	"github.com/fize/kumquat/apiserver/pkg/middleware"
 	"github.com/fize/kumquat/apiserver/pkg/model"
 	"github.com/fize/kumquat/apiserver/pkg/service"
 	"github.com/fize/kumquat/apiserver/pkg/utils"
+	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	"github.com/gin-gonic/gin"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ApplicationController handles application management requests
 type ApplicationController struct {
 	svc            *service.ApplicationService
 	roleSvc        *service.RoleService
 	authMiddleware *middleware.AuthMiddleware
 }
 
-// NewApplicationController creates a new application controller
 func NewApplicationController(svc *service.ApplicationService, roleSvc *service.RoleService, authMiddleware *middleware.AuthMiddleware) *ApplicationController {
 	return &ApplicationController{
 		svc:            svc,
@@ -29,18 +27,14 @@ func NewApplicationController(svc *service.ApplicationService, roleSvc *service.
 	}
 }
 
-// Name returns the controller name
 func (c *ApplicationController) Name() string {
 	return "applications"
 }
 
-// Version returns the API version
 func (c *ApplicationController) Version() string {
 	return "v1"
 }
 
-// Middlewares returns the middlewares for this controller
-// Application management: Admin/Member can read/write, Guest read-only
 func (c *ApplicationController) Middlewares() []ginserver.MiddlewaresObject {
 	return []ginserver.MiddlewaresObject{
 		{
@@ -60,16 +54,14 @@ func (c *ApplicationController) Middlewares() []ginserver.MiddlewaresObject {
 	}
 }
 
-// ListApplicationsRequest represents application list query parameters
 type ListApplicationsRequest struct {
 	Namespace       string `form:"namespace"`
-	SchedulingPhase string `form:"schedulingPhase"` // Pending, Scheduling, Scheduled, Descheduling, Failed
-	HealthPhase     string `form:"healthPhase"`     // Healthy, Progressing, Degraded, Unknown
-	Limit           int64  `form:"limit"`            // page size
-	Continue        string `form:"continue"`         // pagination cursor
+	SchedulingPhase string `form:"schedulingPhase"`
+	HealthPhase     string `form:"healthPhase"`
+	Limit           int64  `form:"limit"`
+	Continue        string `form:"continue"`
 }
 
-// List GET /applications
 func (c *ApplicationController) List() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		var req ListApplicationsRequest
@@ -95,7 +87,6 @@ func (c *ApplicationController) List() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Get GET /applications/:namespace/:name
 func (c *ApplicationController) Get() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		namespace := ctx.Param("namespace")
@@ -116,7 +107,6 @@ func (c *ApplicationController) Get() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Create POST /applications
 func (c *ApplicationController) Create() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		var app appsv1alpha1.Application
@@ -137,7 +127,6 @@ func (c *ApplicationController) Create() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Update PUT /applications/:namespace/:name
 func (c *ApplicationController) Update() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		namespace := ctx.Param("namespace")
@@ -153,11 +142,9 @@ func (c *ApplicationController) Update() (gin.HandlerFunc, error) {
 			return
 		}
 
-		// Ensure that name and namespace match URL parameters
 		app.Name = name
 		app.Namespace = namespace
 
-		// ResourceVersion is required for optimistic concurrency control
 		if app.ResourceVersion == "" {
 			utils.BadRequest(ctx, "resourceVersion is required for update operations")
 			return
@@ -175,7 +162,6 @@ func (c *ApplicationController) Update() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Delete DELETE /applications/:namespace/:name
 func (c *ApplicationController) Delete() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		namespace := ctx.Param("namespace")
@@ -195,12 +181,10 @@ func (c *ApplicationController) Delete() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// SuspendRequest represents suspend/resume application request
 type SuspendRequest struct {
 	Suspend bool `json:"suspend"`
 }
 
-// Suspend PATCH /applications/:namespace/:name/suspend
 func (c *ApplicationController) Suspend() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		namespace := ctx.Param("namespace")
@@ -234,12 +218,10 @@ func (c *ApplicationController) Suspend() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// ScaleRequest represents scale application request
 type ScaleRequest struct {
 	Replicas int32 `json:"replicas" binding:"required,min=0"`
 }
 
-// Scale POST /applications/:namespace/:name/scale
 func (c *ApplicationController) Scale() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		namespace := ctx.Param("namespace")
@@ -269,11 +251,8 @@ func (c *ApplicationController) Scale() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// ensure ObjectReference implements client.Object
 var _ client.Object = &appsv1alpha1.Application{}
 
-// Patch uses patch method to update application (supports partial update)
-// PATCH /applications/:namespace/:name
 func (c *ApplicationController) Patch() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		namespace := ctx.Param("namespace")

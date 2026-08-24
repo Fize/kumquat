@@ -11,8 +11,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	_ "github.com/fize/kumquat/engine/internal/addon/kruiserollout"
 	_ "github.com/fize/kumquat/engine/internal/addon/mcs"
@@ -108,20 +108,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Create Tunnel Server
 	tunnelServer := handler.NewRemoteDialerServer(mgr.GetClient())
-
-	// Create Client Manager
 	clientManager := cluster.NewClientManager(mgr.GetClient(), tunnelServer, os.Getenv("POD_NAMESPACE"))
-
-	// Create Shard Manager
 	shardManager := sharding.NewShardManager(shardID, totalShards)
 
 	isControllerEnabled := func(name string) bool {
 		if enabledControllers == "" {
 			return true
 		}
-		// extremely simple check
 		return contains(enabledControllers, name)
 	}
 
@@ -182,7 +176,6 @@ func main() {
 		}
 	}
 
-	// Add Tunnel Server
 	if !disabledAPIServer {
 		if err := mgr.Add(&apiserver.APIServer{
 			Client:       mgr.GetClient(),
@@ -195,7 +188,6 @@ func main() {
 		}
 	}
 
-	// Setup Scheduler
 	schedCache := cache.NewCache()
 	schedQueue := queue.NewSchedulingQueue()
 
@@ -214,15 +206,12 @@ func main() {
 
 	sched := scheduler.NewSchedulerWithConfig(mgr.GetClient(), schedCache, schedQueue, schedConfig)
 
-	// Add Scheduler Runner as a Runnable
 	if isControllerEnabled("Scheduler") {
 		if err := mgr.Add(&schedulerRunnable{scheduler: sched}); err != nil {
 			setupLog.Error(err, "unable to add scheduler to manager")
 			os.Exit(1)
 		}
 
-		// Setup Scheduler Event Handlers (via Controller)
-		// We need to watch Applications and Clusters to update Queue and Cache
 		if err := (&scheduler.EventHandler{
 			Client: mgr.GetClient(),
 			Cache:  schedCache,

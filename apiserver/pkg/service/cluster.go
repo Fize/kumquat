@@ -10,31 +10,26 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ClusterService provides operations for cluster management
 type ClusterService struct {
 	k8sClient client.Client
 }
 
-// NewClusterService creates a new cluster service
 func NewClusterService(k8sClient client.Client) *ClusterService {
 	return &ClusterService{k8sClient: k8sClient}
 }
 
-// ListClustersRequest cluster list query parameters
 type ListClustersRequest struct {
-	State          string // Pending, Ready, Offline, Rejected
-	ConnectionMode string // Hub, Edge
-	Limit          int64  // page size, 0 means no limit
-	Continue       string // pagination cursor
+	State          string
+	ConnectionMode string
+	Limit          int64
+	Continue       string
 }
 
-// ListClustersResponse cluster list response
 type ListClustersResponse struct {
 	Items    []clusterv1alpha1.Cluster `json:"items"`
-	Continue string                    `json:"continue,omitempty"` // next page cursor
+	Continue string                    `json:"continue,omitempty"`
 }
 
-// List lists all clusters
 func (s *ClusterService) List(ctx context.Context, req *ListClustersRequest) (*ListClustersResponse, error) {
 	clusterList := &clusterv1alpha1.ClusterList{}
 	opts := []client.ListOption{}

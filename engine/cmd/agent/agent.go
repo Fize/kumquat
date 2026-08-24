@@ -131,7 +131,6 @@ func main() {
 	setupLog.Info("starting agent manager")
 	ctx := ctrl.SetupSignalHandler()
 
-	// Initialize and run Cluster Agent if configured
 	if clusterName != "" {
 		setupLog.Info("Starting Cluster Agent...")
 		clusterAgent := cluster.NewAgent(cluster.AgentOptions{

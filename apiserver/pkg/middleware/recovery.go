@@ -10,8 +10,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Recovery returns a gin middleware that recovers from panics,
-// logs the panic with stack trace, and returns a 500 error.
 func Recovery() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {

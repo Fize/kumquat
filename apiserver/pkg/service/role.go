@@ -11,18 +11,15 @@ import (
 	"gorm.io/gorm"
 )
 
-// RoleService role service
 type RoleService struct {
 	repo repository.RoleRepository
-	db   *gorm.DB // reserved for transaction
+	db   *gorm.DB
 }
 
-// NewRoleService creates role service
 func NewRoleService(repo repository.RoleRepository, db *gorm.DB) *RoleService {
 	return &RoleService{repo: repo, db: db}
 }
 
-// List gets role list
 func (s *RoleService) List(ctx context.Context) ([]model.Role, error) {
 	roles, err := s.repo.List(ctx)
 	if err != nil {
@@ -32,7 +29,6 @@ func (s *RoleService) List(ctx context.Context) ([]model.Role, error) {
 	return roles, nil
 }
 
-// GetByID gets role by ID
 func (s *RoleService) GetByID(ctx context.Context, id uint) (*model.Role, error) {
 	role, err := s.repo.GetByID(ctx, id)
 	if err != nil {
@@ -44,7 +40,6 @@ func (s *RoleService) GetByID(ctx context.Context, id uint) (*model.Role, error)
 	return role, nil
 }
 
-// GetPermissions gets role permissions
 func (s *RoleService) GetPermissions(ctx context.Context, roleID uint) ([]model.Permission, error) {
 	_, err := s.repo.GetByID(ctx, roleID)
 	if err != nil {
@@ -60,7 +55,6 @@ func (s *RoleService) GetPermissions(ctx context.Context, roleID uint) ([]model.
 	return perms, nil
 }
 
-// InitRoles initializes predefined roles and permissions (using transaction)
 func (s *RoleService) InitRoles() error {
 	ctx := context.Background()
 
@@ -82,7 +76,7 @@ func (s *RoleService) InitRoles() error {
 				}
 			}
 
-			// Initialize permissions: only write predefined permissions when role has no permission records
+			// Only write predefined permissions when role has no permission records
 			var count int64
 			if err := tx.Model(&model.Permission{}).Where("role_id = ?", role.ID).Count(&count).Error; err != nil {
 				return err
@@ -107,8 +101,7 @@ func (s *RoleService) InitRoles() error {
 	})
 }
 
-// CheckPermission checks role permission
-// Logic: query all permission rules for the role, match each rule, deny takes priority over allow
+// CheckPermission evaluates role permissions where explicit Deny takes priority over Allow
 func (s *RoleService) CheckPermission(ctx context.Context, roleID uint, resource, action string) (bool, error) {
 	perms, err := s.repo.GetPermissionsByRoleID(ctx, roleID)
 	if err != nil {

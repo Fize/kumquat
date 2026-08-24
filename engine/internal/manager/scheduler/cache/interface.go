@@ -10,13 +10,11 @@ import (
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 )
 
-// AssumedApplicationInfo tracks information about an assumed application.
 type AssumedApplicationInfo struct {
 	Resources v1.ResourceList
 	Replicas  int32
 }
 
-// ClusterInfo is a wrapper around Cluster object with additional information.
 type ClusterInfo struct {
 	Cluster *clusterv1alpha1.ManagedCluster
 
@@ -53,48 +51,31 @@ func (c *ClusterInfo) Clone() *ClusterInfo {
 	return cloned
 }
 
-// Cache collects clusters' information and provides a snapshot for the scheduler.
 type Cache interface {
-	// AddCluster adds a cluster to the cache.
 	AddCluster(cluster *clusterv1alpha1.ManagedCluster) error
-	// UpdateCluster updates a cluster in the cache.
 	UpdateCluster(oldCluster, newCluster *clusterv1alpha1.ManagedCluster) error
-	// RemoveCluster removes a cluster from the cache.
 	RemoveCluster(cluster *clusterv1alpha1.ManagedCluster) error
-
-	// Snapshot returns a snapshot of the current cache.
 	Snapshot() *Snapshot
-
-	// AssumeApplication optimistically adds resources requested by an application to a cluster.
 	AssumeApplication(app *appsv1alpha1.Application, clusterName string, replicas int32) error
-	// ForgetApplication removes optimistically added resources.
 	ForgetApplication(app *appsv1alpha1.Application, clusterName string, replicas int32) error
-	// RemoveAssumedApplication removes all assumptions for a given application across all clusters.
 	RemoveAssumedApplication(appKey string)
 }
 
-// Snapshot is a snapshot of the cache.
 type Snapshot struct {
 	Clusters map[string]*ClusterInfo
-	// Indexer is used to filter clusters by labels.
-	Indexer Indexer
+	Indexer  Indexer
 }
 
-// Indexer is an interface for indexing clusters by labels.
 type Indexer interface {
-	// GetClustersByLabel returns cluster names that have the specific label key and value.
 	GetClustersByLabel(key, value string) []string
-	// GetClustersByLabelKey returns cluster names that have the specific label key (any value).
-	// This is useful for implementing the "Exists" operator.
+	// GetClustersByLabelKey returns cluster names that have the specific label key (any value) for the "Exists" operator.
 	GetClustersByLabelKey(key string) []string
-	// ListClustersByLabelSelector returns cluster names matching the selector.
 	ListClustersByLabelSelector(selector labels.Selector) []string
 }
 
-// SimpleIndexer implements Indexer interface.
 type SimpleIndexer struct {
 	mx            sync.RWMutex
-	index         map[string]map[string][]string // key -> value -> [clusterNames]
+	index         map[string]map[string][]string
 	clusterLabels map[string]map[string]string
 }
 
@@ -164,8 +145,6 @@ func (i *SimpleIndexer) GetClustersByLabel(key, value string) []string {
 	return nil
 }
 
-// GetClustersByLabelKey returns all clusters that have the specified label key (any value).
-// This is useful for implementing the "Exists" operator in affinity expressions.
 func (i *SimpleIndexer) GetClustersByLabelKey(key string) []string {
 	i.mx.RLock()
 	defer i.mx.RUnlock()
@@ -175,7 +154,6 @@ func (i *SimpleIndexer) GetClustersByLabelKey(key string) []string {
 		return nil
 	}
 
-	// Collect all unique cluster names that have this key
 	clusterSet := make(map[string]struct{})
 	for _, clusters := range values {
 		for _, name := range clusters {
@@ -203,9 +181,7 @@ func (i *SimpleIndexer) ListClustersByLabelSelector(selector labels.Selector) []
 	return res
 }
 
-// Clone creates a deep copy of the SimpleIndexer.
-// This is useful for creating a true point-in-time snapshot that won't change
-// when the source cache is modified.
+// Clone creates an immutable deep copy of SimpleIndexer for point-in-time snapshots.
 func (i *SimpleIndexer) Clone() *SimpleIndexer {
 	i.mx.RLock()
 	defer i.mx.RUnlock()
@@ -215,7 +191,6 @@ func (i *SimpleIndexer) Clone() *SimpleIndexer {
 		clusterLabels: make(map[string]map[string]string),
 	}
 
-	// Deep copy clusterLabels
 	for name, lbls := range i.clusterLabels {
 		clonedLabels := make(map[string]string)
 		for k, v := range lbls {
@@ -224,7 +199,6 @@ func (i *SimpleIndexer) Clone() *SimpleIndexer {
 		clone.clusterLabels[name] = clonedLabels
 	}
 
-	// Deep copy index
 	for key, values := range i.index {
 		clone.index[key] = make(map[string][]string)
 		for value, clusters := range values {

@@ -16,31 +16,24 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// HelmClient defines the interface for Helm operations, enabling mock in tests
 type HelmClient interface {
-	// InstallOrUpgrade installs a new release or upgrades an existing one
 	InstallOrUpgrade(releaseName string, chartPath string, values map[string]interface{}) (*release.Release, error)
-	// Uninstall removes a release
 	Uninstall(releaseName string) error
 }
 
-// Client implements HelmClient interface
 type Client struct {
 	settings *cli.EnvSettings
 	cfg      *action.Configuration
 	ns       string
 }
 
-// Ensure Client implements HelmClient
 var _ HelmClient = (*Client)(nil)
 
 func NewClient(namespace string) (*Client, error) {
 	settings := cli.New()
 	cfg := new(action.Configuration)
 
-	// We use the in-cluster config or default kubeconfig
 	if err := cfg.Init(settings.RESTClientGetter(), namespace, os.Getenv("HELM_DRIVER"), func(format string, v ...interface{}) {
-		// Log callback
 	}); err != nil {
 		return nil, err
 	}
@@ -52,7 +45,6 @@ func NewClient(namespace string) (*Client, error) {
 	}, nil
 }
 
-// NewClientInCluster creates a helm client from a rest.Config
 func NewClientInCluster(namespace string) (*Client, error) {
 	return NewClient(namespace)
 }
@@ -68,13 +60,11 @@ func EnsureNamespaceWithHelmLabels(ctx context.Context, k8sClient client.Client,
 	err := k8sClient.Get(ctx, client.ObjectKey{Name: namespace}, ns)
 	if err != nil {
 		if errors.IsNotFound(err) {
-			// Namespace does not exist; Helm CreateNamespace will handle it.
 			return nil
 		}
 		return fmt.Errorf("failed to get namespace %s: %w", namespace, err)
 	}
 
-	// Namespace exists; ensure it has Helm ownership labels.
 	needsUpdate := false
 	if ns.Labels == nil {
 		ns.Labels = make(map[string]string)
@@ -115,7 +105,6 @@ func (c *Client) InstallOrUpgrade(releaseName string, chartPath string, values m
 	histClient := action.NewHistory(c.cfg)
 	histClient.Max = 1
 	if _, err := histClient.Run(releaseName); err == nil {
-		// Upgrade
 		client := action.NewUpgrade(c.cfg)
 		client.Namespace = c.ns
 		client.ReuseValues = false
@@ -129,11 +118,10 @@ func (c *Client) InstallOrUpgrade(releaseName string, chartPath string, values m
 
 		rel, err := client.Run(releaseName, ch, values)
 		if err != nil && strings.Contains(err.Error(), "another operation (install/upgrade/rollback) is in progress") {
-			// Release is in pending state; uninstall and retry
+			// Release is in pending state; uninstall and retry as fresh install.
 			if uninstallErr := c.uninstallPendingRelease(releaseName); uninstallErr != nil {
 				return nil, uninstallErr
 			}
-			// Retry as fresh install
 			instClient := action.NewInstall(c.cfg)
 			instClient.ReleaseName = releaseName
 			instClient.Namespace = c.ns
@@ -146,7 +134,6 @@ func (c *Client) InstallOrUpgrade(releaseName string, chartPath string, values m
 		return rel, err
 	}
 
-	// Install
 	client := action.NewInstall(c.cfg)
 	client.ReleaseName = releaseName
 	client.Namespace = c.ns
@@ -161,11 +148,10 @@ func (c *Client) InstallOrUpgrade(releaseName string, chartPath string, values m
 
 	rel, err := client.Run(ch, values)
 	if err != nil && strings.Contains(err.Error(), "another operation (install/upgrade/rollback) is in progress") {
-		// Release is in pending state; uninstall and retry
+		// Release is in pending state; uninstall and retry.
 		if uninstallErr := c.uninstallPendingRelease(releaseName); uninstallErr != nil {
 			return nil, uninstallErr
 		}
-		// Retry install
 		client2 := action.NewInstall(c.cfg)
 		client2.ReleaseName = releaseName
 		client2.Namespace = c.ns
@@ -178,8 +164,6 @@ func (c *Client) InstallOrUpgrade(releaseName string, chartPath string, values m
 	return rel, err
 }
 
-//uninstallPendingRelease uninstalls a release that is in pending state.
-// Returns nil if the release was successfully uninstalled, or if it was not found.
 func (c *Client) uninstallPendingRelease(releaseName string) error {
 	uninstallClient := action.NewUninstall(c.cfg)
 	uninstallClient.Timeout = 2 * time.Minute

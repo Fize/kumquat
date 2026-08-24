@@ -14,21 +14,16 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// ManagerController handles kruise-rollout installation on Hub clusters
-// If the Hub cluster is also used for deploying workloads with rollout strategy,
-// kruise-rollout needs to be installed on the Hub cluster as well.
 type ManagerController struct {
 	helmClient helm.HelmClient
 	mu         sync.RWMutex
 	lastConfig map[string]string
 }
 
-// SetHelmClient allows setting a custom HelmClient for testing
 func (c *ManagerController) SetHelmClient(hc helm.HelmClient) {
 	c.helmClient = hc
 }
 
-// getHelmClient returns the helm client, creating one if needed
 func (c *ManagerController) getHelmClient(namespace string) (helm.HelmClient, error) {
 	if c.helmClient != nil {
 		return c.helmClient, nil
@@ -36,16 +31,11 @@ func (c *ManagerController) getHelmClient(namespace string) (helm.HelmClient, er
 	return helm.NewClientInCluster(namespace)
 }
 
-// Reconcile installs or upgrades kruise-rollout on the Hub cluster if enabled
-// This is necessary when the Hub cluster also runs workloads with rollout strategies
 func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonConfig) error {
-	// Check if chart configuration has changed
 	if c.hasConfigChanged(config.Config) {
-		// Clear last config to trigger re-install/upgrade
 		c.lastConfig = nil
 	}
 
-	// Resolve chart URL
 	chartURL, err := resolveChartURL(ChartConfig{
 		URL:          config.Config[ConfigChartURL],
 		RepoURL:      firstNonEmpty(config.Config[ConfigChartRepoURL], os.Getenv(EnvChartRepoURL), DefaultRepoURL),
@@ -56,13 +46,11 @@ func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonCon
 		return fmt.Errorf("failed to resolve chart URL: %w", err)
 	}
 
-	// Get Helm client
 	helmClient, err := c.getHelmClient(DefaultNamespace)
 	if err != nil {
 		return fmt.Errorf("failed to create Helm client: %w", err)
 	}
 
-	// Prepare default values
 	// Set createNamespace=false so the chart does not create the namespace itself;
 	// Helm's CreateNamespace=true will handle namespace creation with proper ownership labels.
 	values := map[string]interface{}{
@@ -72,7 +60,6 @@ func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonCon
 		},
 	}
 
-	// Load custom values from ConfigMap or Secret if specified
 	extraValues, err := loadValuesFromRef(ctx, config.Client, valuesRef{
 		ConfigMapName: config.Config[ConfigValuesConfigMap],
 		SecretName:    config.Config[ConfigValuesSecret],
@@ -85,20 +72,17 @@ func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonCon
 		values = mergeValues(values, extraValues)
 	}
 
-	// Ensure namespace has Helm ownership labels before installing
 	if config.Client != nil {
 		if err := helm.EnsureNamespaceWithHelmLabels(ctx, config.Client, DefaultNamespace); err != nil {
 			return fmt.Errorf("failed to ensure namespace %s: %w", DefaultNamespace, err)
 		}
 	}
 
-	// Install or upgrade kruise-rollout
 	_, err = helmClient.InstallOrUpgrade(DefaultReleaseName, chartURL, values)
 	if err != nil {
 		return fmt.Errorf("failed to install/upgrade kruise-rollout: %w", err)
 	}
 
-	// Update last config
 	c.mu.Lock()
 	c.updateLastConfig(config.Config)
 	c.mu.Unlock()
@@ -106,7 +90,6 @@ func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonCon
 	return nil
 }
 
-// hasConfigChanged checks if chart configuration has changed
 func (c *ManagerController) hasConfigChanged(cfg map[string]string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -121,7 +104,6 @@ func (c *ManagerController) hasConfigChanged(cfg map[string]string) bool {
 		ConfigValuesNamespace,
 	}
 
-	// Initialize lastConfig if first time
 	if c.lastConfig == nil {
 		c.lastConfig = make(map[string]string)
 		for _, key := range chartKeys {
@@ -130,7 +112,6 @@ func (c *ManagerController) hasConfigChanged(cfg map[string]string) bool {
 		return true
 	}
 
-	// Check if any configuration has changed
 	for _, key := range chartKeys {
 		oldVal := c.lastConfig[key]
 		newVal := cfg[key]
@@ -142,7 +123,6 @@ func (c *ManagerController) hasConfigChanged(cfg map[string]string) bool {
 	return false
 }
 
-// updateLastConfig updates the cached last configuration
 func (c *ManagerController) updateLastConfig(cfg map[string]string) {
 	chartKeys := []string{
 		ConfigChartURL,
@@ -162,20 +142,16 @@ func (c *ManagerController) updateLastConfig(cfg map[string]string) {
 	}
 }
 
-// AgentController implements the AddonController for edge clusters
-// It installs kruise-rollout on each member cluster
 type AgentController struct {
 	helmClient helm.HelmClient
 	mu         sync.RWMutex
 	lastConfig map[string]string
 }
 
-// SetHelmClient allows setting a custom HelmClient for testing
 func (c *AgentController) SetHelmClient(hc helm.HelmClient) {
 	c.helmClient = hc
 }
 
-// getHelmClient returns the helm client, creating one if needed
 func (c *AgentController) getHelmClient(namespace string) (helm.HelmClient, error) {
 	if c.helmClient != nil {
 		return c.helmClient, nil
@@ -183,15 +159,11 @@ func (c *AgentController) getHelmClient(namespace string) (helm.HelmClient, erro
 	return helm.NewClientInCluster(namespace)
 }
 
-// Reconcile installs or upgrades kruise-rollout on the edge cluster
 func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfig) error {
-	// Check if chart configuration has changed
 	if c.hasConfigChanged(config.Config) {
-		// Clear last config to trigger re-install/upgrade
 		c.lastConfig = nil
 	}
 
-	// Resolve chart URL
 	chartURL, err := resolveChartURL(ChartConfig{
 		URL:          config.Config[ConfigChartURL],
 		RepoURL:      firstNonEmpty(config.Config[ConfigChartRepoURL], os.Getenv(EnvChartRepoURL), DefaultRepoURL),
@@ -202,13 +174,11 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 		return fmt.Errorf("failed to resolve chart URL: %w", err)
 	}
 
-	// Get Helm client
 	helmClient, err := c.getHelmClient(DefaultNamespace)
 	if err != nil {
 		return fmt.Errorf("failed to create Helm client: %w", err)
 	}
 
-	// Prepare default values
 	// Set createNamespace=false so the chart does not create the namespace itself;
 	// Helm's CreateNamespace=true will handle namespace creation with proper ownership labels.
 	values := map[string]interface{}{
@@ -218,7 +188,6 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 		},
 	}
 
-	// Load custom values from ConfigMap or Secret if specified
 	extraValues, err := loadValuesFromRef(ctx, config.Client, valuesRef{
 		ConfigMapName: config.Config[ConfigValuesConfigMap],
 		SecretName:    config.Config[ConfigValuesSecret],
@@ -231,20 +200,17 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 		values = mergeValues(values, extraValues)
 	}
 
-	// Ensure namespace has Helm ownership labels before installing
 	if config.Client != nil {
 		if err := helm.EnsureNamespaceWithHelmLabels(ctx, config.Client, DefaultNamespace); err != nil {
 			return fmt.Errorf("failed to ensure namespace %s: %w", DefaultNamespace, err)
 		}
 	}
 
-	// Install or upgrade kruise-rollout
 	_, err = helmClient.InstallOrUpgrade(DefaultReleaseName, chartURL, values)
 	if err != nil {
 		return fmt.Errorf("failed to install/upgrade kruise-rollout: %w", err)
 	}
 
-	// Update last config
 	c.mu.Lock()
 	c.updateLastConfig(config.Config)
 	c.mu.Unlock()
@@ -252,7 +218,6 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 	return nil
 }
 
-// hasConfigChanged checks if chart configuration has changed
 func (c *AgentController) hasConfigChanged(cfg map[string]string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -267,7 +232,6 @@ func (c *AgentController) hasConfigChanged(cfg map[string]string) bool {
 		ConfigValuesNamespace,
 	}
 
-	// Initialize lastConfig if first time
 	if c.lastConfig == nil {
 		c.lastConfig = make(map[string]string)
 		for _, key := range chartKeys {
@@ -276,7 +240,6 @@ func (c *AgentController) hasConfigChanged(cfg map[string]string) bool {
 		return true
 	}
 
-	// Check if any configuration has changed
 	for _, key := range chartKeys {
 		oldVal := c.lastConfig[key]
 		newVal := cfg[key]
@@ -288,7 +251,6 @@ func (c *AgentController) hasConfigChanged(cfg map[string]string) bool {
 	return false
 }
 
-// updateLastConfig updates the cached last configuration
 func (c *AgentController) updateLastConfig(cfg map[string]string) {
 	chartKeys := []string{
 		ConfigChartURL,
@@ -308,9 +270,7 @@ func (c *AgentController) updateLastConfig(cfg map[string]string) {
 	}
 }
 
-// resolveChartURL resolves the Helm chart URL
 func resolveChartURL(cfg ChartConfig) (string, error) {
-	// If full URL is provided, use it directly
 	if cfg.URL != "" {
 		if !strings.HasPrefix(cfg.URL, "http://") && !strings.HasPrefix(cfg.URL, "https://") {
 			return "", fmt.Errorf("chartURL must be a valid HTTP/HTTPS URL")
@@ -318,7 +278,6 @@ func resolveChartURL(cfg ChartConfig) (string, error) {
 		return cfg.URL, nil
 	}
 
-	// Construct URL from repo URL, chart name, and version
 	if !strings.HasPrefix(cfg.RepoURL, "http://") && !strings.HasPrefix(cfg.RepoURL, "https://") {
 		return "", fmt.Errorf("chart repo URL must be a valid HTTP/HTTPS URL")
 	}
@@ -329,9 +288,7 @@ func resolveChartURL(cfg ChartConfig) (string, error) {
 		cfg.ChartVersion = DefaultVersion
 	}
 
-	// Construct chart URL
 	// For GitHub Releases format: https://github.com/owner/repo/releases/download/tag/chart-version.tgz
-	// Example: https://github.com/openkruise/charts/releases/download/kruise-rollout-0.6.2/kruise-rollout-0.6.2.tgz
 	releaseTag := fmt.Sprintf("%s-%s", cfg.ChartName, cfg.ChartVersion)
 	return fmt.Sprintf("%s/%s/%s-%s.tgz", strings.TrimRight(cfg.RepoURL, "/"), releaseTag, cfg.ChartName, cfg.ChartVersion), nil
 }

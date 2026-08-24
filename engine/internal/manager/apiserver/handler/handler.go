@@ -119,7 +119,6 @@ func InstallHandler(m *mux.PathRecorderMux, c client.Client, server *remotediale
 			targetPath = "/" + parts[1]
 		}
 
-		// Get Cluster info
 		cluster := &clusterv1alpha1.ManagedCluster{}
 		if err := c.Get(context.Background(), client.ObjectKey{Name: clusterName}, cluster); err != nil {
 			http.Error(w, fmt.Sprintf("Cluster %s not found", clusterName), http.StatusNotFound)
@@ -127,7 +126,6 @@ func InstallHandler(m *mux.PathRecorderMux, c client.Client, server *remotediale
 		}
 
 		if server.HasSession(clusterName) {
-			// Load credentials if available
 			var caData []byte
 			var token string
 			if cluster.Spec.SecretRef != nil {
@@ -184,7 +182,6 @@ func InstallHandler(m *mux.PathRecorderMux, c client.Client, server *remotediale
 			return
 		}
 
-		// Peer proxy logic
 		peers, err := getPeers(c, ns, "kumquat-apiserver")
 		if err == nil {
 			client := &http.Client{

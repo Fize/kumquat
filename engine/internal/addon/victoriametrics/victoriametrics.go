@@ -8,8 +8,8 @@ import (
 	"sync"
 
 	"github.com/fize/kumquat/engine/internal/addon"
-	"github.com/fize/kumquat/engine/pkg/helm"
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
+	"github.com/fize/kumquat/engine/pkg/helm"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -114,22 +114,18 @@ func (a *VictoriaMetricsAddon) Manifests() []runtime.Object {
 	return []runtime.Object{}
 }
 
-// ManagerController implements the AddonController for the Hub side
 type ManagerController struct {
-	mgrClient  client.Client
-	once       sync.Once
-	helmClient helm.HelmClient
-	mu         sync.RWMutex
-	// Track last applied config to detect changes
+	mgrClient    client.Client
+	once         sync.Once
+	helmClient   helm.HelmClient
+	mu           sync.RWMutex
 	lastVMConfig map[string]string
 }
 
-// SetHelmClient allows setting a custom HelmClient for testing
 func (c *ManagerController) SetHelmClient(hc helm.HelmClient) {
 	c.helmClient = hc
 }
 
-// getHelmClient returns the helm client, creating one if needed
 func (c *ManagerController) getHelmClient(namespace string) (helm.HelmClient, error) {
 	if c.helmClient != nil {
 		return c.helmClient, nil
@@ -138,7 +134,6 @@ func (c *ManagerController) getHelmClient(namespace string) (helm.HelmClient, er
 }
 
 func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonConfig) error {
-	// 1. Check if VictoriaMetrics chart config changed (requires upgrade)
 	c.mu.Lock()
 	shouldUpdate := c.shouldUpdateVM(config.Config)
 	c.mu.Unlock()
@@ -153,13 +148,11 @@ func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonCon
 		c.mu.Unlock()
 	}
 
-	// 2. Get VictoriaMetrics service URL
 	vmURL, err := c.getVictoriaMetricsURL(ctx, config)
 	if err != nil {
 		return fmt.Errorf("failed to get VictoriaMetrics URL: %v", err)
 	}
 
-	// 3. Check if we need to update the Cluster Addon Config
 	needUpdate := false
 	newConfig := make(map[string]string)
 	for k, v := range config.Config {
@@ -172,7 +165,6 @@ func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonCon
 	}
 
 	if needUpdate {
-		// Update the ManagedCluster resource with the VictoriaMetrics URL
 		cluster := &storagev1alpha1.ManagedCluster{}
 		if err := config.Client.Get(ctx, types.NamespacedName{Name: config.ClusterName}, cluster); err != nil {
 			return err
@@ -219,14 +211,12 @@ func (c *ManagerController) updateLastVMConfig(cfg map[string]string) {
 }
 
 func (c *ManagerController) ensureVictoriaMetrics(ctx context.Context, config addon.AddonConfig) error {
-	// Create namespace if not exists
 	ns := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: VictoriaMetricsNamespace,
 		},
 	}
 	if err := c.mgrClient.Create(ctx, ns); err != nil {
-		// Ignore if already exists
 	}
 
 	chartURL, err := resolveChartURL(chartURLConfig{
@@ -244,7 +234,6 @@ func (c *ManagerController) ensureVictoriaMetrics(ctx context.Context, config ad
 		return err
 	}
 
-	// Basic values for VictoriaMetrics single server
 	values := map[string]interface{}{
 		"server": map[string]interface{}{
 			"service": map[string]interface{}{
@@ -253,7 +242,6 @@ func (c *ManagerController) ensureVictoriaMetrics(ctx context.Context, config ad
 		},
 	}
 
-	// Configure persistent storage if storageClass is provided
 	if storageClass := config.Config[ConfigVMStorageClass]; storageClass != "" {
 		values["server"].(map[string]interface{})["persistentVolume"] = map[string]interface{}{
 			"enabled":          true,
@@ -261,13 +249,11 @@ func (c *ManagerController) ensureVictoriaMetrics(ctx context.Context, config ad
 			"size":             firstNonEmpty(config.Config[ConfigVMStorageSize], "16Gi"),
 		}
 	} else {
-		// Default: no persistent storage
 		values["server"].(map[string]interface{})["persistentVolume"] = map[string]interface{}{
 			"enabled": false,
 		}
 	}
 
-	// Load extra values if provided
 	extraValues, err := loadValuesFromRef(ctx, config.Client, valuesRef{
 		ConfigMapName: config.Config[ConfigVMValuesConfigMap],
 		SecretName:    config.Config[ConfigVMValuesSecret],
@@ -315,19 +301,16 @@ func (c *ManagerController) getVictoriaMetricsURL(ctx context.Context, config ad
 	return vmURL, nil
 }
 
-// AgentController implements the AddonController for the Edge side
 type AgentController struct {
 	helmClient        helm.HelmClient
 	mu                sync.RWMutex
 	lastVmAgentConfig map[string]string
 }
 
-// SetHelmClient allows setting a custom HelmClient for testing
 func (c *AgentController) SetHelmClient(hc helm.HelmClient) {
 	c.helmClient = hc
 }
 
-// getHelmClient returns the helm client, creating one if needed
 func (c *AgentController) getHelmClient(namespace string) (helm.HelmClient, error) {
 	if c.helmClient != nil {
 		return c.helmClient, nil
@@ -339,16 +322,12 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 	vmURL := config.Config[ConfigVictoriaMetricsURL]
 
 	if vmURL == "" {
-		// Prerequisites not met: victoriametricsURL not available yet
 		return fmt.Errorf("%w: victoriametricsURL not configured", addon.ErrPrerequisitesNotMet)
 	}
 
-	// Check if vmagent chart config has changed
 	if c.hasVmAgentConfigChanged(config.Config) {
 		c.lastVmAgentConfig = nil
 	}
-
-	// Note: Helm will create the namespace automatically via CreateNamespace option
 
 	chartURL, err := resolveChartURL(chartURLConfig{
 		URL:          config.Config[ConfigVmAgentChartURL],
@@ -378,7 +357,6 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 		},
 	}
 
-	// Configure persistent storage if storageClass is provided
 	if storageClass := config.Config[ConfigVmAgentStorageClass]; storageClass != "" {
 		values["persistentVolume"] = map[string]interface{}{
 			"enabled":          true,
@@ -386,13 +364,11 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 			"size":             firstNonEmpty(config.Config[ConfigVmAgentStorageSize], "10Gi"),
 		}
 	} else {
-		// Default: no persistent storage (use emptyDir)
 		values["persistentVolume"] = map[string]interface{}{
 			"enabled": false,
 		}
 	}
 
-	// Load extra values if provided
 	extraValues, err := loadValuesFromRef(ctx, config.Client, valuesRef{
 		ConfigMapName: config.Config[ConfigVmAgentValuesConfigMap],
 		SecretName:    config.Config[ConfigVmAgentValuesSecret],
@@ -413,12 +389,10 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 	return nil
 }
 
-// hasVmAgentConfigChanged checks if vmagent-related chart configuration has changed
 func (c *AgentController) hasVmAgentConfigChanged(cfg map[string]string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Initialize lastConfig if first time
 	if c.lastVmAgentConfig == nil {
 		c.lastVmAgentConfig = make(map[string]string)
 		for _, key := range vmAgentChartKeys {
@@ -428,7 +402,6 @@ func (c *AgentController) hasVmAgentConfigChanged(cfg map[string]string) bool {
 		return true
 	}
 
-	// Check if any configuration has changed
 	allKeys := append(vmAgentChartKeys, ConfigVictoriaMetricsURL)
 	for _, key := range allKeys {
 		oldVal := c.lastVmAgentConfig[key]

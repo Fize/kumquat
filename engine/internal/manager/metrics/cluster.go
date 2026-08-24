@@ -8,7 +8,6 @@ import (
 )
 
 var (
-	// ClusterConnectionState records the current state of each cluster (1=online, 0=offline).
 	ClusterConnectionState = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: "kumquat",
@@ -19,7 +18,6 @@ var (
 		[]string{"cluster"},
 	)
 
-	// HeartbeatLatency records the time since last heartbeat for each cluster.
 	HeartbeatLatency = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: "kumquat",
@@ -30,7 +28,6 @@ var (
 		[]string{"cluster"},
 	)
 
-	// TunnelConnections records the current number of active tunnel connections.
 	TunnelConnections = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Namespace: "kumquat",
@@ -40,7 +37,6 @@ var (
 		},
 	)
 
-	// TunnelReconnectTotal counts tunnel reconnection attempts.
 	TunnelReconnectTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "kumquat",
@@ -53,7 +49,6 @@ var (
 )
 
 var (
-	// ManagedClusterTotal records the total number of managed clusters.
 	ManagedClusterTotal = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Namespace: "kumquat",
@@ -74,7 +69,6 @@ func init() {
 	)
 }
 
-// SetClusterConnectionState sets the connection state gauge for a cluster.
 func SetClusterConnectionState(cluster string, ready bool) {
 	v := 0.0
 	if ready {
@@ -83,29 +77,24 @@ func SetClusterConnectionState(cluster string, ready bool) {
 	ClusterConnectionState.WithLabelValues(cluster).Set(v)
 }
 
-// SetHeartbeatLatency records the heartbeat latency for a cluster.
 func SetHeartbeatLatency(cluster string, d time.Duration) {
 	HeartbeatLatency.WithLabelValues(cluster).Set(d.Seconds())
 }
 
-// IncrTunnelConnections increments/decrements the active tunnel connection count.
 func IncrTunnelConnections(delta float64) {
 	TunnelConnections.Add(delta)
 }
 
-// RecordTunnelReconnect records a tunnel reconnection attempt.
 func RecordTunnelReconnect(cluster, result string) {
 	TunnelReconnectTotal.WithLabelValues(cluster, result).Inc()
 }
 
-// RemoveClusterMetrics removes all metrics for a deleted cluster.
 func RemoveClusterMetrics(cluster string) {
 	ClusterConnectionState.DeleteLabelValues(cluster)
 	HeartbeatLatency.DeleteLabelValues(cluster)
 	TunnelReconnectTotal.DeletePartialMatch(prometheus.Labels{"cluster": cluster})
 }
 
-// SetManagedClusterTotal sets the total number of managed clusters.
 func SetManagedClusterTotal(count int) {
 	ManagedClusterTotal.Set(float64(count))
 }

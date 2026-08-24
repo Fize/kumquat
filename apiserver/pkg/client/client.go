@@ -13,20 +13,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// K8sClient wraps the controller-runtime client
 type K8sClient struct {
 	client client.Client
 	config *rest.Config
 }
 
-// Config holds configuration for Kubernetes client
 type Config struct {
 	KubeconfigPath string
 	MasterURL      string
 }
 
-// NewK8sClient creates a new Kubernetes client
-// Priority: 1. In-cluster config 2. Kubeconfig file 3. Default kubeconfig location
+// NewK8sClient resolves Kubernetes config in order: in-cluster, explicit path, KUBECONFIG env, ~/.kube/config
 func NewK8sClient(cfg *Config) (*K8sClient, error) {
 	restConfig, err := buildConfig(cfg)
 	if err != nil {
@@ -46,17 +43,14 @@ func NewK8sClient(cfg *Config) (*K8sClient, error) {
 	}, nil
 }
 
-// GetClient returns the underlying controller-runtime client
 func (k *K8sClient) GetClient() client.Client {
 	return k.client
 }
 
-// GetConfig returns the REST config
 func (k *K8sClient) GetConfig() *rest.Config {
 	return k.config
 }
 
-// buildConfig builds the REST config from various sources
 func buildConfig(cfg *Config) (*rest.Config, error) {
 	// 1. Try in-cluster config first
 	if restConfig, err := rest.InClusterConfig(); err == nil {

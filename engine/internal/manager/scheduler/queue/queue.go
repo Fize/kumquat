@@ -10,16 +10,12 @@ import (
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 )
 
-// Default retry configuration
 const (
-	// DefaultUnschedulableDelay is the default delay for unschedulable applications
 	DefaultUnschedulableDelay = 5 * time.Minute
 )
 
 type schedulingQueue struct {
-	queue workqueue.RateLimitingInterface
-	// activeQ stores applications that are currently in the queue or being processed.
-	// This is used to prevent duplicate additions and to store extra info.
+	queue   workqueue.RateLimitingInterface
 	activeQ map[string]*QueuedApplicationInfo
 	mx      sync.RWMutex
 }
@@ -81,17 +77,14 @@ func (q *schedulingQueue) Pop() (*appsv1alpha1.Application, error) {
 		return nil, fmt.Errorf("application not found in activeQ: %s", key)
 	}
 
-	// Note: We do NOT call Done() here. The caller must call Done() when finished processing.
 	return pInfo.Application, nil
 }
 
-// Done marks an item as finished processing. Must be called after Pop().
 func (q *schedulingQueue) Done(app *appsv1alpha1.Application) {
 	key := appKey(app)
 	q.queue.Done(key)
 }
 
-// Forget indicates that an item is finished being retried. Clears rate limiter history.
 func (q *schedulingQueue) Forget(app *appsv1alpha1.Application) {
 	key := appKey(app)
 	q.queue.Forget(key)
@@ -101,13 +94,11 @@ func (q *schedulingQueue) Forget(app *appsv1alpha1.Application) {
 	q.mx.Unlock()
 }
 
-// Requeue adds the application back to the queue with rate limiting for retry.
 func (q *schedulingQueue) Requeue(app *appsv1alpha1.Application) {
 	key := appKey(app)
 	q.queue.AddRateLimited(key)
 }
 
-// RequeueAfter adds the application back to the queue after a fixed delay.
 func (q *schedulingQueue) RequeueAfter(app *appsv1alpha1.Application, delay interface{}) {
 	key := appKey(app)
 	d, ok := delay.(time.Duration)
@@ -124,12 +115,10 @@ func (q *schedulingQueue) Update(oldApp, newApp *appsv1alpha1.Application) {
 	oldKey := appKey(oldApp)
 	newKey := appKey(newApp)
 
-	// If key changed, remove old entry
 	if oldKey != newKey {
 		delete(q.activeQ, oldKey)
 	}
 
-	// Update or add new entry
 	if pInfo, exists := q.activeQ[newKey]; exists {
 		pInfo.Application = newApp
 	} else {
@@ -147,17 +136,14 @@ func (q *schedulingQueue) Delete(app *appsv1alpha1.Application) {
 
 	key := appKey(app)
 	delete(q.activeQ, key)
-	// Note: We cannot remove from workqueue directly, but deleted items
-	// will be detected and skipped when popped (not found in activeQ).
+	// Deleted items cannot be removed from workqueue directly, but will be skipped when popped.
 }
 
-// Len returns the current length of the queue.
 func (q *schedulingQueue) Len() int {
 	return q.queue.Len()
 }
 
 func (q *schedulingQueue) Run() {
-	// No-op for simple workqueue wrapper
 }
 
 func (q *schedulingQueue) Close() {

@@ -14,18 +14,14 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// tracer stores the global tracer after initialization.
 var tracer trace.Tracer
 
-// IsTracingEnabled returns true if a real (non-noop) TracerProvider is configured.
 func IsTracingEnabled() bool {
 	return tracerEnabled
 }
 
 var tracerEnabled bool
 
-// InitTracer sets up the global TracerProvider.
-// When cfg.OTLPEndpoint is empty, a no-op provider is used and tracing is effectively disabled.
 func InitTracer(cfg Config) error {
 	if cfg.OTLPEndpoint == "" {
 		otel.SetTracerProvider(trace.NewNoopTracerProvider())
@@ -75,8 +71,6 @@ func InitTracer(cfg Config) error {
 	return nil
 }
 
-// Tracer returns the global tracer for this service.
-// If tracing is disabled, it returns a no-op tracer.
 func Tracer() trace.Tracer {
 	if tracer == nil {
 		return otel.Tracer("")
@@ -84,7 +78,6 @@ func Tracer() trace.Tracer {
 	return tracer
 }
 
-// ShutdownTracer flushes and shuts down the TracerProvider.
 func ShutdownTracer(ctx context.Context) error {
 	if tp, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider); ok {
 		return tp.Shutdown(ctx)

@@ -14,18 +14,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// AddonReconciler reconciles Addons on ManagedCluster from the Agent side
 type AddonReconciler struct {
 	HubClient   client.Client
 	LocalClient client.Client
 	Scheme      *runtime.Scheme
 	ClusterName string
 	Controllers map[string]addon.AddonController
-	// Registry allows injecting a custom addon registry for testing
-	Registry addon.AddonRegistry
+	Registry    addon.AddonRegistry
 }
 
-// getRegistry returns the addon registry, using global one if not set
 func (r *AddonReconciler) getRegistry() addon.AddonRegistry {
 	if r.Registry != nil {
 		return r.Registry
@@ -33,11 +30,9 @@ func (r *AddonReconciler) getRegistry() addon.AddonRegistry {
 	return addon.GetRegistry()
 }
 
-// Reconcile handles the addon reconciliation from the Agent side
 func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
-	// Only reconcile if this is our cluster
 	if req.Name != r.ClusterName {
 		return ctrl.Result{}, nil
 	}
@@ -49,15 +44,12 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 	logger.Info("Reconciling addons for cluster", "cluster", cluster.Name)
 
-	// Track addon statuses to write back to Hub
 	statusUpdated := false
 	addonStatuses := cluster.Status.AddonStatus
 
-	// Iterate over all registered addons
 	for _, a := range r.getRegistry().List() {
 		addonName := a.Name()
 
-		// Check if enabled in cluster spec
 		enabled := false
 		var config map[string]string
 
@@ -70,7 +62,6 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 
 		if !enabled {
-			// Update status to Disabled
 			addonStatuses = updateAddonStatus(addonStatuses, addonName, "Disabled", "Addon is disabled")
 			statusUpdated = true
 			continue
@@ -93,11 +84,9 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		logger.Info("Calling AgentController.Reconcile", "addon", addonName)
 		if err := controller.Reconcile(ctx, addonConfig); err != nil {
 			if errors.Is(err, addon.ErrPrerequisitesNotMet) {
-				// Prerequisites not met (e.g., missing URL config) - mark as Pending
 				logger.V(1).Info("Addon prerequisites not met, will retry", "addon", addonName, "error", err)
 				addonStatuses = updateAddonStatus(addonStatuses, addonName, "Pending", err.Error())
 			} else {
-				// Real error - mark as Failed
 				logger.Error(err, "Failed to reconcile addon", "addon", addonName)
 				addonStatuses = updateAddonStatus(addonStatuses, addonName, "Failed", err.Error())
 			}
@@ -109,7 +98,6 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		statusUpdated = true
 	}
 
-	// Write addon statuses back to Hub
 	if statusUpdated {
 		var latestCluster storagev1alpha1.ManagedCluster
 		if err := r.HubClient.Get(ctx, req.NamespacedName, &latestCluster); err != nil {
@@ -125,7 +113,6 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return ctrl.Result{}, nil
 }
 
-// updateAddonStatus updates or appends an addon status entry
 func updateAddonStatus(statuses []storagev1alpha1.AddonStatus, name, state, message string) []storagev1alpha1.AddonStatus {
 	for i := range statuses {
 		if statuses[i].Name == name {
@@ -141,7 +128,6 @@ func updateAddonStatus(statuses []storagev1alpha1.AddonStatus, name, state, mess
 	})
 }
 
-// SetupWithManager sets up the controller with the Manager.
 func (r *AddonReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	r.Controllers = make(map[string]addon.AddonController)
 
@@ -155,7 +141,6 @@ func (r *AddonReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 	}
 
-	// Register as a Runnable so mgr.Start will invoke Start() periodically.
 	return mgr.Add(r)
 }
 

@@ -23,7 +23,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// ClusterReconciler reconciles a ManagedCluster object
 type ClusterReconciler struct {
 	client.Client
 	Scheme           *runtime.Scheme
@@ -32,7 +31,6 @@ type ClusterReconciler struct {
 	ClientManager    *ClientManager
 }
 
-// findClusterBySecretRef searches for an existing Cluster that uses the given secret name.
 func (r *ClusterReconciler) findClusterBySecretRef(ctx context.Context, secretName, excludeName string) (*clusterv1alpha1.ManagedCluster, error) {
 	list := &clusterv1alpha1.ManagedClusterList{}
 	if err := r.List(ctx, list); err != nil {
@@ -70,7 +68,6 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	)
 	defer span.End()
 
-	// Update managed cluster total count
 	clusterList := &clusterv1alpha1.ManagedClusterList{}
 	if err := r.List(ctx, clusterList); err == nil {
 		metrics.SetManagedClusterTotal(len(clusterList.Items))
@@ -142,7 +139,6 @@ func (r *ClusterReconciler) reconcileHub(ctx context.Context, cluster, original 
 }
 
 func (r *ClusterReconciler) reconcileEdge(ctx context.Context, cluster, original *clusterv1alpha1.ManagedCluster) (ctrl.Result, error) {
-	// 1. Handle Credentials from Annotations
 	if cluster.Annotations != nil {
 		hasCredentials := cluster.Annotations[constants.AnnotationCredentialsToken] != "" ||
 			cluster.Annotations[constants.AnnotationCredentialsCert] != "" ||
@@ -151,12 +147,10 @@ func (r *ClusterReconciler) reconcileEdge(ctx context.Context, cluster, original
 			if err := r.handleEdgeCredentials(ctx, cluster); err != nil {
 				return ctrl.Result{}, err
 			}
-			// After handling credentials, we update the object and return to re-reconcile
 			return ctrl.Result{}, nil
 		}
 	}
 
-	// 2. Ensure ID exists
 	if cluster.Status.ID == "" {
 		cluster.Status.ID = uuid.New().String()
 		if err := r.patchStatus(ctx, cluster, original); err != nil {
@@ -164,7 +158,6 @@ func (r *ClusterReconciler) reconcileEdge(ctx context.Context, cluster, original
 		}
 	}
 
-	// 3. Check Heartbeat
 	previousState := cluster.Status.State
 	if cluster.Status.LastKeepAliveTime != nil {
 		heartbeatLatency := time.Since(cluster.Status.LastKeepAliveTime.Time)
@@ -181,8 +174,6 @@ func (r *ClusterReconciler) reconcileEdge(ctx context.Context, cluster, original
 				}
 			}
 		} else {
-			// If we have a heartbeat and state is not Ready/Offline, it might be Pending
-			// But handleEdgeCredentials should have set it to Ready
 			if cluster.Status.State != clusterv1alpha1.ClusterReady && cluster.Status.State != clusterv1alpha1.ClusterOffline {
 				cluster.Status.State = clusterv1alpha1.ClusterReady
 				metrics.SetClusterConnectionState(cluster.Name, true)
@@ -193,8 +184,8 @@ func (r *ClusterReconciler) reconcileEdge(ctx context.Context, cluster, original
 		}
 	}
 
-	// 4. When cluster transitions from Offline/Pending to Ready, remove stale client cache
-	// so that the next GetClient call creates a fresh connection through the new tunnel session
+	// When cluster transitions from Offline/Pending to Ready, remove stale client cache
+	// so that the next GetClient call creates a fresh connection through the new tunnel session.
 	if cluster.Status.State == clusterv1alpha1.ClusterReady && previousState != clusterv1alpha1.ClusterReady {
 		if r.ClientManager != nil {
 			r.ClientManager.RemoveClient(cluster.Name)

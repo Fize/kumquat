@@ -15,17 +15,14 @@ const (
 	ContextKeyRoleName = "roleName"
 )
 
-// AuthMiddleware JWT authentication middleware
 type AuthMiddleware struct {
 	jwtService *service.JWTService
 }
 
-// NewAuthMiddleware creates authentication middleware
 func NewAuthMiddleware(jwtService *service.JWTService) *AuthMiddleware {
 	return &AuthMiddleware{jwtService: jwtService}
 }
 
-// Auth JWT authentication middleware
 func (m *AuthMiddleware) Auth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		authHeader := c.GetHeader("Authorization")
@@ -58,7 +55,6 @@ func (m *AuthMiddleware) Auth() gin.HandlerFunc {
 	}
 }
 
-// GetUserID gets user ID
 func GetUserID(c *gin.Context) uint {
 	if v, exists := c.Get(ContextKeyUserID); exists {
 		return v.(uint)
@@ -66,7 +62,6 @@ func GetUserID(c *gin.Context) uint {
 	return 0
 }
 
-// GetRoleID gets role ID
 func GetRoleID(c *gin.Context) uint {
 	if v, exists := c.Get(ContextKeyRoleID); exists {
 		return v.(uint)
@@ -74,7 +69,6 @@ func GetRoleID(c *gin.Context) uint {
 	return 0
 }
 
-// GetRoleName gets role name
 func GetRoleName(c *gin.Context) string {
 	if v, exists := c.Get(ContextKeyRoleName); exists {
 		return v.(string)
@@ -82,7 +76,6 @@ func GetRoleName(c *gin.Context) string {
 	return ""
 }
 
-// RequireRole requires specific role (coarse-grained authorization)
 func RequireRole(roles ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		roleName := GetRoleName(c)
@@ -97,7 +90,6 @@ func RequireRole(roles ...string) gin.HandlerFunc {
 	}
 }
 
-// RequirePermission requires specific permission (fine-grained authorization, based on Permission table)
 func RequirePermission(roleService *service.RoleService, resource, action string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		roleID := GetRoleID(c)

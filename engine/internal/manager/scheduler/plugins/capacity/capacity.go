@@ -7,9 +7,9 @@ import (
 	v1 "k8s.io/api/core/v1"
 
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/cache"
+	"github.com/fize/kumquat/engine/internal/manager/scheduler/framework"
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
-	"github.com/fize/kumquat/engine/internal/manager/scheduler/framework"
 )
 
 const Name = "Capacity"
@@ -27,15 +27,12 @@ func (pl *Capacity) Name() string {
 }
 
 func (pl *Capacity) Filter(ctx context.Context, state *framework.CycleState, app *appsv1alpha1.Application, cluster *clusterv1alpha1.ManagedCluster) *framework.Status {
-	// Calculate required resources for a SINGLE pod
-	// We only check if the cluster can fit at least one replica.
-	// The actual number of replicas to be placed is determined later (e.g. by Spread strategy).
+	// Calculate required resources for a single pod to ensure cluster can fit at least one replica.
 	podReq := cache.CalculatePodResources(app)
 	if podReq == nil {
 		return framework.NewStatus(framework.Success, "")
 	}
 
-	// Check if cluster has enough resources
 	if len(cluster.Status.ResourceSummary) == 0 {
 		return framework.NewStatus(framework.Unschedulable, "cluster resource summary missing")
 	}
@@ -43,15 +40,12 @@ func (pl *Capacity) Filter(ctx context.Context, state *framework.CycleState, app
 	allocatable := cluster.Status.ResourceSummary[0].Allocatable
 	allocated := cluster.Status.ResourceSummary[0].Allocated
 
-	// Check if at least 1 replica fits
 	replicas := int64(1)
 
-	// Check CPU capacity
 	if !fitsWithReplicas(allocatable, allocated, podReq, v1.ResourceCPU, replicas) {
 		return framework.NewStatus(framework.Unschedulable, "insufficient cpu for single replica")
 	}
 
-	// Check Memory capacity
 	if !fitsWithReplicas(allocatable, allocated, podReq, v1.ResourceMemory, replicas) {
 		return framework.NewStatus(framework.Unschedulable, "insufficient memory for single replica")
 	}
@@ -67,7 +61,6 @@ func fitsWithReplicas(allocatable, allocated, required v1.ResourceList, name v1.
 	available := allocatableQ.DeepCopy()
 	available.Sub(allocatedQ)
 
-	// Calculate total required for all replicas
 	totalRequired := requiredQ.DeepCopy()
 	for i := int64(1); i < replicas; i++ {
 		totalRequired.Add(requiredQ)
@@ -76,7 +69,6 @@ func fitsWithReplicas(allocatable, allocated, required v1.ResourceList, name v1.
 	return available.Cmp(totalRequired) >= 0
 }
 
-// CalculateMaxReplicas calculates how many replicas of the app can fit in the cluster
 func CalculateMaxReplicas(cluster *clusterv1alpha1.ManagedCluster, app *appsv1alpha1.Application) int64 {
 	podReq := cache.CalculatePodResources(app)
 	if len(podReq) == 0 {
@@ -100,8 +92,6 @@ func CalculateMaxReplicas(cluster *clusterv1alpha1.ManagedCluster, app *appsv1al
 			return 0
 		}
 
-		// max = avail / req
-		// Use MilliValue
 		reqMilli := req.MilliValue()
 		if reqMilli == 0 {
 			continue

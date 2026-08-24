@@ -57,10 +57,8 @@ func (pl *VolumeRestriction) Filter(ctx context.Context, state *framework.CycleS
 				return framework.NewStatus(framework.Success, "")
 			}
 		}
-		// Cluster not in existing topology -> Deny
 		return framework.NewStatus(framework.Unschedulable, "topology is fixed for applications with PVC; cannot schedule to new clusters automatically")
 	}
 
-	// Initial scheduling -> Allow
 	return framework.NewStatus(framework.Success, "")
 }

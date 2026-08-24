@@ -23,7 +23,6 @@ func NewFramework(filterPlugins []FilterPlugin, scorePlugins []ScorePlugin) Fram
 	}
 }
 
-// NewFrameworkWithConfig creates a framework with plugin weights configuration
 func NewFrameworkWithConfig(filterPlugins []FilterPlugin, scorePlugins []ScorePlugin, config *SchedulerConfig) Framework {
 	fw := &frameworkImpl{
 		filterPlugins: filterPlugins,
@@ -31,13 +30,12 @@ func NewFrameworkWithConfig(filterPlugins []FilterPlugin, scorePlugins []ScorePl
 		pluginWeights: make(map[string]int64),
 	}
 
-	// Set weights from config
 	if config != nil {
 		for _, pc := range config.ScorePlugins {
 			if pc.Weight > 0 {
 				fw.pluginWeights[pc.Name] = pc.Weight
 			} else {
-				fw.pluginWeights[pc.Name] = 1 // default weight
+				fw.pluginWeights[pc.Name] = 1
 			}
 		}
 	}
@@ -56,17 +54,14 @@ func (f *frameworkImpl) RunFilterPlugins(ctx context.Context, state *CycleState,
 }
 
 func (f *frameworkImpl) RunScorePlugins(ctx context.Context, state *CycleState, app *appsv1alpha1.Application, clusters []*clusterv1alpha1.ManagedCluster) (map[string]int64, *Status) {
-	// Initialize scores for all clusters
 	finalScores := make(map[string]int64)
 	for _, cluster := range clusters {
 		finalScores[cluster.Name] = 0
 	}
 
-	// Run each plugin and accumulate weighted scores
 	for _, pl := range f.scorePlugins {
 		pluginScores := make(map[string]int64)
 
-		// Score each cluster
 		for _, cluster := range clusters {
 			score, status := pl.Score(ctx, state, app, cluster)
 			if !status.IsSuccess() {
@@ -75,7 +70,6 @@ func (f *frameworkImpl) RunScorePlugins(ctx context.Context, state *CycleState, 
 			pluginScores[cluster.Name] = score
 		}
 
-		// Normalize if the plugin supports it
 		if pl.ScoreExtensions() != nil {
 			status := pl.ScoreExtensions().NormalizeScore(ctx, state, app, pluginScores)
 			if !status.IsSuccess() {
@@ -83,31 +77,27 @@ func (f *frameworkImpl) RunScorePlugins(ctx context.Context, state *CycleState, 
 			}
 		}
 
-		// Apply weight and add to final scores
 		weight := f.pluginWeights[pl.Name()]
 		if weight == 0 {
-			weight = 1 // default weight
+			weight = 1
 		}
 		for clusterName, score := range pluginScores {
 			finalScores[clusterName] += score * weight
 		}
 	}
 
-	// Final normalization: scale all scores to 0-100 range
-	// This ensures fairness regardless of the number of plugins or weight configurations
+	// Final normalization: scale all scores to 0-100 range.
+	// This ensures fairness regardless of the number of plugins or weight configurations.
 	f.normalizeFinalScores(finalScores)
 
 	return finalScores, NewStatus(Success, "")
 }
 
-// normalizeFinalScores normalizes the final weighted scores to 0-100 range.
-// This helps ensure consistent scoring behavior and fair comparison between clusters.
 func (f *frameworkImpl) normalizeFinalScores(scores map[string]int64) {
 	if len(scores) == 0 {
 		return
 	}
 
-	// Find min and max scores
 	var minScore, maxScore int64
 	first := true
 	for _, score := range scores {
@@ -125,7 +115,7 @@ func (f *frameworkImpl) normalizeFinalScores(scores map[string]int64) {
 		}
 	}
 
-	// If all scores are the same, set them all to 50 (neutral)
+	// If all scores are the same, set them all to 50 (neutral).
 	if maxScore == minScore {
 		for cluster := range scores {
 			scores[cluster] = 50
@@ -133,10 +123,8 @@ func (f *frameworkImpl) normalizeFinalScores(scores map[string]int64) {
 		return
 	}
 
-	// Normalize to 0-100 range
 	scoreRange := maxScore - minScore
 	for cluster, score := range scores {
-		// Shift to start from 0, then scale to 0-100
 		scores[cluster] = (score - minScore) * 100 / scoreRange
 	}
 }

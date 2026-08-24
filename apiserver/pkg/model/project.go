@@ -7,10 +7,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// JSONConfig JSON config type
 type JSONConfig map[string]interface{}
 
-// Value implements driver.Valuer
 func (j JSONConfig) Value() (driver.Value, error) {
 	if j == nil {
 		return nil, nil
@@ -22,7 +20,6 @@ func (j JSONConfig) Value() (driver.Value, error) {
 	return string(data), nil
 }
 
-// Scan implements sql.Scanner
 func (j *JSONConfig) Scan(value interface{}) error {
 	if value == nil {
 		*j = nil
@@ -40,7 +37,6 @@ func (j *JSONConfig) Scan(value interface{}) error {
 	return json.Unmarshal(data, j)
 }
 
-// Project project model
 type Project struct {
 	Base
 	PublicID string     `json:"id" gorm:"size:40;not null;uniqueIndex;<-:create"`
@@ -57,12 +53,10 @@ func (p *Project) BeforeCreate(tx *gorm.DB) error {
 	return nil
 }
 
-// TableName specifies table name
 func (Project) TableName() string {
 	return "projects"
 }
 
-// ToResponse converts to response structure
 func (p *Project) ToResponse() map[string]interface{} {
 	resp := map[string]interface{}{
 		"id":         p.PublicID,

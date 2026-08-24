@@ -9,12 +9,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// RateLimiter implements a simple token bucket rate limiter per client IP.
 type RateLimiter struct {
 	mu              sync.Mutex
 	buckets         map[string]*tokenBucket
-	rate            float64 // tokens per second
-	burst           int     // max tokens (burst capacity)
+	rate            float64
+	burst           int
 	cleanupInterval time.Duration
 }
 
@@ -23,9 +22,6 @@ type tokenBucket struct {
 	lastTime time.Time
 }
 
-// NewRateLimiter creates a new rate limiter.
-// rate: requests per second allowed.
-// burst: maximum burst size.
 func NewRateLimiter(rate float64, burst int) *RateLimiter {
 	rl := &RateLimiter{
 		buckets:         make(map[string]*tokenBucket),
@@ -81,8 +77,6 @@ func (rl *RateLimiter) cleanup() {
 	}
 }
 
-// RateLimit returns a Gin middleware that rate-limits requests based on client IP.
-// rate: requests per second. burst: maximum burst size.
 func RateLimit(rate float64, burst int) gin.HandlerFunc {
 	limiter := NewRateLimiter(rate, burst)
 	return func(c *gin.Context) {
@@ -98,7 +92,6 @@ func RateLimit(rate float64, burst int) gin.HandlerFunc {
 	}
 }
 
-// RateLimitWithKey returns a Gin middleware that rate-limits requests using a custom key function.
 func RateLimitWithKey(rate float64, burst int, keyFunc func(*gin.Context) string) gin.HandlerFunc {
 	limiter := NewRateLimiter(rate, burst)
 	return func(c *gin.Context) {

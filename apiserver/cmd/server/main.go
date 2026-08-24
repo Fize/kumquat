@@ -65,13 +65,11 @@ func run(cfg *APIConfig) error {
 	}
 	log.Info("database migrated")
 
-	// Initialize Repository
 	userRepo := repository.NewUserRepository(db)
 	roleRepo := repository.NewRoleRepository(db)
 	moduleRepo := repository.NewModuleRepository(db)
 	projectRepo := repository.NewProjectRepository(db)
 
-	// Initialize JWT Service
 	expireDuration, err := time.ParseDuration(cfg.JWT.ExpireDuration)
 	if err != nil {
 		expireDuration = 24 * time.Hour
@@ -82,7 +80,6 @@ func run(cfg *APIConfig) error {
 	}
 	jwtService := service.NewJWTService(cfg.JWT.Secret, expireDuration, resetExpireDuration)
 
-	// Initialize Service
 	roleService := service.NewRoleService(roleRepo, db)
 	if err := roleService.InitRoles(); err != nil {
 		return fmt.Errorf("failed to initialize roles: %w", err)
@@ -119,7 +116,6 @@ func run(cfg *APIConfig) error {
 	moduleService := service.NewModuleService(moduleRepo, db)
 	projectService := service.NewProjectService(projectRepo, db)
 
-	// Initialize K8s Client
 	k8sClient, err := k8sclient.NewK8sClient(&k8sclient.Config{
 		KubeconfigPath: cfg.Kubernetes.KubeconfigPath,
 		MasterURL:      cfg.Kubernetes.MasterURL,
@@ -130,13 +126,11 @@ func run(cfg *APIConfig) error {
 		log.Info("k8s client initialized")
 	}
 
-	// Initialize Middleware
 	authMiddleware := middleware.NewAuthMiddleware(jwtService)
 
 	server.Engine.Use(middleware.Recovery())
 	server.Engine.Use(middleware.CORS(cfg.Security.AllowedOrigins))
 
-	// Rate limiting: defaults to 100 req/s with burst of 200 if not configured
 	rateLimit := cfg.Security.RateLimit
 	if rateLimit <= 0 {
 		rateLimit = 100

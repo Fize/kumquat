@@ -8,7 +8,6 @@ import (
 )
 
 var (
-	// WorkloadDeployTotal counts workload deployment operations.
 	WorkloadDeployTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "kumquat",
@@ -19,7 +18,6 @@ var (
 		[]string{"application", "cluster", "kind", "result"},
 	)
 
-	// WorkloadDeployDuration records workload deployment duration.
 	WorkloadDeployDuration = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Namespace: "kumquat",
@@ -31,7 +29,6 @@ var (
 		[]string{"application", "cluster", "kind"},
 	)
 
-	// StatusSyncTotal counts application status sync operations.
 	StatusSyncTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "kumquat",
@@ -42,7 +39,6 @@ var (
 		[]string{"application", "cluster", "result"},
 	)
 
-	// ApplicationHealthPhase records the current health phase of applications.
 	ApplicationHealthPhase = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: "kumquat",
@@ -55,7 +51,6 @@ var (
 )
 
 var (
-	// ManagedApplicationTotal records the total number of managed applications.
 	ManagedApplicationTotal = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Namespace: "kumquat",
@@ -76,28 +71,23 @@ func init() {
 	)
 }
 
-// RecordWorkloadDeploy records a workload deployment attempt.
 func RecordWorkloadDeploy(application, cluster, kind, result string, duration time.Duration) {
 	WorkloadDeployTotal.WithLabelValues(application, cluster, kind, result).Inc()
 	WorkloadDeployDuration.WithLabelValues(application, cluster, kind).Observe(duration.Seconds())
 }
 
-// RecordStatusSync records a status sync operation.
 func RecordStatusSync(application, cluster, result string) {
 	StatusSyncTotal.WithLabelValues(application, cluster, result).Inc()
 }
 
-// SetApplicationHealthPhase sets the health phase gauge for an application.
 func SetApplicationHealthPhase(application, phase string) {
 	ApplicationHealthPhase.WithLabelValues(application, phase).Set(1)
 }
 
-// ClearApplicationHealthPhase clears all health phase gauges for an application.
 func ClearApplicationHealthPhase(application string) {
 	ApplicationHealthPhase.DeletePartialMatch(prometheus.Labels{"application": application})
 }
 
-// SetManagedApplicationTotal sets the total number of managed applications.
 func SetManagedApplicationTotal(count int) {
 	ManagedApplicationTotal.Set(float64(count))
 }

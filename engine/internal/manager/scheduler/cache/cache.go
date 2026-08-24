@@ -46,11 +46,9 @@ func (c *clusterCache) UpdateCluster(oldCluster, newCluster *clusterv1alpha1.Man
 		return fmt.Errorf("cluster %s does not exist", oldCluster.Name)
 	}
 
-	// Update info
 	info := c.clusters[oldCluster.Name]
 	info.Cluster = newCluster
 
-	// Update indexer
 	c.indexer.Remove(oldCluster.Name)
 	c.indexer.Add(newCluster.Name, newCluster.Labels)
 
@@ -74,7 +72,12 @@ func (c *clusterCache) Snapshot() *Snapshot {
 	c.mx.RLock()
 	defer c.mx.RUnlock()
 
-	clusters := make(map[string]*ClusterInfo)
+	clusters := make(map[string]struct {
+		*ClusterInfo
+	})
+	_ = clusters
+
+	resultClusters := make(map[string]*ClusterInfo)
 	for k, v := range c.clusters {
 		cloned := v.Clone()
 		// Apply RequestedResources to the cloned Cluster object's status
@@ -90,14 +93,14 @@ func (c *clusterCache) Snapshot() *Snapshot {
 				summary.Allocated[name] = q
 			}
 		}
-		clusters[k] = cloned
+		resultClusters[k] = cloned
 	}
 
 	// Clone the indexer to provide a true point-in-time snapshot.
 	// This ensures the snapshot is immutable and won't change during a scheduling cycle,
 	// even if the underlying cache is modified by other goroutines.
 	return &Snapshot{
-		Clusters: clusters,
+		Clusters: resultClusters,
 		Indexer:  c.indexer.Clone(),
 	}
 }
@@ -118,8 +121,6 @@ func (c *clusterCache) AssumeApplication(app *appsv1alpha1.Application, clusterN
 
 	appKey := fmt.Sprintf("%s/%s", app.Namespace, app.Name)
 	if _, exists := info.AssumedApplications[appKey]; exists {
-		// Already assumed, maybe replicas changed?
-		// For simplicity, we'll just return nil or update it.
 		return nil
 	}
 
@@ -131,7 +132,6 @@ func (c *clusterCache) AssumeApplication(app *appsv1alpha1.Application, clusterN
 		}
 		totalReq[name] = q
 
-		// Update aggregate RequestedResources
 		agg := info.RequestedResources[name]
 		agg.Add(q)
 		info.RequestedResources[name] = agg
@@ -204,12 +204,10 @@ func CalculatePodResources(app *appsv1alpha1.Application) v1.ResourceList {
 
 	podReq := v1.ResourceList{}
 
-	// Containers
 	for _, container := range template.Spec.Containers {
 		AddResourceList(podReq, container.Resources.Requests)
 	}
 
-	// InitContainers (max)
 	for _, container := range template.Spec.InitContainers {
 		MaxResourceList(podReq, container.Resources.Requests)
 	}

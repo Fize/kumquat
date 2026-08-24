@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/fize/kumquat/engine/internal/addon"
-	"github.com/fize/kumquat/engine/pkg/observability"
-	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	managermetrics "github.com/fize/kumquat/engine/internal/manager/metrics"
+	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
+	"github.com/fize/kumquat/engine/pkg/observability"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -17,16 +17,13 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// AddonReconciler reconciles Addons on ManagedCluster
 type AddonReconciler struct {
 	client.Client
 	Scheme      *runtime.Scheme
 	Controllers map[string]addon.AddonController
-	// Registry allows injecting a custom addon registry for testing
-	Registry addon.AddonRegistry
+	Registry    addon.AddonRegistry
 }
 
-// getRegistry returns the addon registry, using global one if not set
 func (r *AddonReconciler) getRegistry() addon.AddonRegistry {
 	if r.Registry != nil {
 		return r.Registry
@@ -34,7 +31,6 @@ func (r *AddonReconciler) getRegistry() addon.AddonRegistry {
 	return addon.GetRegistry()
 }
 
-// Reconcile handles the addon reconciliation
 func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var cluster storagev1alpha1.ManagedCluster
 	if err := r.Get(ctx, req.NamespacedName, &cluster); err != nil {
@@ -48,14 +44,11 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	)
 	defer span.End()
 
-	// Track if status needs update
 	statusUpdated := false
 
-	// Iterate over all registered addons
 	for _, a := range r.getRegistry().List() {
 		addonName := a.Name()
 
-		// Check if enabled in cluster spec
 		enabled := false
 		var config map[string]string
 
@@ -68,7 +61,6 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 
 		if !enabled {
-			// Update status to Disabled if it was previously enabled
 			r.updateAddonStatus(&cluster, addonName, "Disabled", "Addon is disabled")
 			statusUpdated = true
 			continue
@@ -76,7 +68,6 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 		controller, ok := r.Controllers[addonName]
 		if !ok || controller == nil {
-			// No controller registered, skip but mark as Pending
 			r.updateAddonStatus(&cluster, addonName, "Pending", "Controller not registered")
 			statusUpdated = true
 			continue
@@ -90,7 +81,6 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 		addonStart := time.Now()
 		if err := controller.Reconcile(ctx, addonConfig); err != nil {
-			// Update status with error
 			r.updateAddonStatus(&cluster, addonName, "Failed", fmt.Sprintf("Reconcile error: %v", err))
 			managermetrics.RecordAddonReconcile(addonName, "error", time.Since(addonStart))
 			observability.SpanError(ctx, err)
@@ -107,9 +97,7 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		statusUpdated = true
 	}
 
-	// Update cluster status if needed
 	if statusUpdated {
-		// Re-fetch cluster to ensure we have the latest version
 		var latestCluster storagev1alpha1.ManagedCluster
 		if err := r.Get(ctx, req.NamespacedName, &latestCluster); err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to re-fetch cluster: %w", err)
@@ -123,9 +111,7 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return ctrl.Result{}, nil
 }
 
-// updateAddonStatus updates the addon status in the cluster
 func (r *AddonReconciler) updateAddonStatus(cluster *storagev1alpha1.ManagedCluster, addonName, state, message string) {
-	// Find existing status
 	for i := range cluster.Status.AddonStatus {
 		if cluster.Status.AddonStatus[i].Name == addonName {
 			cluster.Status.AddonStatus[i].State = state
@@ -134,7 +120,6 @@ func (r *AddonReconciler) updateAddonStatus(cluster *storagev1alpha1.ManagedClus
 		}
 	}
 
-	// Add new status
 	cluster.Status.AddonStatus = append(cluster.Status.AddonStatus, storagev1alpha1.AddonStatus{
 		Name:    addonName,
 		State:   state,
@@ -142,7 +127,6 @@ func (r *AddonReconciler) updateAddonStatus(cluster *storagev1alpha1.ManagedClus
 	})
 }
 
-// SetupWithManager sets up the controller with the Manager.
 func (r *AddonReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	r.Controllers = make(map[string]addon.AddonController)
 

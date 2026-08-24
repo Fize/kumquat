@@ -3,11 +3,11 @@ package handler
 import (
 	"github.com/fize/go-ext/ginserver"
 	"github.com/fize/go-ext/log"
-	"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1"
 	"github.com/fize/kumquat/apiserver/pkg/middleware"
 	"github.com/fize/kumquat/apiserver/pkg/model"
 	"github.com/fize/kumquat/apiserver/pkg/service"
 	"github.com/fize/kumquat/apiserver/pkg/utils"
+	"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1"
 	"github.com/gin-gonic/gin"
 )
 
@@ -37,12 +37,10 @@ func (c *ClusterController) Version() string {
 	return "v1"
 }
 
-// Middlewares returns the middlewares for this controller
-// Cluster management is only accessible to Admin
 func (c *ClusterController) Middlewares() []ginserver.MiddlewaresObject {
 	return []ginserver.MiddlewaresObject{
 		{
-			Methods: []string{"create", "delete", "update", "patch", "get", "list"}, // All methods require Admin permission
+			Methods: []string{"create", "delete", "update", "patch", "get", "list"},
 			Middlewares: []gin.HandlerFunc{
 				c.authMiddleware.Auth(),
 				middleware.RequireRole(model.RoleAdmin),
@@ -51,15 +49,13 @@ func (c *ClusterController) Middlewares() []ginserver.MiddlewaresObject {
 	}
 }
 
-// ListClustersRequest represents cluster list query parameters
 type ListClustersRequest struct {
-	State          string `form:"state"`          // Pending, Ready, Offline, Rejected
-	ConnectionMode string `form:"connectionMode"` // Hub, Edge
-	Limit          int64  `form:"limit"`          // page size
-	Continue       string `form:"continue"`       // pagination cursor
+	State          string `form:"state"`
+	ConnectionMode string `form:"connectionMode"`
+	Limit          int64  `form:"limit"`
+	Continue       string `form:"continue"`
 }
 
-// List GET /clusters
 func (c *ClusterController) List() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		var req ListClustersRequest
@@ -84,7 +80,6 @@ func (c *ClusterController) List() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Get GET /clusters/:id
 func (c *ClusterController) Get() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		name := ctx.Param("id")
@@ -104,7 +99,6 @@ func (c *ClusterController) Get() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Delete DELETE /clusters/:id
 func (c *ClusterController) Delete() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		name := ctx.Param("id")
@@ -123,12 +117,10 @@ func (c *ClusterController) Delete() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// UpdateAddonsRequest represents update cluster addons request
 type UpdateAddonsRequest struct {
 	Addons []v1alpha1.ClusterAddon `json:"addons" binding:"required"`
 }
 
-// UpdateAddons PUT /clusters/:id/addons
 func (c *ClusterController) UpdateAddons() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		name := ctx.Param("id")
@@ -156,7 +148,6 @@ func (c *ClusterController) UpdateAddons() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// GetAddons GET /clusters/:id/addons
 func (c *ClusterController) GetAddons() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		name := ctx.Param("id")
@@ -179,22 +170,19 @@ func (c *ClusterController) GetAddons() (gin.HandlerFunc, error) {
 	}, nil
 }
 
-// Create POST /clusters
-// Cluster is automatically created by agent, api only supports approve/reject, direct creation is not supported
+// Create: clusters are registered by engine agents; northbound creation is rejected
 func (c *ClusterController) Create() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		utils.BadRequest(ctx, "clusters are created by agents, please use approve/reject API")
 	}, nil
 }
 
-// Update PUT /clusters/:id
 func (c *ClusterController) Update() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		utils.BadRequest(ctx, "please use /clusters/:id/addons to update cluster configuration")
 	}, nil
 }
 
-// Patch implements partial update (not supported for cluster)
 func (c *ClusterController) Patch() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		utils.BadRequest(ctx, "patch not supported for clusters")

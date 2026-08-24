@@ -11,18 +11,15 @@ import (
 	"gorm.io/gorm"
 )
 
-// ProjectService project service
 type ProjectService struct {
 	repo repository.ProjectRepository
 	db   *gorm.DB
 }
 
-// NewProjectService creates project service
 func NewProjectService(repo repository.ProjectRepository, db *gorm.DB) *ProjectService {
 	return &ProjectService{repo: repo, db: db}
 }
 
-// List gets project list
 func (s *ProjectService) List(ctx context.Context, page, size int) ([]model.Project, int64, error) {
 	projects, total, err := s.repo.List(ctx, page, size)
 	if err != nil {
@@ -73,7 +70,6 @@ func (s *ProjectService) scopedModuleIDs(ctx context.Context, publicID string) (
 	return ids, nil
 }
 
-// GetByID gets project by ID
 func (s *ProjectService) GetByID(ctx context.Context, id uint) (*model.Project, error) {
 	project, err := s.repo.GetByID(ctx, id)
 	if err != nil {
@@ -124,7 +120,6 @@ func (s *ProjectService) ListByModulePublicID(ctx context.Context, moduleID stri
 	return s.ListByModule(ctx, module.ID, page, size)
 }
 
-// Create creates a project
 func (s *ProjectService) Create(ctx context.Context, name string, moduleID uint, config model.JSONConfig) (*model.Project, error) {
 	exists, err := s.repo.ExistsModule(ctx, moduleID)
 	if err != nil {
@@ -150,7 +145,6 @@ func (s *ProjectService) Create(ctx context.Context, name string, moduleID uint,
 	return s.repo.GetByID(ctx, project.ID)
 }
 
-// Update updates a project
 func (s *ProjectService) Update(ctx context.Context, id uint, name string, config model.JSONConfig) (*model.Project, error) {
 	return s.UpdateWithModule(ctx, id, name, 0, config)
 }
@@ -182,7 +176,6 @@ func (s *ProjectService) UpdateWithModule(ctx context.Context, id uint, name str
 	return s.repo.GetByID(ctx, id)
 }
 
-// Delete deletes a project
 func (s *ProjectService) Delete(ctx context.Context, id uint) error {
 	project, err := s.repo.GetByID(ctx, id)
 	if err != nil {
@@ -206,7 +199,6 @@ func (s *ProjectService) Delete(ctx context.Context, id uint) error {
 	return nil
 }
 
-// ListByModule gets projects by module
 func (s *ProjectService) ListByModule(ctx context.Context, moduleID uint, page, size int) ([]model.Project, int64, error) {
 	projects, total, err := s.repo.ListByModuleID(ctx, moduleID, page, size)
 	if err != nil {

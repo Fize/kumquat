@@ -27,7 +27,7 @@ var _ framework.ScorePlugin = &Resource{}
 
 func New() framework.Plugin {
 	return &Resource{
-		strategy: ScoringStrategyLeastAllocated, // default
+		strategy: ScoringStrategyLeastAllocated,
 	}
 }
 
@@ -41,7 +41,6 @@ func (pl *Resource) Name() string {
 	return Name
 }
 
-// Score implements LeastAllocated or MostAllocated strategy based on configuration
 func (pl *Resource) Score(ctx context.Context, state *framework.CycleState, app *appsv1alpha1.Application, cluster *clusterv1alpha1.ManagedCluster) (int64, *framework.Status) {
 	if len(cluster.Status.ResourceSummary) == 0 {
 		return 0, framework.NewStatus(framework.Success, "")
@@ -56,7 +55,6 @@ func (pl *Resource) Score(ctx context.Context, state *framework.CycleState, app 
 		cpuScore = mostAllocatedScore(allocatable, allocated, v1.ResourceCPU)
 		memScore = mostAllocatedScore(allocatable, allocated, v1.ResourceMemory)
 	} else {
-		// Default to LeastAllocated
 		cpuScore = leastAllocatedScore(allocatable, allocated, v1.ResourceCPU)
 		memScore = leastAllocatedScore(allocatable, allocated, v1.ResourceMemory)
 	}
@@ -72,11 +70,9 @@ func leastAllocatedScore(allocatable, allocated v1.ResourceList, name v1.Resourc
 		return 0
 	}
 
-	// score = (capacity - used) * 100 / capacity
 	available := capacity.DeepCopy()
 	available.Sub(used)
 
-	// Use milli values for better precision
 	capacityMilli := capacity.MilliValue()
 	availableMilli := available.MilliValue()
 
@@ -95,8 +91,6 @@ func mostAllocatedScore(allocatable, allocated v1.ResourceList, name v1.Resource
 		return 0
 	}
 
-	// score = used * 100 / capacity
-	// Use milli values for better precision
 	capacityMilli := capacity.MilliValue()
 	usedMilli := used.MilliValue()
 
@@ -111,10 +105,7 @@ func (pl *Resource) ScoreExtensions() framework.ScoreExtensions {
 	return pl
 }
 
-// NormalizeScore normalizes the scores to 0-100 range
 func (pl *Resource) NormalizeScore(ctx context.Context, state *framework.CycleState, app *appsv1alpha1.Application, scores map[string]int64) *framework.Status {
-	// Scores are already in 0-100 range, no normalization needed
-	// But we ensure they don't exceed bounds
 	for cluster, score := range scores {
 		if score > 100 {
 			scores[cluster] = 100
