@@ -287,7 +287,3 @@ func TestMostAllocatedScoreZeroCapacity(t *testing.T) {
 		t.Errorf("expected 0 for zero capacity, got %d", score)
 	}
 }
-
-func int32Ptr(i int32) *int32 {
-	return &i
-}

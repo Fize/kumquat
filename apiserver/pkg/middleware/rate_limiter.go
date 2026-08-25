@@ -91,18 +91,3 @@ func RateLimit(rate float64, burst int) gin.HandlerFunc {
 		c.Next()
 	}
 }
-
-func RateLimitWithKey(rate float64, burst int, keyFunc func(*gin.Context) string) gin.HandlerFunc {
-	limiter := NewRateLimiter(rate, burst)
-	return func(c *gin.Context) {
-		key := keyFunc(c)
-		if !limiter.allow(key) {
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, utils.Response{
-				Code:    http.StatusTooManyRequests,
-				Message: "too many requests, please try again later",
-			})
-			return
-		}
-		c.Next()
-	}
-}

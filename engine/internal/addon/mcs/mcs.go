@@ -102,7 +102,6 @@ func (a *MCSAddon) Manifests() []runtime.Object {
 
 type ManagerController struct {
 	mgrClient        client.Client
-	once             sync.Once
 	helmClient       helm.HelmClient
 	mu               sync.RWMutex
 	lastBrokerConfig map[string]string

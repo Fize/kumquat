@@ -103,10 +103,6 @@ func newK8sAlreadyExists(resource, name string) error {
 	return apierrors.NewAlreadyExists(schema.GroupResource{Group: "", Resource: resource}, name)
 }
 
-func newK8sForbidden(resource, name string) error {
-	return apierrors.NewForbidden(schema.GroupResource{Group: "", Resource: resource}, name, nil)
-}
-
 func newK8sInternalError(msg string) error {
 	return apierrors.NewInternalError(fmt.Errorf("%s", msg))
 }

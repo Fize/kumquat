@@ -1,0 +1,89 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+
+	"github.com/fize/kumquat/kumctl/internal/resource"
+	"github.com/spf13/cobra"
+)
+
+type UpdateOptions struct {
+	*RootOptions
+}
+
+func NewUpdateCmd(rootOpts *RootOptions) *cobra.Command {
+	opts := &UpdateOptions{RootOptions: rootOpts}
+
+	cmd := &cobra.Command{
+		Use:   "update <resource> <name> [subresource] -f <file>",
+		Short: "Update a resource from a file",
+		Long: `Update an existing Kumquat resource.
+
+Supported resources:
+  - modules
+  - projects
+  - workspaces
+  - applications
+  - users
+  - cluster addons
+
+Examples:
+  kumctl update module mod_123 -f module.json
+  kumctl update cluster kube-hub addons -f addons.json
+  kumctl update cluster-addons kube-hub -f addons.json`,
+		Args: cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return opts.Run(cmd.Context(), args)
+		},
+	}
+
+	return cmd
+}
+
+func (o *UpdateOptions) Run(ctx context.Context, args []string) error {
+	if o.File == "" {
+		return fmt.Errorf("update requires --file/-f")
+	}
+
+	rawResource := args[0]
+	name := args[1]
+	subResource := ""
+	if len(args) > 2 {
+		subResource = args[2]
+	}
+
+	canonical := resource.Canonical(rawResource)
+	if canonical == "" {
+		return fmt.Errorf("unsupported resource %q", rawResource)
+	}
+
+	body, err := os.ReadFile(o.File)
+	if err != nil {
+		return fmt.Errorf("failed to read file %q: %w", o.File, err)
+	}
+
+	// 1. Cluster addons update
+	if subResource == "addons" || o.Addons || canonical == "addons" || canonical == "cluster-addons" {
+		if canonical != "clusters" && canonical != "addons" && canonical != "cluster-addons" {
+			return fmt.Errorf("addons update is only valid for clusters")
+		}
+		path := "/clusters/" + url.PathEscape(name) + "/addons"
+		return o.DoRequest(ctx, http.MethodPut, path, body, true)
+	}
+
+	// 2. Standard resource update
+	validUpdate := map[string]bool{
+		"users": true, "modules": true, "projects": true,
+		"workspaces": true, "applications": true,
+	}
+	if !validUpdate[canonical] {
+		return fmt.Errorf("update is not supported for %s", canonical)
+	}
+
+	path := "/" + canonical + "/" + url.PathEscape(name)
+	return o.DoRequest(ctx, http.MethodPut, path, body, true)
+}

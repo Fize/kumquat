@@ -12,16 +12,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/record"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/healthz"
-	"sigs.k8s.io/controller-runtime/pkg/manager"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
-
-	"github.com/go-logr/logr"
 )
 
 // mockHelmClient implements helm.HelmClient for testing
@@ -566,66 +558,4 @@ func TestMergeValues(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
-}
-
-// fakeManager implements ctrl.Manager for testing
-type fakeManager struct {
-	scheme *runtime.Scheme
-}
-
-func (f *fakeManager) GetScheme() *runtime.Scheme {
-	return f.scheme
-}
-
-// Implement other required methods with minimal/no-op implementations
-func (f *fakeManager) Add(runnable manager.Runnable) error {
-	return nil
-}
-
-func (f *fakeManager) SetFields(i interface{}) error {
-	return nil
-}
-
-func (f *fakeManager) AddHealthzCheck(name string, check healthz.Checker) error {
-	return nil
-}
-
-func (f *fakeManager) AddReadyzCheck(name string, check healthz.Checker) error {
-	return nil
-}
-
-func (f *fakeManager) Start(ctx context.Context) error {
-	return nil
-}
-
-func (f *fakeManager) GetConfig() *rest.Config {
-	return nil
-}
-
-func (f *fakeManager) GetClient() client.Client {
-	return nil
-}
-
-func (f *fakeManager) GetFieldIndexer() client.FieldIndexer {
-	return nil
-}
-
-func (f *fakeManager) GetCache() cache.Cache {
-	return nil
-}
-
-func (f *fakeManager) GetEventRecorderFor(name string) record.EventRecorder {
-	return nil
-}
-
-func (f *fakeManager) GetAPIReader() client.Reader {
-	return nil
-}
-
-func (f *fakeManager) GetWebhookServer() *webhook.Server {
-	return nil
-}
-
-func (f *fakeManager) GetLogger() logr.Logger {
-	return logr.Logger{}
 }

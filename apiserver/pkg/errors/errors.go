@@ -18,10 +18,6 @@ func New(code int, message string) *AppError {
 	return &AppError{Code: code, Message: message}
 }
 
-func Newf(code int, format string, args ...interface{}) *AppError {
-	return &AppError{Code: code, Message: fmt.Sprintf(format, args...)}
-}
-
 func Wrap(code int, message string, err error) *AppError {
 	if message == "" {
 		message = GetMessage(code)

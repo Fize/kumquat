@@ -1,6 +1,6 @@
 # kumctl API E2E Report
 
-- Started: `2026-08-25T02:53:30Z`
+- Started: `2026-08-25T08:42:47Z`
 - API: `http://127.0.0.1:31080`
 - Environment: MySQL-backed Demo + Kind Hub (`kind-kumquat-hub`)
 - Executed cases: **43** (39 included API operations + 3 explicit policy checks + 1 cleanup assertion)

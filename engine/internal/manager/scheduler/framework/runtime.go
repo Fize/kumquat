@@ -15,14 +15,6 @@ type frameworkImpl struct {
 
 var _ Framework = &frameworkImpl{}
 
-func NewFramework(filterPlugins []FilterPlugin, scorePlugins []ScorePlugin) Framework {
-	return &frameworkImpl{
-		filterPlugins: filterPlugins,
-		scorePlugins:  scorePlugins,
-		pluginWeights: make(map[string]int64),
-	}
-}
-
 func NewFrameworkWithConfig(filterPlugins []FilterPlugin, scorePlugins []ScorePlugin, config *SchedulerConfig) Framework {
 	fw := &frameworkImpl{
 		filterPlugins: filterPlugins,

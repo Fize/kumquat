@@ -3,7 +3,6 @@ package handler
 import (
 	"strconv"
 
-	"github.com/fize/go-ext/ginserver"
 	"github.com/fize/go-ext/log"
 	"github.com/fize/kumquat/apiserver/pkg/middleware"
 	"github.com/fize/kumquat/apiserver/pkg/service"
@@ -18,18 +17,6 @@ type RoleController struct {
 
 func NewRoleController(roleSvc *service.RoleService, authMiddleware *middleware.AuthMiddleware) *RoleController {
 	return &RoleController{svc: roleSvc, authMiddleware: authMiddleware}
-}
-
-func (c *RoleController) Name() string    { return "roles" }
-func (c *RoleController) Version() string { return "v1" }
-
-func (c *RoleController) Middlewares() []ginserver.MiddlewaresObject {
-	return []ginserver.MiddlewaresObject{
-		{
-			Methods:     []string{"get", "list"},
-			Middlewares: []gin.HandlerFunc{c.authMiddleware.Auth(), middleware.RequirePermission(c.svc, "role", "read")},
-		},
-	}
 }
 
 func (c *RoleController) List() (gin.HandlerFunc, error) {
@@ -63,21 +50,4 @@ func (c *RoleController) Get() (gin.HandlerFunc, error) {
 		}
 		utils.Success(ctx, role.ToResponse())
 	}, nil
-}
-
-func (c *RoleController) Create() (gin.HandlerFunc, error) {
-	return methodNotAllowed("roles are predefined"), nil
-}
-func (c *RoleController) Update() (gin.HandlerFunc, error) {
-	return methodNotAllowed("roles are predefined"), nil
-}
-func (c *RoleController) Delete() (gin.HandlerFunc, error) {
-	return methodNotAllowed("roles are predefined"), nil
-}
-func (c *RoleController) Patch() (gin.HandlerFunc, error) {
-	return methodNotAllowed("roles are predefined"), nil
-}
-
-func methodNotAllowed(message string) gin.HandlerFunc {
-	return func(ctx *gin.Context) { utils.Error(ctx, 405, 405, message) }
 }

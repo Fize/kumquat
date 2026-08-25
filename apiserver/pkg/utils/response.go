@@ -94,21 +94,6 @@ func PageSuccess(c *gin.Context, total int64, page, size int, list interface{}) 
 	Success(c, PageResult{Total: total, Page: page, Size: size, List: list})
 }
 
-func ErrorFromMessage(c *gin.Context, msg string) {
-	switch {
-	case containsAny(msg, "not found"):
-		NotFound(c, msg)
-	case containsAny(msg, "already exists"):
-		Conflict(c, msg)
-	case containsAny(msg, "cannot delete", "insufficient", "not allowed"):
-		Forbidden(c, msg)
-	case containsAny(msg, "invalid", "incorrect", "required"):
-		BadRequest(c, msg)
-	default:
-		BadRequest(c, msg)
-	}
-}
-
 func containsAny(s string, keywords ...string) bool {
 	for _, k := range keywords {
 		if len(s) >= len(k) {

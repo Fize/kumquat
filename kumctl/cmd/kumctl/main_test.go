@@ -11,160 +11,215 @@ import (
 	"testing"
 )
 
-func TestBuildRequestCoversAPICommandSurface(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name      string
-		verb      string
-		resource  string
-		id        string
-		opts      requestOptions
-		method    string
-		path      string
-		mutation  bool
-		body      string
-		wantError string
-	}{
-		{name: "login credentials", verb: "login", resource: "login", opts: requestOptions{username: "alice", password: "secret"}, method: http.MethodPost, path: "/auth/login", body: `{"username":"alice","password":"secret"}`},
-		{name: "list projects by module", verb: "list", resource: "projects", opts: requestOptions{moduleID: "mod/a", page: 2, size: 10}, method: http.MethodGet, path: "/projects/module/mod%2Fa?page=2&size=10"},
-		{name: "get module children", verb: "get", resource: "modules", id: "m1", opts: requestOptions{children: true}, method: http.MethodGet, path: "/modules/m1/children"},
-		{name: "get role permissions", verb: "get", resource: "roles", id: "2", opts: requestOptions{permissions: true}, method: http.MethodGet, path: "/roles/2/permissions"},
-		{name: "create application", verb: "create", resource: "applications", opts: requestOptions{file: "testdata/application.json"}, method: http.MethodPost, path: "/applications", mutation: true},
-		{name: "update module", verb: "update", resource: "modules", id: "m/1", opts: requestOptions{file: "testdata/application.json"}, method: http.MethodPut, path: "/modules/m%2F1", mutation: true},
-		{name: "delete project", verb: "delete", resource: "projects", id: "p1", method: http.MethodDelete, path: "/projects/p1", mutation: true},
-		{name: "get cluster addons", verb: "get", resource: "clusters", id: "c1", opts: requestOptions{addons: true}, method: http.MethodGet, path: "/clusters/c1/addons"},
-		{name: "get cluster-addons resource", verb: "get", resource: "cluster-addons", id: "c1", method: http.MethodGet, path: "/clusters/c1/addons"},
-		{name: "update cluster addons", verb: "update", resource: "clusters", id: "c1", opts: requestOptions{addons: true, file: "testdata/application.json"}, method: http.MethodPut, path: "/clusters/c1/addons", mutation: true},
-		{name: "update cluster-addons resource", verb: "update", resource: "cluster-addons", id: "c1", opts: requestOptions{file: "testdata/application.json"}, method: http.MethodPut, path: "/clusters/c1/addons", mutation: true},
-		{name: "adopt cluster", verb: "adopt", resource: "clusters", id: "c1", method: http.MethodPost, path: "/clusters/c1/adopt", mutation: true},
-		{name: "adopt workspace", verb: "adopt", resource: "workspaces", id: "w1", opts: requestOptions{file: "testdata/application.json"}, method: http.MethodPost, path: "/workspaces/w1/adopt-existing", mutation: true},
-		{name: "register rejected by command layer", verb: "register", resource: "auth", wantError: "unsupported verb \"register\""},
-		{name: "role create rejected", verb: "create", resource: "roles", wantError: "create is not supported for roles"},
-		{name: "operation list rejected", verb: "list", resource: "operations", wantError: "list is not supported for operations"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			opts := tt.opts
-			if opts.file != "" {
-				dir := t.TempDir()
-				path := filepath.Join(dir, "request.json")
-				if err := os.WriteFile(path, []byte(`{"name":"demo"}`), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				opts.file = path
-			}
-			method, path, body, mutation, err := buildRequest(tt.verb, tt.resource, tt.id, opts)
-			if tt.wantError != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
-					t.Fatalf("error = %v, want substring %q", err, tt.wantError)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if method != tt.method || path != tt.path || mutation != tt.mutation {
-				t.Fatalf("request = %s %s mutation=%v, want %s %s mutation=%v", method, path, mutation, tt.method, tt.path, tt.mutation)
-			}
-			if tt.body != "" && string(body) != tt.body {
-				t.Fatalf("body = %s, want %s", body, tt.body)
-			}
-		})
-	}
-}
-
-func TestBuildRequestSupportsEveryAPICRUDResource(t *testing.T) {
-	resources := []string{"users", "modules", "projects", "workspaces", "applications"}
-	for _, resource := range resources {
-		for _, verb := range []string{"create", "update", "delete"} {
-			t.Run(verb+"/"+resource, func(t *testing.T) {
-				opts := requestOptions{}
-				if verb != "delete" {
-					path := filepath.Join(t.TempDir(), "request.json")
-					if err := os.WriteFile(path, []byte(`{"name":"demo"}`), 0o600); err != nil {
-						t.Fatal(err)
-					}
-					opts.file = path
-				}
-				id := "id1"
-				method, path, _, mutation, err := buildRequest(verb, resource, id, opts)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !mutation || (verb == "create" && method != http.MethodPost) ||
-					(verb == "update" && method != http.MethodPut) ||
-					(verb == "delete" && method != http.MethodDelete) {
-					t.Fatalf("request = %s %s mutation=%v", method, path, mutation)
-				}
-			})
-		}
-	}
-}
-
-func TestParsePositionalsAndAliases(t *testing.T) {
-	verb, resource, id, err := parsePositionals([]string{"get", "module", "m1"})
-	if err != nil || verb != "get" || resource != "module" || id != "m1" {
-		t.Fatalf("parsed = %q %q %q, err=%v", verb, resource, id, err)
-	}
-	if got := canonicalResource(resource); got != "modules" {
-		t.Fatalf("canonical resource = %q", got)
-	}
-	verb, resource, _, err = parsePositionals([]string{"auth", "login"})
-	if err != nil || verb != "auth" || resource != "login" {
-		t.Fatalf("auth login parsed = %q %q, err=%v", verb, resource, err)
-	}
-}
-
-func TestNormalizeFlagsAllowsKubectlStylePlacement(t *testing.T) {
-	got := normalizeFlags([]string{"create", "modules", "m1", "--file", "module.json", "--wait"})
-	want := []string{"--file", "module.json", "--wait", "create", "modules", "m1"}
-	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Fatalf("normalized = %#v, want %#v", got, want)
-	}
-	got = normalizeFlags([]string{"create", "modules", "-f", "module.json"})
-	if strings.Join(got, " ") != "-f module.json create modules" {
-		t.Fatalf("short file normalized = %#v", got)
-	}
-}
-
-func TestRunRejectsExcludedAuthOperations(t *testing.T) {
-	for _, operation := range []string{"register", "me", "change-password"} {
-		err := run([]string{"auth", operation}, io.Discard, io.Discard)
-		if err == nil || !strings.Contains(err.Error(), "kumctl does not expose auth/"+operation) {
-			t.Errorf("%s error = %v", operation, err)
-		}
-	}
-}
-
-func TestRunSendsHTTPRequestAndPrintsResponse(t *testing.T) {
-	var got struct {
+func TestKumctlCommands(t *testing.T) {
+	var lastReq struct {
 		method string
 		path   string
 		body   map[string]any
 		token  string
 		key    string
 	}
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got.method, got.path, got.token, got.key = r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), r.Header.Get("Idempotency-Key")
-		defer r.Body.Close()
-		_ = json.NewDecoder(r.Body).Decode(&got.body)
+		lastReq.method = r.Method
+		lastReq.path = r.URL.RequestURI()
+		lastReq.token = r.Header.Get("Authorization")
+		lastReq.key = r.Header.Get("Idempotency-Key")
+		lastReq.body = nil
+
+		if r.Body != nil {
+			defer r.Body.Close()
+			_ = json.NewDecoder(r.Body).Decode(&lastReq.body)
+		}
+
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"code":0,"message":"accepted","data":{"id":"op1","state":"pending"}}`)
+		switch {
+		case r.URL.Path == "/api/v1/auth/login":
+			_, _ = io.WriteString(w, `{"code":0,"message":"ok","data":{"token":"test-jwt-token"}}`)
+		case r.URL.Path == "/api/v1/modules" && r.Method == http.MethodGet:
+			_, _ = io.WriteString(w, `{"code":0,"message":"ok","data":[{"id":"mod_1","name":"root"}]}`)
+		default:
+			_, _ = io.WriteString(w, `{"code":0,"message":"accepted","data":{"id":"op1","state":"pending"}}`)
+		}
 	}))
 	defer srv.Close()
 
-	file := filepath.Join(t.TempDir(), "request.json")
-	if err := os.WriteFile(file, []byte(`{"name":"demo"}`), 0o600); err != nil {
+	tempDir := t.TempDir()
+	confPath := filepath.Join(tempDir, "config.json")
+	t.Setenv("KUMQUAT_CONFIG", confPath)
+
+	testFile := filepath.Join(tempDir, "demo.json")
+	if err := os.WriteFile(testFile, []byte(`{"name":"demo"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var out strings.Builder
-	if err := run([]string{"create", "modules", "--server", srv.URL, "--token", "tok", "-f", file}, &out, io.Discard); err != nil {
-		t.Fatal(err)
+
+	tests := []struct {
+		name       string
+		args       []string
+		wantMethod string
+		wantPath   string
+		wantToken  string
+		wantOut    string
+		wantErr    string
+	}{
+		{
+			name:       "get modules (list)",
+			args:       []string{"get", "modules", "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodGet,
+			wantPath:   "/api/v1/modules",
+			wantToken:  "Bearer tok",
+			wantOut:    "mod_1",
+		},
+		{
+			name:       "list alias for get",
+			args:       []string{"list", "modules", "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodGet,
+			wantPath:   "/api/v1/modules",
+			wantToken:  "Bearer tok",
+			wantOut:    "mod_1",
+		},
+		{
+			name:       "get module single item",
+			args:       []string{"get", "module", "mod_1", "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodGet,
+			wantPath:   "/api/v1/modules/mod_1",
+			wantToken:  "Bearer tok",
+		},
+		{
+			name:       "get module children natural path",
+			args:       []string{"get", "module", "mod_root", "children", "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodGet,
+			wantPath:   "/api/v1/modules/mod_root/children",
+			wantToken:  "Bearer tok",
+		},
+		{
+			name:       "get projects by module",
+			args:       []string{"get", "projects", "--module", "mod_root", "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodGet,
+			wantPath:   "/api/v1/projects/module/mod_root",
+			wantToken:  "Bearer tok",
+		},
+		{
+			name:       "get role permissions",
+			args:       []string{"get", "role", "1", "permissions", "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodGet,
+			wantPath:   "/api/v1/roles/1/permissions",
+			wantToken:  "Bearer tok",
+		},
+		{
+			name:       "get cluster addons",
+			args:       []string{"get", "cluster", "c1", "addons", "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodGet,
+			wantPath:   "/api/v1/clusters/c1/addons",
+			wantToken:  "Bearer tok",
+		},
+		{
+			name:       "create module",
+			args:       []string{"create", "modules", "-f", testFile, "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodPost,
+			wantPath:   "/api/v1/modules",
+			wantToken:  "Bearer tok",
+		},
+		{
+			name:       "update module",
+			args:       []string{"update", "module", "mod_1", "-f", testFile, "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodPut,
+			wantPath:   "/api/v1/modules/mod_1",
+			wantToken:  "Bearer tok",
+		},
+		{
+			name:       "update cluster addons",
+			args:       []string{"update", "cluster", "c1", "addons", "-f", testFile, "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodPut,
+			wantPath:   "/api/v1/clusters/c1/addons",
+			wantToken:  "Bearer tok",
+		},
+		{
+			name:       "delete workspace",
+			args:       []string{"delete", "workspace", "ws_1", "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodDelete,
+			wantPath:   "/api/v1/workspaces/ws_1",
+			wantToken:  "Bearer tok",
+		},
+		{
+			name:       "adopt cluster",
+			args:       []string{"adopt", "cluster", "c1", "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodPost,
+			wantPath:   "/api/v1/clusters/c1/adopt",
+			wantToken:  "Bearer tok",
+		},
+		{
+			name:       "adopt workspace",
+			args:       []string{"adopt", "workspace", "ws_1", "-f", testFile, "--server", srv.URL, "--token", "tok", "-o", "json"},
+			wantMethod: http.MethodPost,
+			wantPath:   "/api/v1/workspaces/ws_1/adopt-existing",
+			wantToken:  "Bearer tok",
+		},
+		{
+			name:       "login command",
+			args:       []string{"login", "--username", "alice", "--password", "secret", "--server", srv.URL, "-o", "json"},
+			wantMethod: http.MethodPost,
+			wantPath:   "/api/v1/auth/login",
+			wantOut:    "test-jwt-token",
+		},
 	}
-	if got.method != http.MethodPost || got.path != "/api/v1/modules" || got.token != "Bearer tok" || got.key == "" {
-		t.Fatalf("request metadata = %+v", got)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var outBuf, errBuf strings.Builder
+			err := run(tt.args, &outBuf, &errBuf)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want substring %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected run error: %v (stderr: %s)", err, errBuf.String())
+			}
+			if tt.wantMethod != "" && lastReq.method != tt.wantMethod {
+				t.Errorf("method = %q, want %q", lastReq.method, tt.wantMethod)
+			}
+			if tt.wantPath != "" && lastReq.path != tt.wantPath {
+				t.Errorf("path = %q, want %q", lastReq.path, tt.wantPath)
+			}
+			if tt.wantToken != "" && lastReq.token != tt.wantToken {
+				t.Errorf("token = %q, want %q", lastReq.token, tt.wantToken)
+			}
+			if tt.wantOut != "" && !strings.Contains(outBuf.String(), tt.wantOut) {
+				t.Errorf("output = %q, want substring %q", outBuf.String(), tt.wantOut)
+			}
+		})
 	}
-	if got.body["name"] != "demo" || !strings.Contains(out.String(), `"op1"`) {
-		t.Fatalf("body/output = %+v / %s", got.body, out.String())
+}
+
+func TestKumctlConfigAndVersion(t *testing.T) {
+	tempDir := t.TempDir()
+	confPath := filepath.Join(tempDir, "config.json")
+	t.Setenv("KUMQUAT_CONFIG", confPath)
+
+	var outBuf, errBuf strings.Builder
+
+	// 1. set-context
+	if err := run([]string{"config", "set-context", "prod", "--server", "https://prod.api", "--token", "secret-tok"}, &outBuf, &errBuf); err != nil {
+		t.Fatalf("failed set-context: %v", err)
+	}
+
+	// 2. view
+	outBuf.Reset()
+	if err := run([]string{"config", "view", "-o", "json"}, &outBuf, &errBuf); err != nil {
+		t.Fatalf("failed config view: %v", err)
+	}
+	if !strings.Contains(outBuf.String(), "https://prod.api") || !strings.Contains(outBuf.String(), "prod") {
+		t.Errorf("config view output missing context: %s", outBuf.String())
+	}
+
+	// 3. version
+	outBuf.Reset()
+	if err := run([]string{"version"}, &outBuf, &errBuf); err != nil {
+		t.Fatalf("failed version: %v", err)
+	}
+	if !strings.Contains(outBuf.String(), "kumctl version:") {
+		t.Errorf("version output invalid: %s", outBuf.String())
 	}
 }

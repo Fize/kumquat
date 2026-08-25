@@ -1,9 +1,6 @@
 package handler
 
 import (
-	"errors"
-
-	"github.com/fize/go-ext/ginserver"
 	"github.com/fize/go-ext/log"
 	"github.com/fize/kumquat/apiserver/pkg/dto"
 	"github.com/fize/kumquat/apiserver/pkg/middleware"
@@ -32,22 +29,6 @@ type ModuleController struct {
 
 func NewModuleController(moduleSvc *service.ModuleService, roleSvc *service.RoleService, authMiddleware *middleware.AuthMiddleware) *ModuleController {
 	return &ModuleController{svc: moduleSvc, rs: roleSvc, authMiddleware: authMiddleware}
-}
-
-func (c *ModuleController) Name() string    { return "modules" }
-func (c *ModuleController) Version() string { return "v1" }
-
-func (c *ModuleController) Middlewares() []ginserver.MiddlewaresObject {
-	return []ginserver.MiddlewaresObject{
-		{
-			Methods:     []string{"get", "list"},
-			Middlewares: []gin.HandlerFunc{c.authMiddleware.Auth(), middleware.RequirePermission(c.rs, "module", "read")},
-		},
-		{
-			Methods:     []string{"create", "update", "delete"},
-			Middlewares: []gin.HandlerFunc{c.authMiddleware.Auth(), middleware.RequireRole("admin")},
-		},
-	}
 }
 
 func (c *ModuleController) List() (gin.HandlerFunc, error) {
@@ -162,8 +143,4 @@ func (c *ModuleController) Delete() (gin.HandlerFunc, error) {
 		log.InfoContext(ctx.Request.Context(), "module deleted", "module_id", id)
 		utils.SuccessWithMessage(ctx, "deleted", nil)
 	}, nil
-}
-
-func (c *ModuleController) Patch() (gin.HandlerFunc, error) {
-	return nil, errors.New("patch not implemented")
 }

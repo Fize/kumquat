@@ -4,7 +4,6 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/fize/go-ext/ginserver"
 	"github.com/fize/go-ext/log"
 	"github.com/fize/kumquat/apiserver/pkg/middleware"
 	"github.com/fize/kumquat/apiserver/pkg/model"
@@ -36,22 +35,6 @@ type UserController struct {
 
 func NewUserController(userSvc *service.UserService, roleSvc *service.RoleService, authMiddleware *middleware.AuthMiddleware) *UserController {
 	return &UserController{svc: userSvc, rs: roleSvc, authMiddleware: authMiddleware}
-}
-
-func (c *UserController) Name() string    { return "users" }
-func (c *UserController) Version() string { return "v1" }
-
-func (c *UserController) Middlewares() []ginserver.MiddlewaresObject {
-	return []ginserver.MiddlewaresObject{
-		{
-			Methods:     []string{"get", "list"},
-			Middlewares: []gin.HandlerFunc{c.authMiddleware.Auth(), middleware.RequirePermission(c.rs, "user", "read")},
-		},
-		{
-			Methods:     []string{"create", "delete", "update"},
-			Middlewares: []gin.HandlerFunc{c.authMiddleware.Auth(), middleware.RequireRole("admin")},
-		},
-	}
 }
 
 func (c *UserController) List() (gin.HandlerFunc, error) {
@@ -176,8 +159,4 @@ func (c *UserController) Delete() (gin.HandlerFunc, error) {
 		log.InfoContext(ctx.Request.Context(), "user deleted", "user_id", id)
 		utils.SuccessWithMessage(ctx, "deleted", nil)
 	}, nil
-}
-
-func (c *UserController) Patch() (gin.HandlerFunc, error) {
-	return nil, errors.New("patch not implemented")
 }

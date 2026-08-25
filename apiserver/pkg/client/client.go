@@ -47,10 +47,6 @@ func (k *K8sClient) GetClient() client.Client {
 	return k.client
 }
 
-func (k *K8sClient) GetConfig() *rest.Config {
-	return k.config
-}
-
 func buildConfig(cfg *Config) (*rest.Config, error) {
 	// 1. Try in-cluster config first
 	if restConfig, err := rest.InClusterConfig(); err == nil {

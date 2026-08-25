@@ -144,6 +144,10 @@ func run(cfg *APIConfig) error {
 	resourceGateway := service.NewResourceGateway(db, k8sClient.GetClient())
 	clusterService := service.NewClusterService(k8sClient.GetClient(), db)
 	clusterController := handler.NewClusterController(clusterService, roleService, authMiddleware)
+	registerRoutes(server.Engine, db, authService, userService, moduleService, projectService, roleService, authMiddleware, resourceGateway, clusterController)
+
+	ctx, cancel, err := server.RunWithContext()
+	if err != nil {
 		return fmt.Errorf("failed to run server: %w", err)
 	}
 	defer cancel()
@@ -302,6 +306,11 @@ func registerRoutes(engine *gin.Engine, db *gorm.DB, authService *service.AuthSe
 		api.GET("/clusters/:id/addons", authMiddleware.Auth(), principal, middleware.RequirePermission(roleService, model.ResourceCluster, model.ActionRead), resolveHandler(clusterController.GetAddons))
 		api.PUT("/clusters/:id/addons", authMiddleware.Auth(), principal, middleware.RequirePermission(roleService, model.ResourceCluster, model.ActionWrite), resolveHandler(clusterController.UpdateAddons))
 	}
+	registerCustomRoutes(api, moduleService, projectService, roleService, authMiddleware, principal)
+}
+
+func resolveHandler(fn func() (gin.HandlerFunc, error)) gin.HandlerFunc {
+	h, err := fn()
 	if err != nil {
 		panic(err)
 	}

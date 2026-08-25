@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"github.com/fize/go-ext/ginserver"
 	"github.com/fize/go-ext/log"
 	"github.com/fize/kumquat/apiserver/pkg/middleware"
 	"github.com/fize/kumquat/apiserver/pkg/model"
@@ -29,22 +28,6 @@ type ProjectController struct {
 
 func NewProjectController(projectSvc *service.ProjectService, roleSvc *service.RoleService, authMiddleware *middleware.AuthMiddleware) *ProjectController {
 	return &ProjectController{svc: projectSvc, rs: roleSvc, authMiddleware: authMiddleware}
-}
-
-func (c *ProjectController) Name() string    { return "projects" }
-func (c *ProjectController) Version() string { return "v1" }
-
-func (c *ProjectController) Middlewares() []ginserver.MiddlewaresObject {
-	return []ginserver.MiddlewaresObject{
-		{
-			Methods:     []string{"get", "list"},
-			Middlewares: []gin.HandlerFunc{c.authMiddleware.Auth(), middleware.RequirePermission(c.rs, "project", "read")},
-		},
-		{
-			Methods:     []string{"create", "update", "delete"},
-			Middlewares: []gin.HandlerFunc{c.authMiddleware.Auth(), middleware.RequireRole("admin")},
-		},
-	}
 }
 
 func (c *ProjectController) List() (gin.HandlerFunc, error) {
@@ -155,8 +138,4 @@ func (c *ProjectController) Delete() (gin.HandlerFunc, error) {
 		log.InfoContext(ctx.Request.Context(), "project deleted", "project_id", id)
 		utils.SuccessWithMessage(ctx, "deleted", nil)
 	}, nil
-}
-
-func (c *ProjectController) Patch() (gin.HandlerFunc, error) {
-	return func(ctx *gin.Context) { utils.Error(ctx, 405, 405, "patch not supported for projects") }, nil
 }

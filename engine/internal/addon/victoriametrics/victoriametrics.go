@@ -116,7 +116,6 @@ func (a *VictoriaMetricsAddon) Manifests() []runtime.Object {
 
 type ManagerController struct {
 	mgrClient    client.Client
-	once         sync.Once
 	helmClient   helm.HelmClient
 	mu           sync.RWMutex
 	lastVMConfig map[string]string
