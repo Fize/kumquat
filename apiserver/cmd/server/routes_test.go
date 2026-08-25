@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fize/kumquat/apiserver/internal/testdb"
+	"github.com/fize/kumquat/apiserver/pkg/handler"
 	"github.com/fize/kumquat/apiserver/pkg/middleware"
 	"github.com/fize/kumquat/apiserver/pkg/migration"
 	"github.com/fize/kumquat/apiserver/pkg/model"
@@ -37,9 +38,17 @@ func TestRegisteredBusinessRoutesMatchStableAPI(t *testing.T) {
 	}
 	jwt := service.NewJWTService("test-only-secret", time.Hour, time.Minute)
 	auth := service.NewAuthService(users, roles, jwt, db)
+	authMw := middleware.NewAuthMiddleware(jwt)
+	clusterSvc := service.NewClusterService(nil, db)
+	clusterCtrl := handler.NewClusterController(clusterSvc, roleSvc, authMw)
 	engine := gin.New()
-	registerRoutes(engine, db, auth, service.NewUserService(users, roles, db), service.NewModuleService(modules, db), service.NewProjectService(projects, db), roleSvc, middleware.NewAuthMiddleware(jwt), service.NewResourceGateway(db, nil))
-	want := map[string]bool{"POST /api/v1/applications": false, "GET /api/v1/applications/:id": false, "POST /api/v1/workspaces": false, "POST /api/v1/clusters/:id/adopt": false, "GET /api/v1/operations/:id": false}
+	registerRoutes(engine, db, auth, service.NewUserService(users, roles, db), service.NewModuleService(modules, db), service.NewProjectService(projects, db), roleSvc, authMw, service.NewResourceGateway(db, nil), clusterCtrl)
+	want := map[string]bool{
+		"POST /api/v1/applications": false, "GET /api/v1/applications/:id": false,
+		"POST /api/v1/workspaces": false, "POST /api/v1/clusters/:id/adopt": false,
+		"GET /api/v1/clusters/:id/addons": false, "PUT /api/v1/clusters/:id/addons": false,
+		"GET /api/v1/operations/:id": false,
+	}
 	for _, route := range engine.Routes() {
 		key := route.Method + " " + route.Path
 		if _, ok := want[key]; ok {
@@ -129,8 +138,11 @@ func TestNonAdminAdministrativeReadsAreDurablyModuleScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	authMw := middleware.NewAuthMiddleware(jwt)
+	clusterSvc := service.NewClusterService(nil, db)
+	clusterCtrl := handler.NewClusterController(clusterSvc, roleSvc, authMw)
 	engine := gin.New()
-	registerRoutes(engine, db, service.NewAuthService(users, roles, jwt, db), service.NewUserService(users, roles, db), service.NewModuleService(modules, db), service.NewProjectService(projects, db), roleSvc, middleware.NewAuthMiddleware(jwt), service.NewResourceGateway(db, nil))
+	registerRoutes(engine, db, service.NewAuthService(users, roles, jwt, db), service.NewUserService(users, roles, db), service.NewModuleService(modules, db), service.NewProjectService(projects, db), roleSvc, authMw, service.NewResourceGateway(db, nil), clusterCtrl)
 
 	request := func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -237,8 +249,11 @@ func TestRegisteredAPIV1RoutesMatchOpenAPIContract(t *testing.T) {
 	}
 	jwt := service.NewJWTService("test-only-secret", time.Hour, time.Minute)
 	auth := service.NewAuthService(users, roles, jwt, db)
+	authMw := middleware.NewAuthMiddleware(jwt)
+	clusterSvc := service.NewClusterService(nil, db)
+	clusterCtrl := handler.NewClusterController(clusterSvc, roleSvc, authMw)
 	engine := gin.New()
-	registerRoutes(engine, db, auth, service.NewUserService(users, roles, db), service.NewModuleService(modules, db), service.NewProjectService(projects, db), roleSvc, middleware.NewAuthMiddleware(jwt), service.NewResourceGateway(db, nil))
+	registerRoutes(engine, db, auth, service.NewUserService(users, roles, db), service.NewModuleService(modules, db), service.NewProjectService(projects, db), roleSvc, authMw, service.NewResourceGateway(db, nil), clusterCtrl)
 
 	runtimeRoutes := make(map[string]struct{})
 	for _, route := range engine.Routes() {

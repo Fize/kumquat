@@ -70,6 +70,10 @@ kumctl --module-id mod_root --page 1 --size 50 list projects
 # 纳管已有集群
 kumctl adopt cluster cluster_123
 
+# 查询与更新集群插件 (Addons)
+kumctl --addons get cluster kumquat-hub
+kumctl --file addons.json update cluster-addons kumquat-hub
+
 # 纳管已有工作空间 / 应用
 kumctl --file adopt.json adopt workspace ws_123
 kumctl --file adopt.json adopt application app_123

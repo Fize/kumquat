@@ -100,8 +100,8 @@ write_report() {
   {
     printf '# kumctl API E2E Report\n\n'
     printf -- '- Started: `%s`\n- API: `%s`\n- Environment: MySQL-backed Demo + Kind Hub (`%s`)\n' "${STARTED_AT}" "${API_URL}" "${HUB_CONTEXT}"
-    printf -- '- Executed cases: **%d** (37 included API operations + 3 explicit policy checks + 1 cleanup assertion)\n- Passed: **%d**\n- Failed: **%d**\n\n' "${TOTAL}" "${PASSED}" "${FAILED}"
-    printf '## Coverage\n\n| API group | Operations |\n|---|---:|\n| auth (login) | 1 |\n| users | 5 |\n| roles | 3 |\n| modules | 6 |\n| projects | 6 |\n| workspaces | 6 |\n| applications | 6 |\n| clusters | 3 |\n| operations | 1 |\n| **Included API operations** | **37** |\n| Explicitly excluded auth operations | register, me, change-password |\n\n'
+    printf -- '- Executed cases: **%d** (39 included API operations + 3 explicit policy checks + 1 cleanup assertion)\n- Passed: **%d**\n- Failed: **%d**\n\n' "${TOTAL}" "${PASSED}" "${FAILED}"
+    printf '## Coverage\n\n| API group | Operations |\n|---|---:|\n| auth (login) | 1 |\n| users | 5 |\n| roles | 3 |\n| modules | 6 |\n| projects | 6 |\n| workspaces | 6 |\n| applications | 6 |\n| clusters | 5 |\n| operations | 1 |\n| **Included API operations** | **39** |\n| Explicitly excluded auth operations | register, me, change-password |\n\n'
     printf '## Case Results\n\n| Result | Case |\n|---|---|\n'
     while IFS=$'\t' read -r result name _; do printf '| %s | `%s` |\n' "${result}" "${name}"; done <"${RESULTS}"
     if [[ -s "${FAILURES}" ]]; then printf '\n## Failures\n\n```text\n'; cat "${FAILURES}"; printf '```\n'; fi
@@ -254,9 +254,14 @@ case_run 'GET /clusters' run_cli list clusters
 if [[ -n "${CLUSTER_ID}" ]]; then
   case_run 'GET /clusters/{id}' run_cli get clusters "${CLUSTER_ID}"
   case_run 'POST /clusters/{id}/adopt' run_cli adopt clusters "${CLUSTER_ID}" --wait
+  case_run 'GET /clusters/{id}/addons' run_cli --addons get cluster "${CLUSTER_ID}"
+  ADDONS_FILE="${TMP_DIR}/cluster-addons.json"; write_json "${ADDONS_FILE}" '{"addons":[{"name":"kruise-rollout","enabled":false}]}'
+  case_run 'PUT /clusters/{id}/addons' run_cli --file "${ADDONS_FILE}" --addons update cluster "${CLUSTER_ID}"
 else
   case_run 'GET /clusters/{id}' false
   case_run 'POST /clusters/{id}/adopt' false
+  case_run 'GET /clusters/{id}/addons' false
+  case_run 'PUT /clusters/{id}/addons' false
 fi
 
 case_run 'DELETE /applications/{id}' run_cli delete applications "${APPLICATION_ID}" --wait

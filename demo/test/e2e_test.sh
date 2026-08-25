@@ -4,7 +4,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 API_URL="${KUMQUAT_DEMO_API_URL:-http://127.0.0.1:31080}"
-HUB_CONTEXT=kind-kumquat-hub
+HUB_CLUSTER=kumquat-hub
+HUB_CONTEXT="kind-${HUB_CLUSTER}"
 NAMESPACE=kumquat-system
 TMP_DIR="$(mktemp -d)"
 BODY_FILE="${TMP_DIR}/response.json"
@@ -101,6 +102,89 @@ request POST /api/v1/projects "{\"name\":\"e2e-project-${suffix}\",\"moduleId\":
 PROJECT_ID="$(json_get data.id <"${BODY_FILE}")"
 
 go build -o "${KUMCTL}" "${PROJECT_ROOT}/kumctl/cmd/kumctl"
+
+# --- Addon E2E Test via kumctl ---
+log "testing cluster addon management via kumctl"
+"${KUMCTL}" --server "${API_URL}" --token "${TOKEN}" --addons get cluster "${HUB_CLUSTER}" >"${TMP_DIR}/addons-init.json"
+"${KUMCTL}" --server "${API_URL}" --token "${TOKEN}" get cluster-addons "${HUB_CLUSTER}" >"${TMP_DIR}/addons-init2.json"
+log "queried initial cluster addons via kumctl (--addons get cluster and get cluster-addons)"
+
+test_addon_lifecycle() {
+  local addon_name="$1"
+  local check_res_type="$2"
+  local check_res_name="$3"
+  local check_res_ns="$4"
+
+  log "testing addon ${addon_name}: enable -> verify Applied -> verify K8s resources -> disable -> verify Disabled"
+  cat >"${TMP_DIR}/addon-${addon_name}-enable.json" <<JSON
+{"addons":[{"name":"${addon_name}","enabled":true}]}
+JSON
+  "${KUMCTL}" --server "${API_URL}" --token "${TOKEN}" --file "${TMP_DIR}/addon-${addon_name}-enable.json" update cluster-addons "${HUB_CLUSTER}" >/dev/null
+  
+  local applied=false
+  for _ in $(seq 1 60); do
+    "${KUMCTL}" --server "${API_URL}" --token "${TOKEN}" get cluster-addons "${HUB_CLUSTER}" >"${TMP_DIR}/addon-${addon_name}-status.json"
+    local state="$(python3 -c "import json,sys
+try:
+  doc=json.load(sys.stdin)
+  data=doc.get('data') if isinstance(doc.get('data'), dict) else doc
+  for s in data.get('statuses') or []:
+    if s.get('name') == '${addon_name}':
+      print(s.get('state',''))
+      sys.exit(0)
+except Exception:
+  pass
+print('')" <"${TMP_DIR}/addon-${addon_name}-status.json")"
+    if [[ "${state}" == "Applied" ]]; then
+      applied=true
+      break
+    fi
+    sleep 2
+  done
+  [[ "${applied}" == true ]] || fail "addon ${addon_name} did not reach Applied state: $(cat "${TMP_DIR}/addon-${addon_name}-status.json")"
+  log "addon ${addon_name} reached Applied state"
+
+  if [[ -n "${check_res_type}" && -n "${check_res_name}" && -n "${check_res_ns}" ]]; then
+    wait_for_resource "${check_res_type}" "${check_res_name}" "${check_res_ns}"
+    log "verified ${check_res_type}/${check_res_name} in namespace ${check_res_ns}"
+  fi
+
+  cat >"${TMP_DIR}/addon-${addon_name}-disable.json" <<JSON
+{"addons":[{"name":"${addon_name}","enabled":false}]}
+JSON
+  "${KUMCTL}" --server "${API_URL}" --token "${TOKEN}" --file "${TMP_DIR}/addon-${addon_name}-disable.json" --addons update cluster "${HUB_CLUSTER}" >/dev/null
+
+  local disabled=false
+  for _ in $(seq 1 30); do
+    "${KUMCTL}" --server "${API_URL}" --token "${TOKEN}" --addons get cluster "${HUB_CLUSTER}" >"${TMP_DIR}/addon-${addon_name}-status2.json"
+    local state="$(python3 -c "import json,sys
+try:
+  doc=json.load(sys.stdin)
+  data=doc.get('data') if isinstance(doc.get('data'), dict) else doc
+  for s in data.get('statuses') or []:
+    if s.get('name') == '${addon_name}':
+      print(s.get('state',''))
+      sys.exit(0)
+except Exception:
+  pass
+print('')" <"${TMP_DIR}/addon-${addon_name}-status2.json")"
+    if [[ "${state}" == "Disabled" ]]; then
+      disabled=true
+      break
+    fi
+    sleep 2
+  done
+  [[ "${disabled}" == true ]] || fail "addon ${addon_name} did not reach Disabled state: $(cat "${TMP_DIR}/addon-${addon_name}-status2.json")"
+  log "addon ${addon_name} successfully reached Disabled state"
+}
+
+test_addon_lifecycle "kruise-rollout" "deployment" "kruise-rollout-controller-manager" "kruise-rollout"
+test_addon_lifecycle "victoriametrics" "service" "victoria-metrics-victoria-metrics-single-server" "victoriametrics"
+test_addon_lifecycle "mcs-lighthouse" "secret" "submariner-k8s-broker-client-token" "submariner-k8s-broker"
+
+log "PASS: all cluster addons (kruise-rollout, victoriametrics, mcs-lighthouse) lifecycle via kumctl"
+
+# --- Business Resource CRUD Flow ---
 cat >"${TMP_DIR}/workspace.json" <<JSON
 {"name":"e2e-workspace-${suffix}","projectId":"${PROJECT_ID}","desired":{"workspace":{"namespace":"e2e-${suffix}","clusterMatchLabels":{"kumquat.io/demo-cluster":"hub"}}}}
 JSON
@@ -171,4 +255,4 @@ for target in "modules/${MODULE_ID}" "projects/${PROJECT_ID}" "workspaces/${WORK
   request GET "/api/v1/${target}" "" 200
 done
 
-log "PASS: authenticated business flow, Engine projection, immutable labels, MySQL persistence, token-free Engine restart, and API restart"
+log "PASS: authenticated business flow, all 3 addons lifecycle, Engine projection, immutable labels, MySQL persistence, token-free Engine restart, and API restart"

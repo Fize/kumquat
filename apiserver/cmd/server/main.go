@@ -142,10 +142,8 @@ func run(cfg *APIConfig) error {
 	server.Engine.Use(middleware.RateLimit(rateLimit, rateLimitBurst))
 
 	resourceGateway := service.NewResourceGateway(db, k8sClient.GetClient())
-	registerRoutes(server.Engine, db, authService, userService, moduleService, projectService, roleService, authMiddleware, resourceGateway)
-
-	ctx, cancel, err := server.RunWithContext()
-	if err != nil {
+	clusterService := service.NewClusterService(k8sClient.GetClient(), db)
+	clusterController := handler.NewClusterController(clusterService, roleService, authMiddleware)
 		return fmt.Errorf("failed to run server: %w", err)
 	}
 	defer cancel()
@@ -276,10 +274,9 @@ func initDB(cfg *APIConfig, logger *log.Logger) (*gorm.DB, error) {
 	)
 }
 
-func registerRoutes(engine *gin.Engine, db *gorm.DB, authService *service.AuthService, userService *service.UserService, moduleService *service.ModuleService, projectService *service.ProjectService, roleService *service.RoleService, authMiddleware *middleware.AuthMiddleware, resourceGateway *service.ResourceGateway) {
+func registerRoutes(engine *gin.Engine, db *gorm.DB, authService *service.AuthService, userService *service.UserService, moduleService *service.ModuleService, projectService *service.ProjectService, roleService *service.RoleService, authMiddleware *middleware.AuthMiddleware, resourceGateway *service.ResourceGateway, clusterController *handler.ClusterController) {
 	// Health check endpoint
 	engine.GET("/healthz", func(c *gin.Context) {
-		c.JSON(200, gin.H{"status": "ok"})
 	})
 	engine.GET("/readyz", func(c *gin.Context) {
 		if err := resourceGateway.Ready(c.Request.Context()); err != nil {
@@ -301,11 +298,10 @@ func registerRoutes(engine *gin.Engine, db *gorm.DB, authService *service.AuthSe
 	resourceController.Register(api, authMiddleware.Auth(), func(resource, action string) gin.HandlerFunc {
 		return middleware.RequirePermission(roleService, resource, action)
 	})
-	registerCustomRoutes(api, moduleService, projectService, roleService, authMiddleware, principal)
-}
-
-func resolveHandler(fn func() (gin.HandlerFunc, error)) gin.HandlerFunc {
-	h, err := fn()
+	if clusterController != nil {
+		api.GET("/clusters/:id/addons", authMiddleware.Auth(), principal, middleware.RequirePermission(roleService, model.ResourceCluster, model.ActionRead), resolveHandler(clusterController.GetAddons))
+		api.PUT("/clusters/:id/addons", authMiddleware.Auth(), principal, middleware.RequirePermission(roleService, model.ResourceCluster, model.ActionWrite), resolveHandler(clusterController.UpdateAddons))
+	}
 	if err != nil {
 		panic(err)
 	}

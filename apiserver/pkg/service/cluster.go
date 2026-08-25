@@ -5,17 +5,35 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/fize/kumquat/apiserver/pkg/model"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1"
+	"gorm.io/gorm"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 type ClusterService struct {
 	k8sClient client.Client
+	db        *gorm.DB
 }
 
-func NewClusterService(k8sClient client.Client) *ClusterService {
-	return &ClusterService{k8sClient: k8sClient}
+func NewClusterService(k8sClient client.Client, db ...*gorm.DB) *ClusterService {
+	svc := &ClusterService{k8sClient: k8sClient}
+	if len(db) > 0 {
+		svc.db = db[0]
+	}
+	return svc
+}
+
+func (s *ClusterService) resolveClusterName(ctx context.Context, idOrName string) string {
+	if s.db == nil {
+		return idOrName
+	}
+	var r model.ResourceRecord
+	if err := s.db.WithContext(ctx).Where("id = ? AND kind = ?", idOrName, model.ResourceCluster).First(&r).Error; err == nil && r.EngineName != "" {
+		return r.EngineName
+	}
+	return idOrName
 }
 
 type ListClustersRequest struct {
@@ -64,6 +82,7 @@ func (s *ClusterService) List(ctx context.Context, req *ListClustersRequest) (*L
 
 // Get gets single cluster details
 func (s *ClusterService) Get(ctx context.Context, name string) (*clusterv1alpha1.Cluster, error) {
+	name = s.resolveClusterName(ctx, name)
 	cluster := &clusterv1alpha1.Cluster{}
 	if err := s.k8sClient.Get(ctx, client.ObjectKey{Name: name}, cluster); err != nil {
 		return nil, wrapK8sError(err, fmt.Sprintf("failed to get cluster %s", name))
@@ -73,6 +92,7 @@ func (s *ClusterService) Get(ctx context.Context, name string) (*clusterv1alpha1
 
 // Delete deletes cluster
 func (s *ClusterService) Delete(ctx context.Context, name string) error {
+	name = s.resolveClusterName(ctx, name)
 	cluster := &clusterv1alpha1.Cluster{}
 	cluster.Name = name
 	if err := s.k8sClient.Delete(ctx, cluster); err != nil {
@@ -89,6 +109,7 @@ type UpdateClusterAddonsRequest struct {
 
 // UpdateAddons updates cluster addons configuration
 func (s *ClusterService) UpdateAddons(ctx context.Context, req *UpdateClusterAddonsRequest) error {
+	clusterName := s.resolveClusterName(ctx, req.Name)
 	patchData, _ := json.Marshal(map[string]interface{}{
 		"spec": map[string]interface{}{
 			"addons": req.Addons,
@@ -97,7 +118,7 @@ func (s *ClusterService) UpdateAddons(ctx context.Context, req *UpdateClusterAdd
 	patch := client.RawPatch(types.MergePatchType, patchData)
 
 	cluster := &clusterv1alpha1.Cluster{}
-	cluster.Name = req.Name
+	cluster.Name = clusterName
 
 	if err := s.k8sClient.Patch(ctx, cluster, patch); err != nil {
 		return wrapK8sError(err, fmt.Sprintf("failed to update cluster addons %s", req.Name))

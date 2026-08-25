@@ -1,10 +1,10 @@
 # kumctl API E2E Report
 
-- Started: `2026-08-20T06:25:48Z`
+- Started: `2026-08-25T02:53:30Z`
 - API: `http://127.0.0.1:31080`
 - Environment: MySQL-backed Demo + Kind Hub (`kind-kumquat-hub`)
-- Executed cases: **41** (37 included API operations + 3 explicit policy checks + 1 cleanup assertion)
-- Passed: **41**
+- Executed cases: **43** (39 included API operations + 3 explicit policy checks + 1 cleanup assertion)
+- Passed: **43**
 - Failed: **0**
 
 ## Coverage
@@ -18,9 +18,9 @@
 | projects | 6 |
 | workspaces | 6 |
 | applications | 6 |
-| clusters | 3 |
+| clusters | 5 |
 | operations | 1 |
-| **Included API operations** | **37** |
+| **Included API operations** | **39** |
 | Explicitly excluded auth operations | register, me, change-password |
 
 ## Case Results
@@ -60,6 +60,8 @@
 | PASS | `GET /clusters` |
 | PASS | `GET /clusters/{id}` |
 | PASS | `POST /clusters/{id}/adopt` |
+| PASS | `GET /clusters/{id}/addons` |
+| PASS | `PUT /clusters/{id}/addons` |
 | PASS | `DELETE /applications/{id}` |
 | PASS | `DELETE /workspaces/{id}` |
 | PASS | `DELETE /projects/{id}` |

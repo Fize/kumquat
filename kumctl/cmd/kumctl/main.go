@@ -92,6 +92,7 @@ func run(args []string, out, errOut io.Writer) error {
 	moduleID := fs.String("module-id", "", "module public ID for project listing")
 	children := fs.Bool("children", false, "list module children")
 	permissions := fs.Bool("permissions", false, "list role permissions")
+	addons := fs.Bool("addons", false, "cluster addons configuration")
 	page := fs.Int("page", 0, "page number")
 	size := fs.Int("size", 0, "page size")
 	if err := fs.Parse(args); err != nil {
@@ -139,7 +140,7 @@ func run(args []string, out, errOut io.Writer) error {
 
 	method, path, body, mutation, err := buildRequest(verb, resource, id, requestOptions{
 		file: *file, username: *username, password: *password, moduleID: *moduleID,
-		children: *children, permissions: *permissions, page: *page, size: *size,
+		children: *children, permissions: *permissions, addons: *addons, page: *page, size: *size,
 	})
 	if err != nil {
 		return err
@@ -187,7 +188,7 @@ func normalizeFlags(args []string) []string {
 		"username": true, "password": true, "module-id": true,
 		"page": true, "size": true,
 	}
-	boolFlags := map[string]bool{"wait": true, "children": true, "permissions": true}
+	boolFlags := map[string]bool{"wait": true, "children": true, "permissions": true, "addons": true}
 	shortValueFlags := map[string]bool{"f": true, "o": true}
 	var flags, positional []string
 	for i := 0; i < len(args); i++ {
@@ -280,12 +281,13 @@ func canonicalResource(resource string) string {
 		"module": "modules", "modules": "modules", "project": "projects", "projects": "projects",
 		"workspace": "workspaces", "workspaces": "workspaces", "application": "applications", "applications": "applications",
 		"cluster": "clusters", "clusters": "clusters", "operation": "operations", "operations": "operations",
+		"addon": "addons", "addons": "addons", "cluster-addon": "cluster-addons", "cluster-addons": "cluster-addons",
 	}[resource]
 }
 
 type requestOptions struct {
 	file, username, password, moduleID string
-	children, permissions              bool
+	children, permissions, addons      bool
 	page, size                         int
 }
 
@@ -310,8 +312,8 @@ func buildRequest(verb, resource, id string, opts requestOptions) (method, path 
 		if resource == "operations" {
 			return "", "", nil, false, fmt.Errorf("list is not supported for operations; use get operations <id>")
 		}
-		if opts.children || opts.permissions {
-			return "", "", nil, false, fmt.Errorf("--children/--permissions require get with an id")
+		if opts.children || opts.permissions || opts.addons {
+			return "", "", nil, false, fmt.Errorf("--children/--permissions/--addons require get or update with an id")
 		}
 		path = "/" + resource
 		if resource == "projects" && opts.moduleID != "" {
@@ -326,16 +328,22 @@ func buildRequest(verb, resource, id string, opts requestOptions) (method, path 
 			return "", "", nil, false, fmt.Errorf("get requires an id")
 		}
 		if opts.children {
-			if resource != "modules" || opts.permissions {
+			if resource != "modules" || opts.permissions || opts.addons {
 				return "", "", nil, false, fmt.Errorf("--children is only valid for get modules <id>")
 			}
 			return http.MethodGet, "/modules/" + url.PathEscape(id) + "/children", nil, false, nil
 		}
 		if opts.permissions {
-			if resource != "roles" {
+			if resource != "roles" || opts.addons {
 				return "", "", nil, false, fmt.Errorf("--permissions is only valid for get roles <id>")
 			}
 			return http.MethodGet, "/roles/" + url.PathEscape(id) + "/permissions", nil, false, nil
+		}
+		if opts.addons || resource == "addons" || resource == "cluster-addons" {
+			if resource != "clusters" && resource != "addons" && resource != "cluster-addons" {
+				return "", "", nil, false, fmt.Errorf("--addons is only valid for get clusters <id>")
+			}
+			return http.MethodGet, "/clusters/" + url.PathEscape(id) + "/addons", nil, false, nil
 		}
 		return http.MethodGet, "/" + resource + "/" + url.PathEscape(id), nil, false, nil
 	}
@@ -350,6 +358,13 @@ func buildRequest(verb, resource, id string, opts requestOptions) (method, path 
 		body, err = readBody(opts.file, "create")
 		return http.MethodPost, "/" + resource, body, true, err
 	case "update":
+		if opts.addons || resource == "addons" || resource == "cluster-addons" {
+			if resource != "clusters" && resource != "addons" && resource != "cluster-addons" {
+				return "", "", nil, false, fmt.Errorf("--addons is only valid for update clusters <id>")
+			}
+			body, err = readBody(opts.file, "update cluster addons")
+			return http.MethodPut, "/clusters/" + url.PathEscape(id) + "/addons", body, true, err
+		}
 		if !contains([]string{"users", "modules", "projects", "workspaces", "applications"}, resource) {
 			return "", "", nil, false, fmt.Errorf("update is not supported for %s", resource)
 		}

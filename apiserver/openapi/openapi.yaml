@@ -149,6 +149,15 @@ paths:
       operationId: adoptCluster
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       responses: {'202': {$ref: '#/components/responses/Accepted'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /clusters/{id}/addons:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    get:
+      operationId: getClusterAddons
+      responses: {'200': {$ref: '#/components/responses/ClusterAddons'}, '404': {$ref: '#/components/responses/Error'}}
+    put:
+      operationId: updateClusterAddons
+      requestBody: {$ref: '#/components/requestBodies/ClusterAddonsUpdate'}
+      responses: {'200': {$ref: '#/components/responses/Message'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}
   /operations/{id}:
     parameters: [{$ref: '#/components/parameters/PublicID'}]
     get: {operationId: getOperation, responses: {'200': {$ref: '#/components/responses/Operation'}, '404': {$ref: '#/components/responses/Error'}}}
@@ -177,6 +186,7 @@ components:
     ApplicationUpdate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ApplicationUpdate'}}}}
     WorkspaceAdoption: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WorkspaceAdoption'}}}}
     ApplicationAdoption: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ApplicationAdoption'}}}}
+    ClusterAddonsUpdate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ClusterAddonsUpdate'}}}}
   schemas:
     PublicID: {type: string, minLength: 3, maxLength: 40, pattern: '^[a-z]+_[a-f0-9]+$'}
     LoginRequest: {type: object, additionalProperties: false, required: [username, password], properties: {username: {type: string}, password: {type: string, format: password}}}
@@ -210,6 +220,10 @@ components:
     ApplicationUpdate: {type: object, additionalProperties: false, properties: {name: {type: string}, workspaceId: {$ref: '#/components/schemas/PublicID'}, desired: {$ref: '#/components/schemas/ApplicationDesiredState'}}}
     WorkspaceAdoption: {type: object, additionalProperties: false, required: [projectId], properties: {projectId: {$ref: '#/components/schemas/PublicID'}}}
     ApplicationAdoption: {type: object, additionalProperties: false, required: [workspaceId], properties: {workspaceId: {$ref: '#/components/schemas/PublicID'}}}
+    ClusterAddon: {type: object, additionalProperties: false, required: [name, enabled], properties: {name: {type: string}, enabled: {type: boolean}, config: {type: object, additionalProperties: {type: string}}}}
+    AddonStatus: {type: object, additionalProperties: false, required: [name, state], properties: {name: {type: string}, state: {type: string}, message: {type: string}}}
+    ClusterAddonsData: {type: object, additionalProperties: false, properties: {addons: {type: array, items: {$ref: '#/components/schemas/ClusterAddon'}}, statuses: {type: array, items: {$ref: '#/components/schemas/AddonStatus'}}}}
+    ClusterAddonsUpdate: {type: object, additionalProperties: false, required: [addons], properties: {addons: {type: array, items: {$ref: '#/components/schemas/ClusterAddon'}}}}
     ClusterApplicationStatus: {type: object, additionalProperties: false, required: [clusterName, phase, replicas, readyReplicas], properties: {clusterName: {type: string}, phase: {type: string}, replicas: {type: integer, format: int32}, readyReplicas: {type: integer, format: int32}, message: {type: string}}}
     ApplicationObserved: {type: object, additionalProperties: false, required: [schedulingPhase, healthPhase, globalReplicas, globalReadyReplicas], properties: {schedulingPhase: {type: string}, healthPhase: {type: string}, globalReplicas: {type: integer, format: int32}, globalReadyReplicas: {type: integer, format: int32}, clusters: {type: array, items: {$ref: '#/components/schemas/ClusterApplicationStatus'}}}}
     WorkspaceClusterError: {type: object, additionalProperties: false, required: [name, message, lastTransitionTime], properties: {name: {type: string}, message: {type: string}, lastTransitionTime: {type: string, format: date-time}}}
@@ -244,6 +258,7 @@ components:
     ResourceEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {$ref: '#/components/schemas/Resource'}}}
     ResourceListEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Resource'}}}}}}
     OperationEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {$ref: '#/components/schemas/Operation'}}}
+    ClusterAddonsEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {$ref: '#/components/schemas/ClusterAddonsData'}}}
   responses:
     Login: {description: Login, content: {application/json: {schema: {$ref: '#/components/schemas/LoginEnvelope'}}}}
     User: {description: User, content: {application/json: {schema: {$ref: '#/components/schemas/UserEnvelope'}}}}
@@ -258,6 +273,7 @@ components:
     Message: {description: Message, content: {application/json: {schema: {$ref: '#/components/schemas/MessageEnvelope'}}}}
     Resource: {description: Resource, content: {application/json: {schema: {$ref: '#/components/schemas/ResourceEnvelope'}}}}
     ResourceList: {description: Resource list, content: {application/json: {schema: {$ref: '#/components/schemas/ResourceListEnvelope'}}}}
+    ClusterAddons: {description: Cluster addons, content: {application/json: {schema: {$ref: '#/components/schemas/ClusterAddonsEnvelope'}}}}
     Operation: {description: Operation, content: {application/json: {schema: {$ref: '#/components/schemas/OperationEnvelope'}}}}
     Accepted: {description: Accepted operation, content: {application/json: {schema: {$ref: '#/components/schemas/OperationEnvelope'}}}}
     Error: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}}

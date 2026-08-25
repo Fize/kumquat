@@ -50,6 +50,10 @@ rules:
   - apiGroups: ["workspace.kumquat.io"]
     resources: ["workspaces"]
     verbs: ["get", "list", "create", "update", "delete"]
+  # Virtual Clusters (cluster.kumquat.io) - aggregated API
+  - apiGroups: ["cluster.kumquat.io"]
+    resources: ["clusters"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
   # Agent-created Engine cluster records. Adoption adds controlled metadata;
   # credential annotations are never copied into the API database.
   - apiGroups: ["storage.kumquat.io"]
