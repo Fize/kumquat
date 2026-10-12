@@ -427,7 +427,7 @@ func waitForEdgeVMClustersetURL(t *testing.T, env *TestEnvironment, clusterName 
 		if err != nil {
 			return false, err
 		}
-		valid, synced := false, false
+		valid, ready := false, false
 		for _, entry := range conditions {
 			condition, ok := entry.(map[string]interface{})
 			if !ok {
@@ -436,11 +436,11 @@ func waitForEdgeVMClustersetURL(t *testing.T, env *TestEnvironment, clusterName 
 			if condition["type"] == "Valid" {
 				valid = condition["status"] == "True"
 			}
-			if condition["type"] == "Synced" {
-				synced = condition["status"] == "True"
+			if condition["type"] == "Ready" {
+				ready = condition["status"] == "True"
 			}
 		}
-		return valid && synced, nil
+		return valid && ready, nil
 	})
-	require.NoError(t, err, "Edge auto VM URL requires real Valid and Synced ServiceExport plus clusterset URL")
+	require.NoError(t, err, "Edge auto VM URL requires real Valid and Ready ServiceExport plus clusterset URL")
 }

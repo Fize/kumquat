@@ -728,10 +728,10 @@ func TestVMEdgeCreatesExportBeforePublishingURL(t *testing.T) {
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: cfg.ClusterName}, cluster))
 	require.Empty(t, cluster.Spec.Addons[0].Config[ConfigVictoriaMetricsURL])
 }
-func TestVMEdgeSyncedExportPublishesClustersetURL(t *testing.T) {
+func TestVMEdgeReadyExportPublishesClustersetURL(t *testing.T) {
 	cli, cfg := vmURLFixture(t, "Edge", true)
 	export := vmServiceExport()
-	require.NoError(t, unstructured.SetNestedSlice(export.Object, []interface{}{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Synced", "status": "True"}}, "status", "conditions"))
+	require.NoError(t, unstructured.SetNestedSlice(export.Object, []interface{}{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Ready", "status": "True"}}, "status", "conditions"))
 	require.NoError(t, cli.Create(context.Background(), export))
 	c := &ManagerController{mgrClient: cli}
 	c.SetHelmClient(&mockHelmClient{})
@@ -796,11 +796,15 @@ func TestVMURLHubAndExplicitEdgeBypassExport(t *testing.T) {
 		})
 	}
 }
-func TestVMEdgeUnsyncedExportUsesAuthoritativeConditions(t *testing.T) {
-	for _, conditions := range [][]interface{}{nil, {map[string]interface{}{"type": "Valid", "status": "True"}}, {map[string]interface{}{"type": "Synced", "status": "True"}}, {map[string]interface{}{"type": "Valid", "status": "False"}, map[string]interface{}{"type": "Synced", "status": "True"}}} {
+func TestVMEdgeUnreadyExportUsesAuthoritativeConditions(t *testing.T) {
+	for _, conditions := range [][]interface{}{nil,
+		{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Ready", "status": "False"}},
+		{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Synced", "status": "True"}},
+		{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Ready", "status": "False"}, map[string]interface{}{"type": "Synced", "status": "True"}},
+		{map[string]interface{}{"type": "Valid", "status": "True"}}, {map[string]interface{}{"type": "Ready", "status": "True"}}, {map[string]interface{}{"type": "Valid", "status": "False"}, map[string]interface{}{"type": "Ready", "status": "True"}}} {
 		cli, cfg := vmURLFixture(t, "Edge", true)
 		export := vmServiceExport()
-		require.NoError(t, unstructured.SetNestedSlice(export.Object, []interface{}{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Synced", "status": "True"}}, "status", "conditions"))
+		require.NoError(t, unstructured.SetNestedSlice(export.Object, []interface{}{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Ready", "status": "True"}}, "status", "conditions"))
 		require.NoError(t, cli.Create(context.Background(), export))
 		cfg.APIReader = interceptor.NewClient(cli.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if err := c.Get(ctx, key, obj, opts...); err != nil {
@@ -842,7 +846,7 @@ func TestVMEdgeExportPermissionAndTransportErrorsPropagate(t *testing.T) {
 		}
 	}
 }
-func TestVMEdgeLegacyLocalURLMigratesAfterSync(t *testing.T) {
+func TestVMEdgeLegacyLocalURLMigratesAfterReady(t *testing.T) {
 	cli, cfg := vmURLFixture(t, "Edge", true)
 	cfg.Config[ConfigVictoriaMetricsURL] = "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.cluster.local:8428"
 	cluster := &storagev1alpha1.ManagedCluster{}
@@ -850,7 +854,7 @@ func TestVMEdgeLegacyLocalURLMigratesAfterSync(t *testing.T) {
 	cluster.Spec.Addons[0].Config = cfg.Config
 	require.NoError(t, cli.Update(context.Background(), cluster))
 	export := vmServiceExport()
-	require.NoError(t, unstructured.SetNestedSlice(export.Object, []interface{}{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Synced", "status": "True"}}, "status", "conditions"))
+	require.NoError(t, unstructured.SetNestedSlice(export.Object, []interface{}{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Ready", "status": "True"}}, "status", "conditions"))
 	require.NoError(t, cli.Create(context.Background(), export))
 	c := &ManagerController{mgrClient: cli}
 	c.SetHelmClient(&mockHelmClient{})
@@ -970,7 +974,7 @@ func TestVMURLPublicationPreservesAuthoritativeFields(t *testing.T) {
 	cluster.Spec.Addons[1].Config = map[string]string{"broker": "kept"}
 	require.NoError(t, cli.Update(ctx, cluster))
 	export := vmServiceExport()
-	require.NoError(t, unstructured.SetNestedSlice(export.Object, []interface{}{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Synced", "status": "True"}}, "status", "conditions"))
+	require.NoError(t, unstructured.SetNestedSlice(export.Object, []interface{}{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Ready", "status": "True"}}, "status", "conditions"))
 	require.NoError(t, cli.Create(ctx, export))
 	c := &ManagerController{mgrClient: cli}
 	c.SetHelmClient(&mockHelmClient{})

@@ -347,7 +347,7 @@ func (c *ManagerController) resolveVictoriaMetricsURL(ctx context.Context, confi
 				}
 				return "", fmt.Errorf("create VictoriaMetrics ServiceExport: %w", err)
 			}
-			return "", fmt.Errorf("%w: VictoriaMetrics ServiceExport created; waiting for sync", addon.ErrPrerequisitesNotMet)
+			return "", fmt.Errorf("%w: VictoriaMetrics ServiceExport created; waiting for Valid=True and Ready=True", addon.ErrPrerequisitesNotMet)
 		} else if err != nil {
 			if meta.IsNoMatchError(err) {
 				return "", fmt.Errorf("%w: ServiceExport CRD unavailable: %v", addon.ErrPrerequisitesNotMet, err)
@@ -358,7 +358,7 @@ func (c *ManagerController) resolveVictoriaMetricsURL(ctx context.Context, confi
 		if err != nil {
 			return "", fmt.Errorf("read ServiceExport conditions: %w", err)
 		}
-		valid, synced := false, false
+		valid, ready := false, false
 		for _, item := range conditions {
 			condition, ok := item.(map[string]interface{})
 			if !ok {
@@ -367,14 +367,14 @@ func (c *ManagerController) resolveVictoriaMetricsURL(ctx context.Context, confi
 			if condition["type"] == "Valid" {
 				valid = condition["status"] == "True"
 			}
-			if condition["type"] == "Synced" {
-				synced = condition["status"] == "True"
+			if condition["type"] == "Ready" {
+				ready = condition["status"] == "True"
 			}
 		}
-		if valid && synced {
+		if valid && ready {
 			return fmt.Sprintf("http://%s.%s.svc.clusterset.local:%d", serviceName, namespace, port), nil
 		}
-		return "", fmt.Errorf("%w: VictoriaMetrics ServiceExport is not synced", addon.ErrPrerequisitesNotMet)
+		return "", fmt.Errorf("%w: VictoriaMetrics ServiceExport requires Valid=True and Ready=True", addon.ErrPrerequisitesNotMet)
 	}
 	// Construct internal DNS name
 	vmURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", serviceName, namespace, port)

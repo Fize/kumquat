@@ -238,7 +238,7 @@ assert_plugin_resources() {
     kubectl --context "$context" -n submariner-operator rollout status daemonset/submariner-gateway --timeout=5m >/dev/null
   done
   kubectl --context "$HUB_CONTEXT" -n victoriametrics wait --for=condition=Valid serviceexport/victoria-metrics-victoria-metrics-single-server --timeout=5m >/dev/null
-  kubectl --context "$HUB_CONTEXT" -n victoriametrics wait --for=condition=Synced serviceexport/victoria-metrics-victoria-metrics-single-server --timeout=5m >/dev/null
+  kubectl --context "$HUB_CONTEXT" -n victoriametrics wait --for=condition=Ready serviceexport/victoria-metrics-victoria-metrics-single-server --timeout=5m >/dev/null
   kubectl --context "$EDGE_CONTEXT" -n victoriametrics get serviceimport victoria-metrics-victoria-metrics-single-server >/dev/null
   kubectl --context "$EDGE_CONTEXT" get crd rollouts.rollouts.kruise.io >/dev/null
   kubectl --context "$EDGE_CONTEXT" -n kruise-rollout rollout status deployment/kruise-rollout-controller-manager --timeout=5m >/dev/null
