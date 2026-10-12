@@ -601,7 +601,6 @@ func testFeatures(t *testing.T, env *TestEnvironment) {
 								"command": []string{"echo", "hello"},
 							},
 						},
-						"restartPolicy": "Never",
 					},
 				}),
 			},
@@ -622,6 +621,7 @@ func testFeatures(t *testing.T, env *TestEnvironment) {
 			return true, nil
 		})
 		require.NoError(t, err, "Job should be created")
+		assert.Equal(t, corev1.RestartPolicyNever, job.Spec.Template.Spec.RestartPolicy, "Job should default to Never")
 	})
 
 	t.Run("CronJobSupport", func(t *testing.T) {
@@ -655,7 +655,6 @@ func testFeatures(t *testing.T, env *TestEnvironment) {
 								"command": []string{"echo", "hello"},
 							},
 						},
-						"restartPolicy": "OnFailure",
 					},
 				}),
 			},
@@ -676,6 +675,7 @@ func testFeatures(t *testing.T, env *TestEnvironment) {
 			return cj.Spec.Schedule == "* * * * *", nil
 		})
 		require.NoError(t, err, "CronJob should be created with correct schedule")
+		assert.Equal(t, corev1.RestartPolicyOnFailure, cj.Spec.JobTemplate.Spec.Template.Spec.RestartPolicy, "CronJob should default to OnFailure")
 	})
 
 	t.Run("ResiliencyPDB", func(t *testing.T) {

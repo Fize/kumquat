@@ -26,6 +26,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func setupScheme() *runtime.Scheme {
@@ -36,6 +37,159 @@ func setupScheme() *runtime.Scheme {
 	_ = appsv1.AddToScheme(scheme)
 	_ = policyv1.AddToScheme(scheme)
 	return scheme
+}
+
+func TestConfigureJobDefaultsRestartPolicy(t *testing.T) {
+	u := &unstructured.Unstructured{}
+	u.SetKind("Job")
+	spec := appsv1alpha1.ApplicationSpec{Template: toRaw(&corev1.PodTemplateSpec{
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}},
+	})}
+	require.NoError(t, (&ApplicationReconciler{}).configureWorkload(u, spec, 0))
+	policy, found, err := unstructured.NestedString(u.Object, "spec", "template", "spec", "restartPolicy")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "Never", policy)
+}
+
+func TestConfigureCronJobDefaultsRestartPolicy(t *testing.T) {
+	u := &unstructured.Unstructured{}
+	u.SetKind("CronJob")
+	spec := appsv1alpha1.ApplicationSpec{Template: toRaw(&corev1.PodTemplateSpec{
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}},
+	})}
+	require.NoError(t, (&ApplicationReconciler{}).configureWorkload(u, spec, 0))
+	policy, found, err := unstructured.NestedString(u.Object, "spec", "jobTemplate", "spec", "template", "spec", "restartPolicy")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "OnFailure", policy)
+}
+
+func TestReconcileBatchRejectsAlwaysRestartPolicy(t *testing.T) {
+	for _, kind := range []string{"Job", "CronJob"} {
+		t.Run(kind, func(t *testing.T) {
+			app := &appsv1alpha1.Application{
+				ObjectMeta: metav1.ObjectMeta{Name: "invalid-batch", Namespace: "default"},
+				Spec: appsv1alpha1.ApplicationSpec{
+					Workload: appsv1alpha1.WorkloadGVK{APIVersion: "batch/v1", Kind: kind},
+					Template: toRaw(&corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+						RestartPolicy: corev1.RestartPolicyAlways,
+						Containers:    []corev1.Container{{Name: "worker", Image: "busybox"}},
+					}}),
+				},
+			}
+			ensureTestApplicationIdentity(app)
+			cli := fake.NewClientBuilder().WithScheme(setupScheme()).Build()
+			hub := fake.NewClientBuilder().WithScheme(setupScheme()).WithObjects(app).
+				WithStatusSubresource(app).Build()
+			r := &ApplicationReconciler{Client: hub, Scheme: setupScheme()}
+			err := r.reconcileWorkload(context.Background(), cli, app, &clusterv1alpha1.ManagedCluster{}, 0)
+			require.ErrorContains(t, err, kind+" pod template restartPolicy must be Never or OnFailure")
+			workload := &unstructured.Unstructured{}
+			workload.SetAPIVersion("batch/v1")
+			workload.SetKind(kind)
+			assert.True(t, errors.IsNotFound(cli.Get(context.Background(), client.ObjectKeyFromObject(app), workload)))
+		})
+	}
+}
+
+func TestConfigureStatefulSetDefaultsServiceName(t *testing.T) {
+	u := &unstructured.Unstructured{}
+	u.SetKind("StatefulSet")
+	u.SetName("stateful-application")
+	spec := appsv1alpha1.ApplicationSpec{Template: toRaw(&corev1.PodTemplateSpec{
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}},
+	})}
+	require.NoError(t, (&ApplicationReconciler{}).configureWorkload(u, spec, 0))
+	serviceName, found, err := unstructured.NestedString(u.Object, "spec", "serviceName")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "stateful-application", serviceName)
+}
+
+func TestReconcileStatefulSetPreservesLiveServiceName(t *testing.T) {
+	ctx := context.Background()
+	scheme := setupScheme()
+	app := &appsv1alpha1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "stateful-application", Namespace: "default"},
+		Spec: appsv1alpha1.ApplicationSpec{
+			Workload: appsv1alpha1.WorkloadGVK{APIVersion: "apps/v1", Kind: "StatefulSet"},
+			Template: toRaw(&corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: "worker", Image: "nginx:new"}},
+			}}),
+		},
+	}
+	ensureTestApplicationIdentity(app)
+	live := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace},
+		Spec: appsv1.StatefulSetSpec{
+			ServiceName: "custom-headless-service",
+			Selector:    &metav1.LabelSelector{MatchLabels: map[string]string{"app": "stable"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "stable"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "worker", Image: "nginx:old"}}},
+			},
+		},
+	}
+	// The fake client does not support SSA; apply its desired object as an update
+	// so this test observes the actual reconcileWorkload write and persisted spec.
+	patches := 0
+	edge := fake.NewClientBuilder().WithScheme(scheme).WithObjects(live).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
+				assert.Equal(t, types.ApplyPatchType, patch.Type())
+				patches++
+				current := &appsv1.StatefulSet{}
+				if err := c.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+					return err
+				}
+				obj.SetResourceVersion(current.ResourceVersion)
+				return c.Update(ctx, obj)
+			},
+		}).Build()
+	hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app).WithStatusSubresource(app).Build()
+	r := &ApplicationReconciler{Client: hub, Scheme: scheme}
+	require.NoError(t, r.reconcileWorkload(ctx, edge, app, &clusterv1alpha1.ManagedCluster{}, 0))
+	assert.Equal(t, 1, patches)
+	updated := &appsv1.StatefulSet{}
+	require.NoError(t, edge.Get(ctx, client.ObjectKeyFromObject(live), updated))
+	assert.Equal(t, "custom-headless-service", updated.Spec.ServiceName)
+	assert.Equal(t, "nginx:new", updated.Spec.Template.Spec.Containers[0].Image)
+	assert.Equal(t, live.Spec.Selector, updated.Spec.Selector)
+}
+
+func TestConfigureWorkloadPreservesExplicitFields(t *testing.T) {
+	for _, kind := range []string{"Job", "CronJob", "Deployment"} {
+		for _, policy := range []corev1.RestartPolicy{corev1.RestartPolicyNever, corev1.RestartPolicyOnFailure} {
+			t.Run(kind+"/"+string(policy), func(t *testing.T) {
+				u := &unstructured.Unstructured{}
+				u.SetKind(kind)
+				spec := appsv1alpha1.ApplicationSpec{Template: toRaw(&corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{RestartPolicy: policy, Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}},
+				})}
+				require.NoError(t, (&ApplicationReconciler{}).configureWorkload(u, spec, 0))
+				path := []string{"spec", "template", "spec", "restartPolicy"}
+				if kind == "CronJob" {
+					path = []string{"spec", "jobTemplate", "spec", "template", "spec", "restartPolicy"}
+				}
+				actual, _, err := unstructured.NestedString(u.Object, path...)
+				require.NoError(t, err)
+				assert.Equal(t, string(policy), actual)
+			})
+		}
+	}
+	t.Run("StatefulSet/serviceName", func(t *testing.T) {
+		u := &unstructured.Unstructured{Object: map[string]interface{}{"spec": map[string]interface{}{"serviceName": "explicit-headless"}}}
+		u.SetKind("StatefulSet")
+		u.SetName("stateful-application")
+		spec := appsv1alpha1.ApplicationSpec{Template: toRaw(&corev1.PodTemplateSpec{
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}},
+		})}
+		require.NoError(t, (&ApplicationReconciler{}).configureWorkload(u, spec, 0))
+		actual, _, err := unstructured.NestedString(u.Object, "spec", "serviceName")
+		require.NoError(t, err)
+		assert.Equal(t, "explicit-headless", actual)
+	})
 }
 
 func TestConfigureImmutablePodIdentityExcludesMutableOwnership(t *testing.T) {

@@ -494,6 +494,17 @@ func preserveLiveWorkloadSelector(ctx context.Context, cli client.Client, desire
 		}
 		return fmt.Errorf("read live workload selector: %w", err)
 	}
+	if desired.GetKind() == "StatefulSet" {
+		serviceName, found, err := unstructured.NestedString(live.Object, "spec", "serviceName")
+		if err != nil {
+			return fmt.Errorf("read live StatefulSet serviceName: %w", err)
+		}
+		if found && serviceName != "" {
+			if err := unstructured.SetNestedField(desired.Object, serviceName, "spec", "serviceName"); err != nil {
+				return err
+			}
+		}
+	}
 	liveSelector, found, err := unstructured.NestedMap(live.Object, "spec", "selector")
 	if err != nil {
 		return fmt.Errorf("read live workload selector: %w", err)
@@ -526,6 +537,25 @@ func (r *ApplicationReconciler) configureWorkload(u *unstructured.Unstructured, 
 
 	if err := unstructured.SetNestedField(u.Object, templateMap, templatePath...); err != nil {
 		return err
+	}
+	if kind == "Job" || kind == "CronJob" {
+		policyPath := append(templatePath, "spec", "restartPolicy")
+		policy, found, err := unstructured.NestedString(u.Object, policyPath...)
+		if err != nil {
+			return err
+		}
+		if !found || policy == "" {
+			policy = "Never"
+			if kind == "CronJob" {
+				policy = "OnFailure"
+			}
+			if err := unstructured.SetNestedField(u.Object, policy, policyPath...); err != nil {
+				return err
+			}
+		}
+		if policy != "Never" && policy != "OnFailure" {
+			return fmt.Errorf("%s pod template restartPolicy must be Never or OnFailure, got %q", kind, policy)
+		}
 	}
 
 	templateLabels, found, err := unstructured.NestedStringMap(u.Object, append(templatePath, "metadata", "labels")...)
@@ -580,6 +610,17 @@ func (r *ApplicationReconciler) configureWorkload(u *unstructured.Unstructured, 
 		}
 
 	default:
+		if kind == "StatefulSet" {
+			serviceName, found, err := unstructured.NestedString(u.Object, "spec", "serviceName")
+			if err != nil {
+				return err
+			}
+			if !found || serviceName == "" {
+				if err := unstructured.SetNestedField(u.Object, u.GetName(), "spec", "serviceName"); err != nil {
+					return err
+				}
+			}
+		}
 		if spec.Selector != nil {
 			selectorMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(spec.Selector)
 			if err != nil {
