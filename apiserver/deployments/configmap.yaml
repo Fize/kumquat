@@ -16,9 +16,9 @@ data:
         path: /metrics
         port: 9090
       trace:
-        enabled: true
+        enabled: false
         serviceName: api
-        stdout: true
+        stdout: false
 
     log:
       level: info

@@ -656,3 +656,248 @@ func TestGatewayLegacyBlueGreenCreatesNoDatabaseOrOutboxState(t *testing.T) {
 		}
 	}
 }
+func TestResourceGatewayReadyDuringInitialSweep(t *testing.T) {
+	db := resourceDB(t)
+	scheme := runtime.NewScheme()
+	requireNoError(t, storagev1alpha1.AddToScheme(scheme))
+	requireNoError(t, workspacev1alpha1.AddToScheme(scheme))
+	requireNoError(t, appsv1alpha1.AddToScheme(scheme))
+	entered := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(*storagev1alpha1.ManagedClusterList); ok {
+			close(entered)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return c.List(ctx, list, opts...)
+	}}).Build()
+	g := NewResourceGateway(db, k8s)
+	go func() { defer close(done); g.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("worker did not stop after cancellation")
+		}
+	})
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("initial sweep did not start")
+	}
+	requestCtx, requestCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer requestCancel()
+	start := time.Now()
+	if err := g.Ready(requestCtx); err != nil {
+		t.Fatalf("readiness must not wait for external sweep: %v (elapsed %s)", err, time.Since(start))
+	}
+	t.Logf("ready while initial external sweep remains blocked: %s", time.Since(start))
+}
+func TestResourceGatewayReadyAfterSweepErrorPreservesDurableReads(t *testing.T) {
+	db := resourceDB(t)
+	_, project := createOwnershipFixture(t, db, "restart", "restart-project")
+	before := NewResourceGateway(db, nil)
+	op, err := before.Create(context.Background(), model.ResourceWorkspace, ResourceInput{Name: "durable", ProjectID: project.PublicID, Desired: dto.DesiredState{Workspace: &dto.WorkspaceDesired{Namespace: "durable"}}}, "durable-create")
+	requireNoError(t, err)
+	scheme := runtime.NewScheme()
+	requireNoError(t, storagev1alpha1.AddToScheme(scheme))
+	requireNoError(t, workspacev1alpha1.AddToScheme(scheme))
+	requireNoError(t, appsv1alpha1.AddToScheme(scheme))
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(*storagev1alpha1.ManagedClusterList); ok {
+			return errors.New("one discovery item unavailable")
+		}
+		return c.List(ctx, list, opts...)
+	}}).Build()
+	g := NewResourceGateway(db, k8s)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); g.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("worker did not stop")
+		}
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		g.mu.RLock()
+		failed := g.lastLoopError != nil
+		g.mu.RUnlock()
+		if failed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("sweep error not observed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	requireNoError(t, g.Ready(context.Background()))
+	start := time.Now()
+	view, err := g.Get(context.Background(), op.ResourceID, model.ResourceWorkspace)
+	requireNoError(t, err)
+	if view.ID != op.ResourceID {
+		t.Fatalf("durable ID changed: %s", view.ID)
+	}
+	views, err := g.List(context.Background(), model.ResourceWorkspace)
+	requireNoError(t, err)
+	if len(views) != 1 || views[0].ID != op.ResourceID {
+		t.Fatalf("durable list lost ID: %#v", views)
+	}
+	t.Logf("durable GET/List after worker restart and sweep error: %s", time.Since(start))
+}
+func TestResourceGatewayCanceledWorkerIsUnready(t *testing.T) {
+	db := resourceDB(t)
+	scheme := runtime.NewScheme()
+	requireNoError(t, storagev1alpha1.AddToScheme(scheme))
+	requireNoError(t, workspacev1alpha1.AddToScheme(scheme))
+	requireNoError(t, appsv1alpha1.AddToScheme(scheme))
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var released sync.Once
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(*storagev1alpha1.ManagedClusterList); ok {
+			close(entered)
+			<-release
+			return ctx.Err()
+		}
+		return c.List(ctx, list, opts...)
+	}}).Build()
+	g := NewResourceGateway(db, k8s)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { defer close(done); g.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		released.Do(func() { close(release) })
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("canceled worker did not return")
+		}
+	})
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not enter sweep")
+	}
+	requireNoError(t, g.Ready(context.Background()))
+	cancel()
+	if err := g.Ready(context.Background()); err == nil {
+		t.Fatal("canceled worker must be unready even while sweep is still blocked")
+	}
+	released.Do(func() { close(release) })
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not stop")
+	}
+	if err := g.Ready(context.Background()); err == nil {
+		t.Fatal("stopped worker must be unready")
+	}
+}
+func TestResourceGatewayWaitsFullIntervalAfterSlowSweep(t *testing.T) {
+	db := resourceDB(t)
+	scheme := runtime.NewScheme()
+	requireNoError(t, storagev1alpha1.AddToScheme(scheme))
+	requireNoError(t, workspacev1alpha1.AddToScheme(scheme))
+	requireNoError(t, appsv1alpha1.AddToScheme(scheme))
+	finished, next := make(chan time.Time, 1), make(chan time.Time, 1)
+	visits := 0
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(*storagev1alpha1.ManagedClusterList); ok {
+			visits++
+			if visits == 1 {
+				timer := time.NewTimer(2200 * time.Millisecond)
+				defer timer.Stop()
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-timer.C:
+				}
+				finished <- time.Now()
+			} else if visits == 2 {
+				next <- time.Now()
+			}
+		}
+		return c.List(ctx, list, opts...)
+	}}).Build()
+	g := NewResourceGateway(db, k8s)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); g.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("worker cancellation did not stop promptly")
+		}
+	})
+	var end, start time.Time
+	select {
+	case end = <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("slow sweep did not finish")
+	}
+	select {
+	case start = <-next:
+	case <-time.After(5 * time.Second):
+		t.Fatal("next sweep did not start")
+	}
+	gap := start.Sub(end)
+	t.Logf("gap after overrun sweep: %s", gap)
+	if gap < 2*time.Second {
+		t.Fatalf("overrun sweep hot-looped: gap=%s, want full 2s interval", gap)
+	}
+	canceled := time.Now()
+	cancel()
+	select {
+	case <-done:
+		t.Logf("worker cancellation: %s", time.Since(canceled))
+	case <-time.After(time.Second):
+		t.Fatal("worker did not stop promptly")
+	}
+}
+func TestResourceGatewayUninitializedDBIsUnready(t *testing.T) {
+	g := NewResourceGateway(nil, fake.NewClientBuilder().Build())
+	defer func() {
+		if p := recover(); p != nil {
+			t.Fatalf("uninitialized database must return unready rather than panic: %v", p)
+		}
+	}()
+	if err := g.Ready(context.Background()); err == nil {
+		t.Fatal("uninitialized database accepted")
+	}
+}
+func TestResourceGatewayReadinessDependenciesRemainRequired(t *testing.T) {
+	db := resourceDB(t)
+	k8s := fake.NewClientBuilder().Build()
+	g := NewResourceGateway(db, k8s)
+	if err := g.Ready(context.Background()); err == nil {
+		t.Fatal("worker not started must remain unready")
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	g.Run(canceled)
+	if err := g.Ready(context.Background()); err == nil {
+		t.Fatal("already-canceled worker must remain unready")
+	}
+	g.mu.Lock()
+	g.workerStarted = true
+	g.workerContext = context.Background()
+	g.mu.Unlock()
+	requireNoError(t, g.Ready(context.Background()))
+	sqlDB, err := db.DB()
+	requireNoError(t, err)
+	requireNoError(t, sqlDB.Close())
+	if err := g.Ready(context.Background()); err == nil {
+		t.Fatal("unavailable database must remain unready")
+	}
+	if err := NewResourceGateway(db, nil).Ready(context.Background()); err == nil {
+		t.Fatal("missing Kubernetes client must remain unready")
+	}
+}

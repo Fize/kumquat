@@ -122,6 +122,7 @@ type ResourceGateway struct {
 	mu            sync.RWMutex
 	reconcileMu   sync.Mutex
 	workerStarted bool
+	workerContext context.Context
 	lastLoopError error
 }
 
@@ -608,12 +609,23 @@ func (s *ResourceGateway) AdoptExisting(ctx context.Context, id, kind string, in
 }
 
 func (s *ResourceGateway) Run(ctx context.Context) {
-	if s.k8s == nil {
+	if s.k8s == nil || ctx.Err() != nil {
 		return
 	}
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
+	s.mu.Lock()
+	s.workerStarted = true
+	s.workerContext = ctx
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.workerStarted = false
+		s.mu.Unlock()
+	}()
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+
 		var loopErr error
 		for _, work := range []func(context.Context) error{s.DiscoverClusters, s.DiscoverEngineResources, s.EnsureDesired, s.SyncObserved, s.ReconcileOne} {
 			if err := work(ctx); err != nil {
@@ -621,13 +633,14 @@ func (s *ResourceGateway) Run(ctx context.Context) {
 			}
 		}
 		s.mu.Lock()
-		s.workerStarted = true
 		s.lastLoopError = loopErr
 		s.mu.Unlock()
+		timer := time.NewTimer(2 * time.Second)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }
@@ -799,6 +812,9 @@ func (s *ResourceGateway) Ready(ctx context.Context) error {
 	if s.k8s == nil {
 		return errors.New("engine client unavailable")
 	}
+	if s.db == nil {
+		return errors.New("database unavailable")
+	}
 	if sqlDB, err := s.db.DB(); err != nil {
 		return err
 	} else if err := sqlDB.PingContext(ctx); err != nil {
@@ -806,11 +822,8 @@ func (s *ResourceGateway) Ready(ctx context.Context) error {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if !s.workerStarted {
+	if !s.workerStarted || (s.workerContext != nil && s.workerContext.Err() != nil) {
 		return errors.New("resource worker not started")
-	}
-	if s.lastLoopError != nil {
-		return fmt.Errorf("resource worker unhealthy: %w", s.lastLoopError)
 	}
 	return nil
 }

@@ -309,3 +309,96 @@ func routeDifference(left, right map[string]struct{}) []string {
 	sort.Strings(difference)
 	return difference
 }
+func TestAPIProductionConfigDisablesStdoutTracing(t *testing.T) {
+	plain, err := os.ReadFile("../../config/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../../deployments/configmap.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cm struct {
+		Data map[string]string `yaml:"data"`
+	}
+	if err := yaml.Unmarshal(raw, &cm); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"default": plain, "deployment": []byte(cm.Data["config.yaml"])} {
+		t.Run(name, func(t *testing.T) {
+			var cfg struct {
+				Server struct {
+					Trace struct {
+						Enabled bool `yaml:"enabled"`
+						Stdout  bool `yaml:"stdout"`
+					} `yaml:"trace"`
+				} `yaml:"server"`
+			}
+			if err := yaml.Unmarshal(data, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Server.Trace.Enabled || cfg.Server.Trace.Stdout {
+				t.Fatal("production requests/probes must not initialize stdout tracing")
+			}
+		})
+	}
+}
+func TestAPIProbeTimeoutsTolerateMeasuredLatencyAndRemainBounded(t *testing.T) {
+	data, err := os.ReadFile("../../deployments/deployment.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type probe struct {
+		TimeoutSeconds   int `yaml:"timeoutSeconds"`
+		FailureThreshold int `yaml:"failureThreshold"`
+		HTTPGet          struct {
+			Path string `yaml:"path"`
+			Port int    `yaml:"port"`
+		} `yaml:"httpGet"`
+	}
+	var deployment struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct {
+						Name      string `yaml:"name"`
+						Readiness probe  `yaml:"readinessProbe"`
+						Liveness  probe  `yaml:"livenessProbe"`
+					} `yaml:"containers"`
+				} `yaml:"spec"`
+			} `yaml:"template"`
+		} `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal(data, &deployment); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, container := range deployment.Spec.Template.Spec.Containers {
+		if container.Name != "api" {
+			continue
+		}
+		found = true
+		for _, tc := range []struct {
+			name, path    string
+			p             probe
+			measured, max int
+		}{{"readiness", "/readyz", container.Readiness, 13, 15}, {"liveness", "/healthz", container.Liveness, 5, 10}} {
+			if tc.p.TimeoutSeconds < tc.measured || tc.p.TimeoutSeconds > tc.max {
+				t.Errorf("%s timeout=%ds cannot tolerate measured latency or exceeds dependency-failure bound [%d,%d]", tc.name, tc.p.TimeoutSeconds, tc.measured, tc.max)
+			}
+			threshold := tc.p.FailureThreshold
+			if threshold == 0 {
+				threshold = 3
+			}
+			if threshold < 1 || threshold > 3 {
+				t.Errorf("%s failure threshold must remain bounded: %d", tc.name, threshold)
+			}
+			if tc.p.HTTPGet.Path != tc.path || tc.p.HTTPGet.Port != 8080 {
+				t.Errorf("%s must retain dependency-aware endpoint: %#v", tc.name, tc.p.HTTPGet)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("API container absent")
+	}
+}
