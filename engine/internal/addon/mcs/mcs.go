@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -426,8 +428,33 @@ func requireGateway(ctx context.Context, config addon.AddonConfig) error {
 
 const hubClusterID = "hub"
 
+// Config keeps the HTTPS URL; the provider broker server field expects host[:port].
+func brokerServerFromURL(raw string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid brokerURL: cannot parse HTTPS URL")
+	}
+	if parsed.Scheme != "https" || parsed.Host == "" || parsed.Hostname() == "" || parsed.Opaque != "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(raw, "#") || (parsed.Path != "" && parsed.Path != "/") || parsed.RawPath != "" {
+		return "", fmt.Errorf("invalid brokerURL: expected HTTPS URL with a host and optional port, without userinfo, query, fragment or non-root path")
+	}
+	if strings.HasSuffix(parsed.Host, ":") {
+		return "", fmt.Errorf("invalid brokerURL: empty port")
+	}
+	if port := parsed.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("invalid brokerURL: port must be between 1 and 65535")
+		}
+	}
+	return parsed.Host, nil
+}
+
 func installOperator(ctx context.Context, config addon.AddonConfig, clusterID string, getHelmClient func(string) (helm.HelmClient, error)) error {
 	brokerURL, brokerToken := config.Config["brokerURL"], config.Config["brokerToken"]
+	brokerServer, err := brokerServerFromURL(brokerURL)
+	if err != nil {
+		return err
+	}
 	brokerCA, brokerNS := config.Config["brokerCA"], config.Config["brokerNamespace"]
 	if err := addon.EnsureOwnedNamespace(ctx, config, "submariner", "submariner-operator"); err != nil {
 		return err
@@ -453,7 +480,7 @@ func installOperator(ctx context.Context, config addon.AddonConfig, clusterID st
 	// Note: submariner-operator chart expects CA in base64-encoded format
 	values := map[string]interface{}{
 		"broker": map[string]interface{}{
-			"server":    brokerURL,
+			"server":    brokerServer,
 			"token":     brokerToken,
 			"namespace": brokerNS,
 			"ca":        brokerCA,
@@ -492,7 +519,7 @@ func installOperator(ctx context.Context, config addon.AddonConfig, clusterID st
 		return fmt.Errorf("broker chart values must be an object")
 	}
 	sub["clusterId"] = clusterID
-	broker["server"] = brokerURL
+	broker["server"] = brokerServer
 
 	_, err = helmClient.InstallOrUpgrade("submariner", chartURL, values)
 	if err != nil {

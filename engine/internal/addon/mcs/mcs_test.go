@@ -620,7 +620,7 @@ func TestAgentController_Reconcile_WithMockHelm(t *testing.T) {
 
 	// Verify values contain broker info
 	broker := call.Values["broker"].(map[string]interface{})
-	assert.Equal(t, "https://broker.example.com", broker["server"])
+	assert.Equal(t, "broker.example.com", broker["server"])
 	assert.Equal(t, "test-token", broker["token"])
 
 	// Verify submariner config
@@ -894,7 +894,7 @@ func TestManagerInstallsHubMemberWithInternalBroker(t *testing.T) {
 	member := hc.InstallOrUpgradeCalls[1]
 	require.Equal(t, "submariner", member.ReleaseName)
 	require.Equal(t, "hub", member.Values["submariner"].(map[string]interface{})["clusterId"])
-	require.Equal(t, "https://kubernetes.default.svc:443", member.Values["broker"].(map[string]interface{})["server"])
+	require.Equal(t, "kubernetes.default.svc:443", member.Values["broker"].(map[string]interface{})["server"])
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: "edge"}, cluster))
 	require.Equal(t, "https://external-hub:6443", cluster.Spec.Addons[0].Config["brokerURL"])
 }
@@ -990,7 +990,7 @@ func TestHubMemberIdentityCannotBeOverriddenByChartValues(t *testing.T) {
 	member := hc.InstallOrUpgradeCalls[1]
 	require.Equal(t, "hub", member.Values["submariner"].(map[string]interface{})["clusterId"])
 	require.Equal(t, "libreswan", member.Values["submariner"].(map[string]interface{})["cableDriver"])
-	require.Equal(t, "https://kubernetes.default.svc:443", member.Values["broker"].(map[string]interface{})["server"])
+	require.Equal(t, "kubernetes.default.svc:443", member.Values["broker"].(map[string]interface{})["server"])
 }
 
 func TestReservedHubIDRejectedBeforeInstallation(t *testing.T) {
@@ -1011,6 +1011,41 @@ func TestReservedHubIDRejectedBeforeInstallation(t *testing.T) {
 			}
 			require.ErrorIs(t, err, addon.ErrPrerequisitesNotMet)
 			require.ErrorContains(t, err, "reserved Hub cluster ID")
+			require.Empty(t, hc.InstallOrUpgradeCalls)
+			ns := &corev1.NamespaceList{}
+			require.NoError(t, cli.List(context.Background(), ns))
+			require.Empty(t, ns.Items)
+		})
+	}
+}
+
+func TestOperatorChartBrokerServerUsesHTTPSURLHost(t *testing.T) {
+	for _, tc := range [][2]string{{"https://kubernetes.default.svc:443", "kubernetes.default.svc:443"}, {"https://external-hub:6443", "external-hub:6443"}, {"https://external-hub/", "external-hub"}, {"https://[2001:db8::1]:6443/", "[2001:db8::1]:6443"}} {
+		endpoint := tc[0]
+		t.Run(endpoint, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+			hc := helm.NewMockClient()
+			cfg := addon.AddonConfig{Client: cli, Config: map[string]string{"brokerURL": endpoint, "brokerToken": "token"}}
+			require.NoError(t, installOperator(context.Background(), cfg, "edge", func(string) (helm.HelmClient, error) { return hc, nil }))
+			require.Len(t, hc.InstallOrUpgradeCalls, 1)
+			want := tc[1]
+			require.Equal(t, want, hc.InstallOrUpgradeCalls[0].Values["broker"].(map[string]interface{})["server"])
+			require.Equal(t, endpoint, cfg.Config["brokerURL"])
+		})
+	}
+}
+
+func TestOperatorRejectsInvalidBrokerURLBeforeSideEffects(t *testing.T) {
+	for _, endpoint := range []string{"", "hub:6443", "http://hub:6443", "https://", "https://user:password@hub:6443", "https://hub:6443/path", "https://hub:6443?query=yes", "https://hub:6443?", "https://hub:6443#fragment", "https://hub:6443#", "https://hub:", "https://hub:70000"} {
+		t.Run(endpoint, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+			hc := helm.NewMockClient()
+			err := installOperator(context.Background(), addon.AddonConfig{Client: cli, Config: map[string]string{"brokerURL": endpoint, "brokerToken": "token"}}, "edge", func(string) (helm.HelmClient, error) { return hc, nil })
+			require.ErrorContains(t, err, "brokerURL")
 			require.Empty(t, hc.InstallOrUpgradeCalls)
 			ns := &corev1.NamespaceList{}
 			require.NoError(t, cli.List(context.Background(), ns))
