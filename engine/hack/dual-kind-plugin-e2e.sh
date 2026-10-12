@@ -197,10 +197,27 @@ wait_for_edge() {
 }
 
 set_all_addons() {
+  local context values_config_map="kumquat-e2e-submariner-values"
+  # Kind's gateway networking uses the supported vxlan cable driver.
+  for context in "$HUB_CONTEXT" "$EDGE_CONTEXT"; do
+    kubectl --context "$context" -n "$NAMESPACE" apply -f - <<EOF >/dev/null
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${values_config_map}
+  namespace: ${NAMESPACE}
+  labels:
+    io.kumquat.e2e.owner: ${OWNER_VALUE}
+data:
+  values.yaml: |
+    submariner:
+      cableDriver: vxlan
+EOF
+  done
   # These task-owned Kind fixtures each have one node; production never selects gateways.
   kubectl --context "$HUB_CONTEXT" label node "${HUB_CLUSTER}-control-plane" submariner.io/gateway=true --overwrite >/dev/null
   kubectl --context "$EDGE_CONTEXT" label node "${EDGE_CLUSTER}-control-plane" submariner.io/gateway=true --overwrite >/dev/null
-  kubectl --context "$HUB_CONTEXT" patch managedcluster edge --type=merge -p "{\"spec\":{\"addons\":[{\"name\":\"mcs-lighthouse\",\"enabled\":true,\"config\":{\"brokerURL\":\"https://${HUB_CLUSTER}-control-plane:6443\"}},{\"name\":\"kruise-rollout\",\"enabled\":true},{\"name\":\"victoriametrics\",\"enabled\":true}]}}" >/dev/null
+  kubectl --context "$HUB_CONTEXT" patch managedcluster edge --type=merge -p "{\"spec\":{\"addons\":[{\"name\":\"mcs-lighthouse\",\"enabled\":true,\"config\":{\"brokerURL\":\"https://${HUB_CLUSTER}-control-plane:6443\",\"submarinerValuesConfigMap\":\"${values_config_map}\",\"submarinerValuesNamespace\":\"${NAMESPACE}\"}},{\"name\":\"kruise-rollout\",\"enabled\":true},{\"name\":\"victoriametrics\",\"enabled\":true}]}}" >/dev/null
 }
 
 addon_state() {
