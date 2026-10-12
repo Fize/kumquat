@@ -195,6 +195,14 @@ rules:
   - create
   - update
   - patch
+# Observe and delete discovery CRs while the native operator is still alive.
+- apiGroups:
+  - submariner.io
+  resources:
+  - servicediscoveries
+  verbs:
+  - get
+  - delete
 # Submariner's Helm chart creates the member custom resource directly.
 - apiGroups:
   - submariner.io

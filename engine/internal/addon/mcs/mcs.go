@@ -19,7 +19,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -768,6 +770,9 @@ func (c *AgentController) Cleanup(ctx context.Context, config addon.AddonConfig)
 }
 
 func cleanupOperator(ctx context.Context, config addon.AddonConfig, getHelmClient func(string) (helm.HelmClient, error)) error {
+	if err := cleanupMemberCRs(ctx, config); err != nil {
+		return err
+	}
 	hc, err := getHelmClient("submariner-operator")
 	if err != nil {
 		return err
@@ -810,4 +815,66 @@ func cleanupOperator(ctx context.Context, config addon.AddonConfig, getHelmClien
 		return err
 	}
 	return nil
+}
+
+// Keep the operator alive while native finalizers clean discovery and member resources.
+func cleanupMemberCRs(ctx context.Context, config addon.AddonConfig) error {
+	reader := config.APIReader
+	if reader == nil {
+		reader = config.Client
+	}
+	if reader == nil {
+		return fmt.Errorf("MCS member cleanup reader unavailable")
+	}
+	ns := &corev1.Namespace{}
+	if err := reader.Get(ctx, client.ObjectKey{Name: "submariner-operator"}, ns); k8serrors.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("read MCS member namespace ownership: %w", err)
+	}
+	if ns.Annotations[addon.OwnershipKey] != "submariner" {
+		return nil
+	}
+	if config.Client == nil {
+		return fmt.Errorf("MCS member cleanup writer unavailable")
+	}
+	namespaceUID := ns.UID
+	var errs []error
+	// Discovery goes first so its controller can still consult the Submariner object.
+	for _, target := range [][2]string{{"ServiceDiscovery", "service-discovery"}, {"Submariner", "submariner"}} {
+		obj := &unstructured.Unstructured{}
+		obj.SetAPIVersion("submariner.io/v1alpha1")
+		obj.SetKind(target[0])
+		obj.SetName(target[1])
+		obj.SetNamespace("submariner-operator")
+		key := client.ObjectKeyFromObject(obj)
+		readErr := reader.Get(ctx, key, obj)
+		if readErr != nil && !k8serrors.IsNotFound(readErr) && !meta.IsNoMatchError(readErr) {
+			errs = append(errs, fmt.Errorf("read MCS %s: %w", target[0], readErr))
+		}
+		verified := &corev1.Namespace{}
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(ns), verified); err != nil {
+			errs = append(errs, fmt.Errorf("revalidate MCS member namespace before %s cleanup: %w", target[0], err))
+			break
+		}
+		if verified.UID != namespaceUID || verified.Annotations[addon.OwnershipKey] != "submariner" {
+			errs = append(errs, fmt.Errorf("MCS member namespace identity changed; cleanup pending"))
+			break
+		}
+		if readErr != nil {
+			continue
+		}
+		uid := obj.GetUID()
+		if err := config.Client.Delete(ctx, obj, &client.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil && !k8serrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+			errs = append(errs, fmt.Errorf("delete MCS %s: %w", target[0], err))
+		}
+		observed := &unstructured.Unstructured{}
+		observed.SetGroupVersionKind(obj.GroupVersionKind())
+		if err := reader.Get(ctx, key, observed); err == nil {
+			errs = append(errs, fmt.Errorf("MCS member cleanup pending: %s still exists", target[0]))
+		} else if !k8serrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+			errs = append(errs, fmt.Errorf("observe MCS %s deletion: %w", target[0], err))
+		}
+	}
+	return utilerrors.NewAggregate(errs)
 }

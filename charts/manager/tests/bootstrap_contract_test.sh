@@ -90,6 +90,7 @@ function require_grants(group,resource,operations,    n,expected,i) {
 }
 END {
   check_rule()
+  require_grants("submariner.io", "servicediscoveries", "get delete")
   require_grants("submariner.io", "submariners", "get list watch create update patch delete")
   require_grants("", "nodes", "get list watch")
   split("create update patch delete deletecollection", nodeWrites, " ")

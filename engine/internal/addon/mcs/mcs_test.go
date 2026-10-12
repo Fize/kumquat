@@ -17,7 +17,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -1050,6 +1052,280 @@ func TestOperatorRejectsInvalidBrokerURLBeforeSideEffects(t *testing.T) {
 			ns := &corev1.NamespaceList{}
 			require.NoError(t, cli.List(context.Background(), ns))
 			require.Empty(t, ns.Items)
+		})
+	}
+}
+
+func TestMemberCleanupWaitsForNativeCRFinalizers(t *testing.T) {
+	for _, manager := range []bool{false, true} {
+		t.Run(fmt.Sprint(manager), func(t *testing.T) {
+			ctx := context.Background()
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			submarine := nativeMemberCR("Submariner", "submariner")
+			discovery := nativeMemberCR("ServiceDiscovery", "service-discovery")
+			submarine.SetFinalizers([]string{"controllers.submariner.io/cleanup"})
+			discovery.SetFinalizers([]string{"controllers.submariner.io/cleanup"})
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "submariner-operator", UID: "member-ns", Annotations: map[string]string{addon.OwnershipKey: "submariner"}}}
+			role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}}
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, role, submarine, discovery).Build()
+			hc := helm.NewMockClient()
+			var controller interface {
+				Cleanup(context.Context, addon.AddonConfig) error
+			}
+			if manager {
+				controller = &ManagerController{helmClient: hc}
+			} else {
+				controller = &AgentController{helmClient: hc}
+			}
+			cfg := addon.AddonConfig{Client: cli, APIReader: cli}
+			require.ErrorContains(t, controller.Cleanup(ctx, cfg), "pending")
+			require.Empty(t, hc.UninstallCalls)
+			for _, obj := range []*unstructured.Unstructured{discovery, submarine} {
+				require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+				require.NotNil(t, obj.GetDeletionTimestamp())
+				obj.SetFinalizers(nil)
+				require.NoError(t, cli.Update(ctx, obj))
+			}
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(ns), ns))
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(role), role))
+			require.NoError(t, controller.Cleanup(ctx, cfg))
+			require.Equal(t, []string{"submariner"}, hc.UninstallCalls)
+		})
+	}
+}
+
+func nativeMemberCR(kind, name string) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion("submariner.io/v1alpha1")
+	obj.SetKind(kind)
+	obj.SetName(name)
+	obj.SetNamespace("submariner-operator")
+	obj.SetUID(types.UID(name + "-uid"))
+	return obj
+}
+
+func TestMemberCleanupAggregatesDeleteFailuresBeforeUninstall(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "submariner-operator", Annotations: map[string]string{addon.OwnershipKey: "submariner"}}}
+	calls := []string{}
+	cli := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, nativeMemberCR("Submariner", "submariner"), nativeMemberCR("ServiceDiscovery", "service-discovery")).Build(), interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		if _, ok := obj.(*unstructured.Unstructured); ok {
+			calls = append(calls, obj.GetName())
+			return fmt.Errorf("denied %s", obj.GetName())
+		}
+		return c.Delete(ctx, obj, opts...)
+	}})
+	hc := helm.NewMockClient()
+	err := (&AgentController{helmClient: hc}).Cleanup(ctx, addon.AddonConfig{Client: cli, APIReader: cli})
+	require.ErrorContains(t, err, "denied service-discovery")
+	require.ErrorContains(t, err, "denied submariner")
+	require.Equal(t, []string{"service-discovery", "submariner"}, calls)
+	require.Empty(t, hc.UninstallCalls)
+}
+
+func TestMemberCleanupForeignNamespacePreservesNativeCRs(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "submariner-operator", Annotations: map[string]string{addon.OwnershipKey: "foreign"}}}
+	submarine := nativeMemberCR("Submariner", "submariner")
+	discovery := nativeMemberCR("ServiceDiscovery", "service-discovery")
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, submarine, discovery).Build()
+	hc := helm.NewMockClient()
+	require.NoError(t, (&AgentController{helmClient: hc}).Cleanup(ctx, addon.AddonConfig{Client: cli, APIReader: cli}))
+	require.Empty(t, hc.UninstallCalls)
+	for _, obj := range []client.Object{ns, submarine, discovery} {
+		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+	}
+}
+
+func TestMemberCleanupAuthoritativeObservationBlocksUninstall(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "submariner-operator", Annotations: map[string]string{addon.OwnershipKey: "submariner"}}}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, nativeMemberCR("Submariner", "submariner"), nativeMemberCR("ServiceDiscovery", "service-discovery")).Build()
+	hc := helm.NewMockClient()
+	require.ErrorContains(t, (&ManagerController{helmClient: hc}).Cleanup(ctx, addon.AddonConfig{Client: cli, APIReader: reader}), "pending")
+	require.Empty(t, hc.UninstallCalls)
+}
+
+func TestMemberCleanupUIDRacePreservesReplacement(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "submariner-operator", Annotations: map[string]string{addon.OwnershipKey: "submariner"}}}
+	discovery := nativeMemberCR("ServiceDiscovery", "service-discovery")
+	submarine := nativeMemberCR("Submariner", "submariner")
+	deletes := []string{}
+	cli := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, discovery, submarine).Build(), interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		deletes = append(deletes, obj.GetName())
+		options := &client.DeleteOptions{}
+		for _, opt := range opts {
+			opt.ApplyToDelete(options)
+		}
+		require.NotNil(t, options.Preconditions)
+		require.Equal(t, obj.GetUID(), *options.Preconditions.UID)
+		if obj.GetName() == "service-discovery" {
+			require.NoError(t, c.Delete(ctx, obj))
+			replacement := discovery.DeepCopy()
+			replacement.SetResourceVersion("")
+			replacement.SetUID("replacement")
+			require.NoError(t, c.Create(ctx, replacement))
+			return apierrors.NewConflict(schema.GroupResource{Group: "submariner.io", Resource: "servicediscoveries"}, obj.GetName(), fmt.Errorf("UID changed"))
+		}
+		return c.Delete(ctx, obj, opts...)
+	}})
+	hc := helm.NewMockClient()
+	require.ErrorContains(t, (&AgentController{helmClient: hc}).Cleanup(ctx, addon.AddonConfig{Client: cli, APIReader: cli}), "UID changed")
+	require.Empty(t, hc.UninstallCalls)
+	require.Equal(t, []string{"service-discovery", "submariner"}, deletes)
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(discovery), discovery))
+	require.Equal(t, types.UID("replacement"), discovery.GetUID())
+}
+
+func TestMemberCleanupMissingCRDAndObservationFailures(t *testing.T) {
+	for _, mode := range []string{"no-match", "delete-no-match", "observation-error"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "submariner-operator", Annotations: map[string]string{addon.OwnershipKey: "submariner"}}}
+			builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns)
+			if mode == "observation-error" {
+				builder = builder.WithObjects(nativeMemberCR("Submariner", "submariner"), nativeMemberCR("ServiceDiscovery", "service-discovery"))
+			}
+			cli := builder.Build()
+			gets := map[string]int{}
+			noMatch := func(obj client.Object) error {
+				return &meta.NoKindMatchError{GroupKind: obj.GetObjectKind().GroupVersionKind().GroupKind(), SearchedVersions: []string{"v1alpha1"}}
+			}
+			wrapped := interceptor.NewClient(cli, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if u, ok := obj.(*unstructured.Unstructured); ok {
+						gets[key.Name]++
+						if mode == "no-match" {
+							return noMatch(u)
+						}
+						if mode == "delete-no-match" {
+							if gets[key.Name] == 1 {
+								u.Object = nativeMemberCR(u.GetKind(), key.Name).Object
+								return nil
+							}
+							return noMatch(u)
+						}
+						if gets[key.Name] > 1 {
+							return fmt.Errorf("observation unavailable %s", key.Name)
+						}
+					}
+					return c.Get(ctx, key, obj, opts...)
+				}, Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if _, ok := obj.(*unstructured.Unstructured); ok && mode == "delete-no-match" {
+						return noMatch(obj)
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+			hc := helm.NewMockClient()
+			err := (&AgentController{helmClient: hc}).Cleanup(ctx, addon.AddonConfig{Client: wrapped, APIReader: wrapped})
+			if mode == "observation-error" {
+				require.ErrorContains(t, err, "observation unavailable submariner")
+				require.ErrorContains(t, err, "observation unavailable service-discovery")
+				require.Empty(t, hc.UninstallCalls)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, []string{"submariner"}, hc.UninstallCalls)
+			}
+		})
+	}
+}
+
+func TestMemberCleanupNamespaceReplacementPreservesForeignCR(t *testing.T) {
+	for _, scenario := range []struct {
+		afterFirst bool
+		owner      string
+	}{{false, "foreign"}, {false, "submariner"}, {true, "foreign"}, {true, "submariner"}} {
+		t.Run(fmt.Sprint(scenario), func(t *testing.T) {
+			afterFirst := scenario.afterFirst
+			ctx := context.Background()
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "submariner-operator", UID: "original-ns", Annotations: map[string]string{addon.OwnershipKey: "submariner"}}}
+			submarine := nativeMemberCR("Submariner", "submariner")
+			discovery := nativeMemberCR("ServiceDiscovery", "service-discovery")
+			replaced := false
+			deleted := []string{}
+			cli := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, submarine, discovery).Build(), interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if u, ok := obj.(*unstructured.Unstructured); ok && !replaced && ((!afterFirst && u.GetKind() == "ServiceDiscovery") || (afterFirst && u.GetKind() == "Submariner")) {
+						require.NoError(t, c.Delete(ctx, ns))
+						replacement := ns.DeepCopy()
+						replacement.ResourceVersion = ""
+						replacement.UID = "replacement-ns"
+						replacement.Annotations[addon.OwnershipKey] = scenario.owner
+						require.NoError(t, c.Create(ctx, replacement))
+						require.NoError(t, c.Delete(ctx, u))
+						foreignCR := nativeMemberCR(u.GetKind(), key.Name)
+						foreignCR.SetUID(types.UID("foreign-" + key.Name))
+						require.NoError(t, c.Create(ctx, foreignCR))
+						replaced = true
+					}
+					return c.Get(ctx, key, obj, opts...)
+				}, Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if _, ok := obj.(*unstructured.Unstructured); ok {
+						deleted = append(deleted, obj.GetName())
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+			hc := helm.NewMockClient()
+			err := (&AgentController{helmClient: hc}).Cleanup(ctx, addon.AddonConfig{Client: cli, APIReader: cli})
+			require.ErrorContains(t, err, "namespace")
+			require.Empty(t, hc.UninstallCalls)
+			if afterFirst {
+				require.Equal(t, []string{"service-discovery"}, deleted)
+			} else {
+				require.Empty(t, deleted)
+			}
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(submarine), submarine))
+		})
+	}
+}
+
+func TestMemberCleanupNamespaceRevalidationFailureBlocksDeletion(t *testing.T) {
+	for _, missing := range []bool{true, false} {
+		t.Run(fmt.Sprint(missing), func(t *testing.T) {
+			ctx := context.Background()
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "submariner-operator", UID: "owned-ns", Annotations: map[string]string{addon.OwnershipKey: "submariner"}}}
+			reads := 0
+			cli := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, nativeMemberCR("Submariner", "submariner"), nativeMemberCR("ServiceDiscovery", "service-discovery")).Build(), interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*corev1.Namespace); ok {
+						reads++
+						if reads > 1 {
+							if missing {
+								return apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, key.Name)
+							}
+							return fmt.Errorf("namespace reader unavailable")
+						}
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+				Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+					t.Fatal("failed namespace proof must block every deletion")
+					return nil
+				},
+			})
+			hc := helm.NewMockClient()
+			err := (&ManagerController{helmClient: hc}).Cleanup(ctx, addon.AddonConfig{Client: cli, APIReader: cli})
+			require.ErrorContains(t, err, "revalidate MCS member namespace")
+			require.Empty(t, hc.UninstallCalls)
 		})
 	}
 }
