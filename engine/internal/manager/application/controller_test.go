@@ -17,9 +17,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/rest"
@@ -190,6 +192,121 @@ func TestConfigureWorkloadPreservesExplicitFields(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "explicit-headless", actual)
 	})
+}
+
+func TestApplicationDeletionWaitsForRolloutCleanup(t *testing.T) {
+	ctx := context.Background()
+	scheme := setupScheme()
+	app := &appsv1alpha1.Application{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "deleting-app", Namespace: "default", Finalizers: []string{ApplicationFinalizer},
+			DeletionTimestamp: &metav1.Time{Time: metav1.Now().Time},
+		},
+		Spec: appsv1alpha1.ApplicationSpec{
+			Workload:   appsv1alpha1.WorkloadGVK{APIVersion: "apps/v1", Kind: "Deployment"},
+			Resiliency: &appsv1alpha1.ResiliencyPolicy{},
+			// An older Rollout must be cleaned even without a current strategy.
+		},
+		Status: appsv1alpha1.ApplicationStatus{AppliedClusters: []string{"blocked", "allowed"}},
+	}
+	objects := []client.Object{app}
+	for _, name := range app.Status.AppliedClusters {
+		objects = append(objects, &clusterv1alpha1.ManagedCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: clusterv1alpha1.ManagedClusterSpec{
+				ConnectionMode: clusterv1alpha1.ClusterConnectionModeHub,
+				APIServer:      "https://localhost:6443", SecretRef: &corev1.LocalObjectReference{Name: name},
+			},
+		}, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "kumquat-system"},
+			Data:       map[string][]byte{"token": []byte(name)},
+		})
+	}
+	hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(app).Build()
+	clients := map[string]client.Client{}
+	for _, name := range app.Status.AppliedClusters {
+		rollout := NewRolloutBuilder().BuildEmptyRollout(app)
+		if name == "blocked" {
+			rollout.SetFinalizers([]string{"rollouts.kruise.io/finalizer"})
+		}
+		clients[name] = fake.NewClientBuilder().WithScheme(scheme).WithObjects(rollout,
+			&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace}},
+			&policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace}},
+		).Build()
+	}
+	manager := cluster.NewClientManager(hub, nil, "kumquat-system")
+	manager.ClientCreator = func(config *rest.Config, _ client.Options) (client.Client, error) {
+		return clients[config.BearerToken], nil
+	}
+	r := &ApplicationReconciler{
+		Client: hub, Scheme: scheme, ClientManager: manager,
+		RolloutCoordinator: NewRolloutCoordinator(&mockClientManager{clients: clients}),
+	}
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)}
+	_, err := r.Reconcile(ctx, request)
+	require.ErrorContains(t, err, "still exists")
+	retained := &appsv1alpha1.Application{}
+	require.NoError(t, hub.Get(ctx, request.NamespacedName, retained))
+	assert.Contains(t, retained.Finalizers, ApplicationFinalizer)
+	for _, cli := range clients {
+		assert.True(t, errors.IsNotFound(cli.Get(ctx, request.NamespacedName, &appsv1.Deployment{})))
+		assert.True(t, errors.IsNotFound(cli.Get(ctx, request.NamespacedName, &policyv1.PodDisruptionBudget{})))
+	}
+	rollout := NewRolloutBuilder().BuildEmptyRollout(app)
+	assert.True(t, errors.IsNotFound(clients["allowed"].Get(ctx, request.NamespacedName, rollout.DeepCopy())))
+	require.NoError(t, clients["blocked"].Get(ctx, request.NamespacedName, rollout))
+	require.False(t, rollout.GetDeletionTimestamp().IsZero())
+	rollout.SetFinalizers(nil)
+	require.NoError(t, clients["blocked"].Update(ctx, rollout))
+	_, err = r.Reconcile(ctx, request)
+	require.NoError(t, err)
+	assert.True(t, errors.IsNotFound(hub.Get(ctx, request.NamespacedName, &appsv1alpha1.Application{})))
+}
+
+func TestApplicationDeletionWithoutRolloutRESTMapping(t *testing.T) {
+	ctx := context.Background()
+	scheme := setupScheme()
+	app := &appsv1alpha1.Application{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "plain-app", Namespace: "default", Finalizers: []string{ApplicationFinalizer},
+			DeletionTimestamp: &metav1.Time{Time: metav1.Now().Time},
+		},
+		Spec:   appsv1alpha1.ApplicationSpec{Workload: appsv1alpha1.WorkloadGVK{APIVersion: "apps/v1", Kind: "Deployment"}},
+		Status: appsv1alpha1.ApplicationStatus{AppliedClusters: []string{"plain-cluster"}},
+	}
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{appsv1.SchemeGroupVersion})
+	mapper.Add(appsv1.SchemeGroupVersion.WithKind("Deployment"), meta.RESTScopeNamespace)
+	edge := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).
+		WithObjects(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace}}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if obj.GetObjectKind().GroupVersionKind().Kind == "Rollout" {
+					_, err := c.RESTMapper().RESTMapping(obj.GetObjectKind().GroupVersionKind().GroupKind())
+					return err
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if obj.GetObjectKind().GroupVersionKind().Kind == "Rollout" {
+					_, err := c.RESTMapper().RESTMapping(obj.GetObjectKind().GroupVersionKind().GroupKind())
+					return err
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+	hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app,
+		&clusterv1alpha1.ManagedCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "plain-cluster"},
+			Spec:       clusterv1alpha1.ManagedClusterSpec{ConnectionMode: clusterv1alpha1.ClusterConnectionModeHub, APIServer: "https://localhost:6443", SecretRef: &corev1.LocalObjectReference{Name: "plain-secret"}},
+		}, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "plain-secret", Namespace: "kumquat-system"}, Data: map[string][]byte{"token": []byte("test")}},
+	).WithStatusSubresource(app).Build()
+	manager := cluster.NewClientManager(hub, nil, "kumquat-system")
+	manager.ClientCreator = func(*rest.Config, client.Options) (client.Client, error) { return edge, nil }
+	r := &ApplicationReconciler{Client: hub, Scheme: scheme, ClientManager: manager, RolloutCoordinator: NewRolloutCoordinator(manager)}
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+	require.NoError(t, err)
+	assert.True(t, errors.IsNotFound(hub.Get(ctx, client.ObjectKeyFromObject(app), &appsv1alpha1.Application{})))
+	assert.True(t, errors.IsNotFound(edge.Get(ctx, client.ObjectKeyFromObject(app), &appsv1.Deployment{})))
 }
 
 func TestConfigureImmutablePodIdentityExcludesMutableOwnership(t *testing.T) {
@@ -454,9 +571,10 @@ func TestApplicationReconciler_Reconcile_EdgeCases(t *testing.T) {
 			}
 
 			r := &ApplicationReconciler{
-				Client:        cl,
-				Scheme:        scheme,
-				ClientManager: cm,
+				Client:             cl,
+				Scheme:             scheme,
+				ClientManager:      cm,
+				RolloutCoordinator: NewRolloutCoordinator(cm),
 			}
 
 			res, err := r.Reconcile(context.Background(), ctrl.Request{

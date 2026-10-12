@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/tools/record"
 
 	policyv1 "k8s.io/api/policy/v1"
@@ -387,9 +388,12 @@ func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1
 		}
 	}
 
+	if err := r.RolloutCoordinator.DeleteRollout(ctx, app, app.Status.AppliedClusters); err != nil {
+		errs = append(errs, err)
+	}
 	// 2. If any errors occurred, do NOT remove the finalizer to ensure retry.
 	if len(errs) > 0 {
-		return ctrl.Result{}, fmt.Errorf("failed to clean up resources on %d clusters, first error: %v", len(errs), errs[0])
+		return ctrl.Result{}, fmt.Errorf("failed to clean up application resources: %w", utilerrors.NewAggregate(errs))
 	}
 
 	controllerutil.RemoveFinalizer(app, ApplicationFinalizer)

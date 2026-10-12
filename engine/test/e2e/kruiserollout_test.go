@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -199,6 +200,21 @@ func testCrossClusterCanaryRollout(t *testing.T, env *TestEnvironment) {
 	require.NoError(t, err)
 	require.True(t, found, "Strategy should be set")
 	require.Contains(t, strategy, "canary", "Canary strategy should be set")
+
+	// Observe actual deletion rather than relying on deferred fixture cleanup.
+	require.NoError(t, c.Delete(ctx, app))
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 90*time.Second, true, func(ctx context.Context) (bool, error) {
+		applicationErr := c.Get(ctx, types.NamespacedName{Name: appName, Namespace: "default"}, &appsv1alpha1.Application{})
+		if applicationErr != nil && !apierrors.IsNotFound(applicationErr) {
+			return false, applicationErr
+		}
+		rolloutErr := c.Get(ctx, types.NamespacedName{Name: appName, Namespace: "default"}, rollout)
+		if rolloutErr != nil && !apierrors.IsNotFound(rolloutErr) {
+			return false, rolloutErr
+		}
+		return apierrors.IsNotFound(applicationErr) && apierrors.IsNotFound(rolloutErr), nil
+	})
+	require.NoError(t, err, "Application and its Rollout must both disappear")
 
 	t.Log("Cross-cluster canary rollout test passed!")
 }

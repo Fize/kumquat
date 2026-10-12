@@ -6,11 +6,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	typeUtil "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
@@ -18,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // mockClientManager is a mock implementation of clientManager for testing
@@ -585,8 +588,70 @@ func TestRolloutCoordinator_DeleteRollout_ClientError(t *testing.T) {
 	ctx := context.Background()
 	err := coordinator.DeleteRollout(ctx, app, []string{"cluster-a"})
 
-	// Should not error, just log and continue
-	assert.NoError(t, err)
+	assert.ErrorContains(t, err, "cluster-a")
+	assert.ErrorContains(t, err, "failed to get cluster client")
+}
+
+func TestRolloutCoordinator_DeleteRollout_ClientNotFoundDoesNotProveAbsence(t *testing.T) {
+	cm := &mockClientManager{err: errors.NewNotFound(schema.GroupResource{Resource: "managedclusters"}, "gone")}
+	app := &appsv1alpha1.Application{ObjectMeta: metav1.ObjectMeta{Name: "old-rollout", Namespace: "default"}}
+	err := NewRolloutCoordinator(cm).DeleteRollout(context.Background(), app, []string{"gone"})
+	require.ErrorContains(t, err, "rollout client")
+	assert.ErrorContains(t, err, "gone")
+}
+
+func TestRolloutCoordinator_DeleteRollout_PropagatesDeleteFailureAndContinues(t *testing.T) {
+	ctx := context.Background()
+	app := &appsv1alpha1.Application{ObjectMeta: metav1.ObjectMeta{Name: "cleanup-app", Namespace: "default"}}
+	rollout := NewRolloutBuilder().BuildEmptyRollout(app)
+	denied := fake.NewClientBuilder().WithScheme(setupTestScheme()).WithObjects(rollout.DeepCopy()).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+				return fmt.Errorf("rollout delete denied")
+			},
+		}).Build()
+	allowed := fake.NewClientBuilder().WithScheme(setupTestScheme()).WithObjects(rollout.DeepCopy()).Build()
+	coordinator := NewRolloutCoordinator(&mockClientManager{clients: map[string]client.Client{"denied": denied, "allowed": allowed}})
+	err := coordinator.DeleteRollout(ctx, app, []string{"denied", "missing-client", "allowed"})
+	require.ErrorContains(t, err, "rollout delete denied")
+	assert.ErrorContains(t, err, "denied")
+	assert.ErrorContains(t, err, "missing-client")
+	assert.True(t, errors.IsNotFound(allowed.Get(ctx, client.ObjectKeyFromObject(rollout), rollout.DeepCopy())), "later clusters must still be cleaned")
+}
+
+func TestRolloutCoordinator_DeleteRollout_WaitsForDisappearance(t *testing.T) {
+	ctx := context.Background()
+	app := &appsv1alpha1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "terminating-rollout", Namespace: "default"},
+		Spec:       appsv1alpha1.ApplicationSpec{RolloutStrategy: &appsv1alpha1.RolloutStrategy{Type: appsv1alpha1.RolloutTypeBlueGreen}},
+	}
+	rollout := NewRolloutBuilder().BuildEmptyRollout(app)
+	rollout.SetFinalizers([]string{"rollouts.kruise.io/finalizer"})
+	cli := fake.NewClientBuilder().WithScheme(setupTestScheme()).WithObjects(rollout).Build()
+	coordinator := NewRolloutCoordinator(&mockClientManager{clients: map[string]client.Client{"edge": cli}})
+	require.ErrorContains(t, coordinator.DeleteRollout(ctx, app, []string{"edge"}), "still exists")
+	live := rollout.DeepCopy()
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(rollout), live))
+	require.False(t, live.GetDeletionTimestamp().IsZero())
+	live.SetFinalizers(nil)
+	require.NoError(t, cli.Update(ctx, live))
+	require.NoError(t, coordinator.DeleteRollout(ctx, app, []string{"edge"}))
+	assert.True(t, errors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(rollout), rollout.DeepCopy())))
+}
+
+func TestRolloutCoordinator_DeleteRollout_PropagatesObservationFailure(t *testing.T) {
+	app := &appsv1alpha1.Application{ObjectMeta: metav1.ObjectMeta{Name: "observe-rollout", Namespace: "default"}}
+	rollout := NewRolloutBuilder().BuildEmptyRollout(app)
+	cli := fake.NewClientBuilder().WithScheme(setupTestScheme()).WithObjects(rollout).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+				return fmt.Errorf("post-delete read denied")
+			},
+		}).Build()
+	coordinator := NewRolloutCoordinator(&mockClientManager{clients: map[string]client.Client{"edge": cli}})
+	err := coordinator.DeleteRollout(context.Background(), app, []string{"edge"})
+	require.ErrorContains(t, err, "post-delete read denied")
+	assert.ErrorContains(t, err, "edge")
 }
 
 func TestRolloutCoordinator_DeleteRollout_NotFound(t *testing.T) {

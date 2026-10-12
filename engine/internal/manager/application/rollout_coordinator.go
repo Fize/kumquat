@@ -9,7 +9,9 @@ import (
 	"reflect"
 
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -197,24 +199,34 @@ func (c *RolloutCoordinator) applyRollout(ctx context.Context, cli client.Client
 
 func (c *RolloutCoordinator) DeleteRollout(ctx context.Context, app *appsv1alpha1.Application, clusters []string) error {
 	logger := log.FromContext(ctx)
+	var errs []error
 
 	for _, clusterName := range clusters {
 		targetClient, err := c.ClientManager.GetClient(ctx, clusterName)
 		if err != nil {
 			logger.Error(err, "Failed to get client for cluster during rollout deletion", "cluster", clusterName)
+			errs = append(errs, fmt.Errorf("cluster %s rollout client: %w", clusterName, err))
 			continue
 		}
 
 		rollout := c.Builder.BuildEmptyRollout(app)
-		if err := targetClient.Delete(ctx, rollout); err != nil && !errors.IsNotFound(err) {
+		if err := targetClient.Delete(ctx, rollout); err != nil && !errors.IsNotFound(err) && !meta.IsNoMatchError(err) {
 			logger.Error(err, "Failed to delete rollout", "cluster", clusterName)
+			errs = append(errs, fmt.Errorf("cluster %s delete rollout: %w", clusterName, err))
 			continue
 		}
 
+		if err := targetClient.Get(ctx, client.ObjectKeyFromObject(rollout), rollout); err == nil {
+			errs = append(errs, fmt.Errorf("cluster %s rollout still exists after delete", clusterName))
+			continue
+		} else if !errors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+			errs = append(errs, fmt.Errorf("cluster %s observe rollout deletion: %w", clusterName, err))
+			continue
+		}
 		logger.Info("Rollout deleted", "cluster", clusterName)
 	}
 
-	return nil
+	return utilerrors.NewAggregate(errs)
 }
 
 func getRolloutGVR() schema.GroupVersionResource {
