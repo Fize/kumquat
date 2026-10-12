@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 
@@ -122,6 +123,12 @@ func (c *ManagerController) getHelmClient(namespace string) (helm.HelmClient, er
 }
 
 func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonConfig) error {
+	if config.ClusterName == hubClusterID {
+		return fmt.Errorf("%w: cluster name %q conflicts with reserved Hub cluster ID", addon.ErrPrerequisitesNotMet, hubClusterID)
+	}
+	if err := requireGateway(ctx, config); err != nil {
+		return err
+	}
 	if err := addon.EnsureOwnedNamespace(ctx, config, "submariner-k8s-broker", BrokerNamespace); err != nil {
 		return err
 	}
@@ -139,9 +146,30 @@ func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonCon
 		c.mu.Unlock()
 	}
 
-	brokerInfo, err := c.getBrokerInfo(ctx, config.Config)
+	reader := config.APIReader
+	if reader == nil {
+		reader = config.Client
+	}
+	brokerInfo, err := readBrokerInfo(ctx, reader, config.Config)
 	if err != nil {
 		return fmt.Errorf("failed to get broker info: %v", err)
+	}
+
+	hubConfig := config
+	hubConfig.Config = make(map[string]string, len(config.Config)+4)
+	for k, v := range config.Config {
+		hubConfig.Config[k] = v
+	}
+	for k, v := range brokerInfo {
+		hubConfig.Config[k] = v
+	}
+	hubConfig.Config["brokerURL"] = "https://kubernetes.default.svc:443"
+	hubConfig.Config["brokerNamespace"] = BrokerNamespace
+	if hubConfig.Config["brokerToken"] == "" {
+		return fmt.Errorf("%w: broker token not ready", addon.ErrPrerequisitesNotMet)
+	}
+	if err := installOperator(ctx, hubConfig, hubClusterID, c.getHelmClient); err != nil {
+		return err
 	}
 
 	needUpdate := false
@@ -257,6 +285,13 @@ func (c *ManagerController) ensureBroker(ctx context.Context, config addon.Addon
 		return err
 	}
 
+	writer := config.Client
+	if writer == nil {
+		writer = c.mgrClient
+	}
+	if writer == nil {
+		return fmt.Errorf("MCS broker writer unavailable")
+	}
 	// Workaround: Ensure ServiceAccount and Secret exist (for K8s 1.24+ and/or broken chart)
 	saName := "submariner-k8s-broker-client"
 	sa := &corev1.ServiceAccount{
@@ -265,7 +300,7 @@ func (c *ManagerController) ensureBroker(ctx context.Context, config addon.Addon
 			Namespace: BrokerNamespace,
 		},
 	}
-	if err := c.mgrClient.Create(ctx, sa); err != nil {
+	if err := writer.Create(ctx, sa); err != nil {
 		if !k8serrors.IsAlreadyExists(err) {
 			return fmt.Errorf("failed to create ServiceAccount: %v", err)
 		}
@@ -282,7 +317,7 @@ func (c *ManagerController) ensureBroker(ctx context.Context, config addon.Addon
 		},
 		Type: corev1.SecretTypeServiceAccountToken,
 	}
-	if err := c.mgrClient.Create(ctx, secret); err != nil {
+	if err := writer.Create(ctx, secret); err != nil {
 		if !k8serrors.IsAlreadyExists(err) {
 			return fmt.Errorf("failed to create Secret: %v", err)
 		}
@@ -292,9 +327,16 @@ func (c *ManagerController) ensureBroker(ctx context.Context, config addon.Addon
 }
 
 func (c *ManagerController) getBrokerInfo(ctx context.Context, config map[string]string) (map[string]string, error) {
+	return readBrokerInfo(ctx, c.mgrClient, config)
+}
+
+func readBrokerInfo(ctx context.Context, reader client.Reader, config map[string]string) (map[string]string, error) {
+	if reader == nil {
+		return nil, fmt.Errorf("MCS broker reader unavailable")
+	}
 	// Read the Secret created by the Broker
 	secret := &corev1.Secret{}
-	err := c.mgrClient.Get(ctx, types.NamespacedName{Name: BrokerSecretName, Namespace: BrokerNamespace}, secret)
+	err := reader.Get(ctx, types.NamespacedName{Name: BrokerSecretName, Namespace: BrokerNamespace}, secret)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get broker secret %s/%s: %w", BrokerNamespace, BrokerSecretName, err)
 	}
@@ -335,32 +377,64 @@ func (c *AgentController) getHelmClient(namespace string) (helm.HelmClient, erro
 }
 
 func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfig) error {
+	if config.ClusterName == hubClusterID {
+		return fmt.Errorf("%w: cluster name %q conflicts with reserved Hub cluster ID", addon.ErrPrerequisitesNotMet, hubClusterID)
+	}
 	brokerURL := config.Config["brokerURL"]
 	brokerToken := config.Config["brokerToken"]
-	brokerCA := config.Config["brokerCA"]
-	brokerNS := config.Config["brokerNamespace"]
 
 	if brokerURL == "" || brokerToken == "" {
 		return fmt.Errorf("%w: brokerURL or brokerToken not configured", addon.ErrPrerequisitesNotMet)
 	}
-	if err := addon.EnsureOwnedNamespace(ctx, config, "submariner", "submariner-operator"); err != nil {
+
+	if err := requireGateway(ctx, config); err != nil {
 		return err
 	}
-
-	// The Submariner operator creates and updates Lighthouse CRDs during startup.
-	// Its chart does not bind that narrow permission itself, so install an
-	// opt-in-only binding before creating the operator pod. This is deliberately
-	// limited to CRD lifecycle operations and the chart's operator ServiceAccount.
-	if err := c.ensureOperatorCRDRBAC(ctx, config); err != nil {
-		return fmt.Errorf("failed to prepare submariner operator RBAC: %w", err)
-	}
-
 	if c.hasSubmarinerConfigChanged(config.Config) {
 		c.mu.Lock()
 		c.lastSubmarinerConfig = nil
 		c.mu.Unlock()
 	}
 
+	if err := installOperator(ctx, config, config.ClusterName, c.getHelmClient); err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	c.cleanupInProgress = false
+	c.mu.Unlock()
+	return nil
+}
+
+func requireGateway(ctx context.Context, config addon.AddonConfig) error {
+	reader := config.APIReader
+	if reader == nil {
+		reader = config.Client
+	}
+	if reader == nil {
+		return fmt.Errorf("MCS gateway reader unavailable")
+	}
+	nodes := &corev1.NodeList{}
+	if err := reader.List(ctx, nodes, client.MatchingLabels{"submariner.io/gateway": "true"}); err != nil {
+		return fmt.Errorf("list MCS gateway nodes: %w", err)
+	}
+	if len(nodes.Items) == 0 {
+		return fmt.Errorf("%w: at least one Node must be explicitly labeled submariner.io/gateway=true", addon.ErrPrerequisitesNotMet)
+	}
+	return nil
+}
+
+const hubClusterID = "hub"
+
+func installOperator(ctx context.Context, config addon.AddonConfig, clusterID string, getHelmClient func(string) (helm.HelmClient, error)) error {
+	brokerURL, brokerToken := config.Config["brokerURL"], config.Config["brokerToken"]
+	brokerCA, brokerNS := config.Config["brokerCA"], config.Config["brokerNamespace"]
+	if err := addon.EnsureOwnedNamespace(ctx, config, "submariner", "submariner-operator"); err != nil {
+		return err
+	}
+	if err := ensureOperatorCRDRBAC(ctx, config); err != nil {
+		return fmt.Errorf("failed to prepare submariner operator RBAC: %w", err)
+	}
 	chartURL, err := resolveChartURL(chartURLConfig{
 		URL:          config.Config[ConfigSubmarinerChartURL],
 		RepoURL:      firstNonEmpty(config.Config[ConfigSubmarinerChartRepoURL], os.Getenv(EnvSubmarinerChart), defaultRepoURL),
@@ -371,7 +445,7 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 		return err
 	}
 
-	helmClient, err := c.getHelmClient("submariner-operator")
+	helmClient, err := getHelmClient("submariner-operator")
 	if err != nil {
 		return err
 	}
@@ -385,7 +459,7 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 			"ca":        brokerCA,
 		},
 		"submariner": map[string]interface{}{
-			"clusterId":        config.ClusterName,
+			"clusterId":        clusterID,
 			"natEnabled":       false,
 			"serviceDiscovery": true,
 		},
@@ -408,20 +482,33 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 		values = mergeValues(values, extraValues)
 	}
 
+	// Membership identity and broker endpoint belong to Kumquat, not chart overrides.
+	sub, ok := values["submariner"].(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("submariner chart values must be an object")
+	}
+	broker, ok := values["broker"].(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("broker chart values must be an object")
+	}
+	sub["clusterId"] = clusterID
+	broker["server"] = brokerURL
+
 	_, err = helmClient.InstallOrUpgrade("submariner", chartURL, values)
 	if err != nil {
 		return fmt.Errorf("failed to install submariner agent: %v", err)
 	}
 
-	c.mu.Lock()
-	c.cleanupInProgress = false
-	c.mu.Unlock()
 	return nil
 }
 
 const submarinerOperatorCRDRBACName = "kumquat-mcs-submariner-operator-crds"
 
 func (c *AgentController) ensureOperatorCRDRBAC(ctx context.Context, config addon.AddonConfig) error {
+	return ensureOperatorCRDRBAC(ctx, config)
+}
+
+func ensureOperatorCRDRBAC(ctx context.Context, config addon.AddonConfig) error {
 	reader := config.APIReader
 	if reader == nil {
 		reader = config.Client
@@ -431,7 +518,7 @@ func (c *AgentController) ensureOperatorCRDRBAC(ctx context.Context, config addo
 	}
 	objects := []client.Object{
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner", "app.kubernetes.io/managed-by": "kumquat"}}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"apiextensions.k8s.io"}, Resources: []string{"customresourcedefinitions"}, Verbs: []string{"get", "list", "watch", "create", "update", "patch"}}}},
-		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner", "app.kubernetes.io/managed-by": "kumquat"}}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: submarinerOperatorCRDRBACName}, Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "submariner-operator", Namespace: c.namespace}}},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner", "app.kubernetes.io/managed-by": "kumquat"}}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: submarinerOperatorCRDRBACName}, Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "submariner-operator", Namespace: "submariner-operator"}}},
 	}
 	for _, desired := range objects {
 		observed := desired.DeepCopyObject().(client.Object)
@@ -449,6 +536,15 @@ func (c *AgentController) ensureOperatorCRDRBAC(ctx context.Context, config addo
 		}
 		if observed.GetLabels()[addon.OwnershipKey] != "submariner" {
 			return fmt.Errorf("MCS operator RBAC %T is not owned by submariner", observed)
+		}
+		if binding, ok := observed.(*rbacv1.ClusterRoleBinding); ok {
+			subjects := desired.(*rbacv1.ClusterRoleBinding).Subjects
+			if !reflect.DeepEqual(binding.Subjects, subjects) {
+				binding.Subjects = subjects
+				if err := config.Client.Update(ctx, binding); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
@@ -611,6 +707,9 @@ func (c *ManagerController) Cleanup(ctx context.Context, config addon.AddonConfi
 	c.mu.Lock()
 	c.cleanupInProgress = true
 	c.mu.Unlock()
+	if err := cleanupOperator(ctx, config, c.getHelmClient); err != nil {
+		return err
+	}
 	hc, err := c.getHelmClient(BrokerNamespace)
 	cleanupErr := addon.CleanupHelmRelease(ctx, config, hc, "submariner-k8s-broker", BrokerNamespace)
 	if err != nil {
@@ -630,7 +729,19 @@ func (c *AgentController) Cleanup(ctx context.Context, config addon.AddonConfig)
 	c.mu.Lock()
 	c.cleanupInProgress = true
 	c.mu.Unlock()
-	hc, err := c.getHelmClient("submariner-operator")
+	if err := cleanupOperator(ctx, config, c.getHelmClient); err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	c.lastSubmarinerConfig = nil
+	c.cleanupInProgress = false
+	c.mu.Unlock()
+	return nil
+}
+
+func cleanupOperator(ctx context.Context, config addon.AddonConfig, getHelmClient func(string) (helm.HelmClient, error)) error {
+	hc, err := getHelmClient("submariner-operator")
 	if err != nil {
 		return err
 	}
@@ -671,9 +782,5 @@ func (c *AgentController) Cleanup(ctx context.Context, config addon.AddonConfig)
 	if err := utilerrors.NewAggregate(errs); err != nil {
 		return err
 	}
-	c.mu.Lock()
-	c.lastSubmarinerConfig = nil
-	c.cleanupInProgress = false
-	c.mu.Unlock()
 	return nil
 }

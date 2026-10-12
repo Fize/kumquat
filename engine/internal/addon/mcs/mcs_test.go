@@ -46,7 +46,7 @@ func TestControllersCleanupExactResourcesAndRBAC(t *testing.T) {
 			require.True(t, ok, "provider must implement Cleanup")
 			scheme := runtime.NewScheme()
 			require.NoError(t, clientgoscheme.AddToScheme(scheme))
-			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.namespace, Annotations: map[string]string{addon.OwnershipKey: tc.release}}},
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.namespace, Annotations: map[string]string{addon.OwnershipKey: tc.release}}},
 				&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}},
 				&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}},
 				&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "unrelated-role"}},
@@ -101,7 +101,7 @@ func TestControllersReenableAfterInterruptedCleanup(t *testing.T) {
 				owner = "submariner"
 			}
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.namespace, Annotations: map[string]string{addon.OwnershipKey: owner}, Finalizers: []string{"test/hold"}}}
-			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: BrokerSecretName, Namespace: BrokerNamespace}, Data: map[string][]byte{"token": []byte("token"), "ca.crt": []byte("ca")}}).Build()
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithObjects(ns, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: BrokerSecretName, Namespace: BrokerNamespace}, Data: map[string][]byte{"token": []byte("token"), "ca.crt": []byte("ca")}}).Build()
 			manager.mgrClient = cli
 			hc := helm.NewMockClient()
 			tc.setHelm(hc)
@@ -122,7 +122,11 @@ func TestControllersReenableAfterInterruptedCleanup(t *testing.T) {
 				return &helm_release.Release{}, nil
 			}
 			require.NoError(t, tc.controller.Reconcile(ctx, cfg))
-			require.Len(t, hc.InstallOrUpgradeCalls, 2)
+			expectedInstalls := 2
+			if tc.name == "manager" {
+				expectedInstalls = 3
+			}
+			require.Len(t, hc.InstallOrUpgradeCalls, expectedInstalls)
 			require.False(t, reflect.ValueOf(tc.controller).Elem().FieldByName("cleanupInProgress").Bool())
 		})
 	}
@@ -138,7 +142,7 @@ func TestControllersRejectUnownedNamespaceBeforeInstall(t *testing.T) {
 			scheme := runtime.NewScheme()
 			require.NoError(t, clientgoscheme.AddToScheme(scheme))
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace, Annotations: map[string]string{"foreign": "kept"}}}
-			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: BrokerSecretName, Namespace: BrokerNamespace}, Data: map[string][]byte{"token": []byte("token"), "ca.crt": []byte("ca")}}).Build()
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithObjects(ns, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: BrokerSecretName, Namespace: BrokerNamespace}, Data: map[string][]byte{"token": []byte("token"), "ca.crt": []byte("ca")}}).Build()
 			hc := helm.NewMockClient()
 			cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{"brokerURL": "https://hub.example.test", "brokerToken": "token", "brokerCA": base64.StdEncoding.EncodeToString([]byte("ca")), "brokerNamespace": BrokerNamespace}}
 			var err error
@@ -165,8 +169,8 @@ func TestAgentCleanupPreservesRBACOnNamespaceOwnershipReadFailure(t *testing.T) 
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}}
-	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(role).Build()
-	reader := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithObjects(role).Build()
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 		if _, ok := obj.(*corev1.Namespace); ok {
 			return errors.New("ownership unavailable")
 		}
@@ -186,7 +190,7 @@ func TestAgentCleanupPreservesUnownedOperatorRBAC(t *testing.T) {
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{"app.kubernetes.io/managed-by": "kumquat"}}}
 	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "other"}}}
-	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(role, binding).Build()
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithObjects(role, binding).Build()
 	c := &AgentController{}
 	hc := helm.NewMockClient()
 	c.SetHelmClient(hc)
@@ -206,7 +210,7 @@ func TestAgentRejectsUnownedOperatorRBAC(t *testing.T) {
 				role.Labels[addon.OwnershipKey] = "submariner"
 			}
 			rb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName}}
-			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(role, rb, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "submariner-operator", Annotations: map[string]string{addon.OwnershipKey: "submariner"}}}).Build()
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithObjects(role, rb, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "submariner-operator", Annotations: map[string]string{addon.OwnershipKey: "submariner"}}}).Build()
 			c := &AgentController{mgrClient: cli}
 			hc := helm.NewMockClient()
 			c.SetHelmClient(hc)
@@ -226,7 +230,7 @@ func TestAgentCleanupWaitsForBothRBACResources(t *testing.T) {
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}, Finalizers: []string{"test/hold"}}}
 	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}, Finalizers: []string{"test/hold"}}}
-	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(role, binding, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "unrelated-role"}}).Build()
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithObjects(role, binding, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "unrelated-role"}}).Build()
 	agent := &AgentController{lastSubmarinerConfig: map[string]string{"key": "value"}}
 	agent.SetHelmClient(helm.NewMockClient())
 	cfg := addon.AddonConfig{Client: cli}
@@ -251,10 +255,10 @@ func TestAgentCleanupUsesAuthoritativeRBACReader(t *testing.T) {
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
-	cached := fake.NewClientBuilder().WithScheme(scheme).Build()
+	cached := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).Build()
 	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}}
 	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}}
-	authoritative := fake.NewClientBuilder().WithScheme(scheme).WithObjects(role, binding).Build()
+	authoritative := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithObjects(role, binding).Build()
 	agent := &AgentController{lastSubmarinerConfig: map[string]string{"key": "value"}}
 	agent.SetHelmClient(helm.NewMockClient())
 	cfg := addon.AddonConfig{Client: cached, APIReader: authoritative}
@@ -269,8 +273,8 @@ func TestAgentCleanupUsesAuthoritativeRBACReader(t *testing.T) {
 func TestAgentCleanupAggregatesRBACObservationErrors(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
-	cli := fake.NewClientBuilder().WithScheme(scheme).Build()
-	reader := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).Build()
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithInterceptorFuncs(interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			switch obj.(type) {
 			case *rbacv1.ClusterRole:
@@ -330,7 +334,7 @@ func TestGetBrokerInfo(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := fake.NewClientBuilder().
-				WithScheme(scheme).
+				WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).
 				WithRuntimeObjects(tt.existingObjs...).
 				Build()
 
@@ -434,7 +438,7 @@ func TestManagerController_Reconcile_NeedUpdate(t *testing.T) {
 	}
 
 	client := fake.NewClientBuilder().
-		WithScheme(scheme).
+		WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).
 		WithRuntimeObjects(secret, cluster).
 		Build()
 
@@ -478,7 +482,7 @@ func TestManagerController_EnsureBroker_Success(t *testing.T) {
 	_ = corev1.AddToScheme(scheme)
 
 	client := fake.NewClientBuilder().
-		WithScheme(scheme).
+		WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).
 		Build()
 
 	mockHelm := helm.NewMockClient()
@@ -506,7 +510,7 @@ func TestManagerController_EnsureBroker_HelmError(t *testing.T) {
 	_ = clientgoscheme.AddToScheme(scheme)
 
 	client := fake.NewClientBuilder().
-		WithScheme(scheme).
+		WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).
 		Build()
 
 	mockHelm := helm.NewMockClient()
@@ -562,7 +566,7 @@ func TestManagerController_Reconcile_Success(t *testing.T) {
 	}
 
 	fakeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+		WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).
 		WithRuntimeObjects(secret, cluster).
 		Build()
 
@@ -583,7 +587,7 @@ func TestManagerController_Reconcile_Success(t *testing.T) {
 	assert.NoError(t, err)
 
 	// Verify broker was installed
-	require.Len(t, mockHelm.InstallOrUpgradeCalls, 1)
+	require.Len(t, mockHelm.InstallOrUpgradeCalls, 2)
 }
 
 func TestAgentController_Reconcile_WithMockHelm(t *testing.T) {
@@ -595,7 +599,7 @@ func TestAgentController_Reconcile_WithMockHelm(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	config := addon.AddonConfig{
-		Client:      fake.NewClientBuilder().WithScheme(scheme).Build(),
+		Client:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).Build(),
 		ClusterName: "test-cluster",
 		Config: map[string]string{
 			"brokerURL":       "https://broker.example.com",
@@ -637,7 +641,7 @@ func TestAgentController_Reconcile_HelmError(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	config := addon.AddonConfig{
-		Client:      fake.NewClientBuilder().WithScheme(scheme).Build(),
+		Client:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).Build(),
 		ClusterName: "test-cluster",
 		Config: map[string]string{
 			"brokerURL":       "https://broker.example.com",
@@ -828,7 +832,7 @@ func TestAgentCleanupRBACUIDReplacementIsPreserved(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, UID: types.UID("original"), Labels: map[string]string{addon.OwnershipKey: "submariner"}}}
-	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(role).WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithObjects(role).WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 		if _, ok := obj.(*rbacv1.ClusterRole); !ok {
 			return c.Delete(ctx, obj, opts...)
 		}
@@ -850,4 +854,167 @@ func TestAgentCleanupRBACUIDReplacementIsPreserved(t *testing.T) {
 	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(role), got))
 	require.Equal(t, types.UID("replacement"), got.UID)
 	require.NotNil(t, c.lastSubmarinerConfig)
+}
+func TestOperatorRBACUsesReleaseNamespaceInsteadOfAgentPodNamespace(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).Build()
+	c := &AgentController{namespace: "kumquat-system", mgrClient: cli}
+	require.NoError(t, c.ensureOperatorCRDRBAC(context.Background(), addon.AddonConfig{Client: cli, APIReader: cli}))
+	binding := &rbacv1.ClusterRoleBinding{}
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: submarinerOperatorCRDRBACName}, binding))
+	require.Equal(t, []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "submariner-operator", Namespace: "submariner-operator"}}, binding.Subjects)
+}
+func TestOperatorRBACRepairsOwnedBindingFromOldNamespace(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: submarinerOperatorCRDRBACName}, Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "submariner-operator", Namespace: "kumquat-system"}}}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithObjects(binding).Build()
+	c := &AgentController{namespace: "kumquat-system", mgrClient: cli}
+	require.NoError(t, c.ensureOperatorCRDRBAC(context.Background(), addon.AddonConfig{Client: cli, APIReader: cli}))
+	got := &rbacv1.ClusterRoleBinding{}
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(binding), got))
+	require.Equal(t, []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "submariner-operator", Namespace: "submariner-operator"}}, got.Subjects)
+	require.Equal(t, binding.Labels, got.Labels)
+	require.Equal(t, binding.RoleRef, got.RoleRef)
+}
+
+func TestManagerInstallsHubMemberWithInternalBroker(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, storagev1alpha1.AddToScheme(scheme))
+	cluster := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: storagev1alpha1.ManagedClusterSpec{Addons: []storagev1alpha1.ClusterAddon{{Name: AddonName, Enabled: true, Config: map[string]string{"brokerURL": "https://external-hub:6443"}}}}}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).WithObjects(cluster,
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "hub-node", Labels: map[string]string{"submariner.io/gateway": "true"}}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: BrokerSecretName, Namespace: BrokerNamespace}, Data: map[string][]byte{"token": []byte("token"), "ca.crt": []byte("ca")}}).Build()
+	hc := helm.NewMockClient()
+	c := &ManagerController{mgrClient: cli, helmClient: hc}
+	require.NoError(t, c.Reconcile(context.Background(), addon.AddonConfig{Client: cli, APIReader: cli, ClusterName: "edge", Config: cluster.Spec.Addons[0].Config}))
+	require.Len(t, hc.InstallOrUpgradeCalls, 2, "Hub must install broker and its own operator member")
+	member := hc.InstallOrUpgradeCalls[1]
+	require.Equal(t, "submariner", member.ReleaseName)
+	require.Equal(t, "hub", member.Values["submariner"].(map[string]interface{})["clusterId"])
+	require.Equal(t, "https://kubernetes.default.svc:443", member.Values["broker"].(map[string]interface{})["server"])
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: "edge"}, cluster))
+	require.Equal(t, "https://external-hub:6443", cluster.Spec.Addons[0].Config["brokerURL"])
+}
+
+func TestMembersRequireExplicitGatewayBeforeSideEffects(t *testing.T) {
+	for _, manager := range []bool{false, true} {
+		t.Run(fmt.Sprint(manager), func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+			hc := helm.NewMockClient()
+			cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{"brokerURL": "https://broker", "brokerToken": "token"}}
+			var err error
+			if manager {
+				c := &ManagerController{mgrClient: cli, helmClient: hc}
+				err = c.Reconcile(context.Background(), cfg)
+			} else {
+				c := &AgentController{helmClient: hc}
+				err = c.Reconcile(context.Background(), cfg)
+			}
+			require.ErrorIs(t, err, addon.ErrPrerequisitesNotMet)
+			require.ErrorContains(t, err, "submariner.io/gateway=true")
+			require.Empty(t, hc.InstallOrUpgradeCalls)
+			ns := &corev1.NamespaceList{}
+			require.NoError(t, cli.List(context.Background(), ns))
+			require.Empty(t, ns.Items)
+		})
+	}
+}
+
+func TestManagerCleanupWaitsForHubMemberBeforeBroker(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	member := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "submariner-operator", Annotations: map[string]string{addon.OwnershipKey: "submariner"}, Finalizers: []string{"test/hold"}}}
+	broker := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: BrokerNamespace, Annotations: map[string]string{addon.OwnershipKey: "submariner-k8s-broker"}}}
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(member, broker, role).Build()
+	hc := helm.NewMockClient()
+	c := &ManagerController{helmClient: hc, lastBrokerConfig: map[string]string{"kept": "true"}}
+	cfg := addon.AddonConfig{Client: cli, APIReader: cli}
+	require.ErrorContains(t, c.Cleanup(ctx, cfg), "namespace cleanup pending")
+	require.Equal(t, []string{"submariner"}, hc.UninstallCalls)
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(broker), broker))
+	require.NotNil(t, c.lastBrokerConfig)
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(member), member))
+	member.Finalizers = nil
+	require.NoError(t, cli.Update(ctx, member))
+	require.NoError(t, c.Cleanup(ctx, cfg))
+	require.Equal(t, []string{"submariner", "submariner-k8s-broker"}, hc.UninstallCalls)
+	require.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(role), role)))
+	require.Nil(t, c.lastBrokerConfig)
+}
+
+func TestManagerReadsBrokerCredentialsAuthoritatively(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, storagev1alpha1.AddToScheme(scheme))
+	cluster := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: storagev1alpha1.ManagedClusterSpec{Addons: []storagev1alpha1.ClusterAddon{{Name: AddonName, Enabled: true}}}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: BrokerSecretName, Namespace: BrokerNamespace}, Data: map[string][]byte{"token": []byte("stale"), "ca.crt": []byte("ca")}}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, secret).Build()
+	fresh := secret.DeepCopy()
+	fresh.Data["token"] = []byte("fresh")
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(fresh, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).Build()
+	// Namespace/RBAC ownership reads must observe writes, while the broker read must bypass the cache.
+	authoritative := interceptor.NewClient(cli, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.Secret); ok && key.Name == BrokerSecretName {
+			return reader.Get(ctx, key, obj, opts...)
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}, List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		return reader.List(ctx, list, opts...)
+	}})
+	hc := helm.NewMockClient()
+	c := &ManagerController{mgrClient: cli, helmClient: hc}
+	require.NoError(t, c.Reconcile(context.Background(), addon.AddonConfig{Client: cli, APIReader: authoritative, ClusterName: "edge", Config: map[string]string{}}))
+	require.Equal(t, "fresh", hc.InstallOrUpgradeCalls[1].Values["broker"].(map[string]interface{})["token"])
+}
+
+func TestHubMemberIdentityCannotBeOverriddenByChartValues(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, storagev1alpha1.AddToScheme(scheme))
+	cfg := map[string]string{"brokerURL": "https://external-hub:6443", ConfigSubmarinerValuesConfigMap: "operator-values"}
+	cluster := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: storagev1alpha1.ManagedClusterSpec{Addons: []storagev1alpha1.ClusterAddon{{Name: AddonName, Enabled: true, Config: cfg}}}}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: BrokerSecretName, Namespace: BrokerNamespace}, Data: map[string][]byte{"token": []byte("token"), "ca.crt": []byte("ca")}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "operator-values", Namespace: "submariner-operator"}, Data: map[string]string{"values.yaml": "submariner:\n  clusterId: edge\n  cableDriver: libreswan\nbroker:\n  server: https://external-override\n"}}).Build()
+	hc := helm.NewMockClient()
+	c := &ManagerController{mgrClient: cli, helmClient: hc}
+	require.NoError(t, c.Reconcile(ctx, addon.AddonConfig{Client: cli, APIReader: cli, ClusterName: "edge", Config: cfg}))
+	member := hc.InstallOrUpgradeCalls[1]
+	require.Equal(t, "hub", member.Values["submariner"].(map[string]interface{})["clusterId"])
+	require.Equal(t, "libreswan", member.Values["submariner"].(map[string]interface{})["cableDriver"])
+	require.Equal(t, "https://kubernetes.default.svc:443", member.Values["broker"].(map[string]interface{})["server"])
+}
+
+func TestReservedHubIDRejectedBeforeInstallation(t *testing.T) {
+	for _, manager := range []bool{false, true} {
+		t.Run(fmt.Sprint(manager), func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gateway", Labels: map[string]string{"submariner.io/gateway": "true"}}}).Build()
+			hc := helm.NewMockClient()
+			cfg := addon.AddonConfig{Client: cli, APIReader: cli, ClusterName: "hub", Config: map[string]string{"brokerURL": "https://broker", "brokerToken": "token"}}
+			var err error
+			if manager {
+				c := &ManagerController{mgrClient: cli, helmClient: hc}
+				err = c.Reconcile(context.Background(), cfg)
+			} else {
+				c := &AgentController{helmClient: hc}
+				err = c.Reconcile(context.Background(), cfg)
+			}
+			require.ErrorIs(t, err, addon.ErrPrerequisitesNotMet)
+			require.ErrorContains(t, err, "reserved Hub cluster ID")
+			require.Empty(t, hc.InstallOrUpgradeCalls)
+			ns := &corev1.NamespaceList{}
+			require.NoError(t, cli.List(context.Background(), ns))
+			require.Empty(t, ns.Items)
+		})
+	}
 }

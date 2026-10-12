@@ -3,6 +3,7 @@ package helm
 import (
 	"fmt"
 	"io"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -93,3 +94,32 @@ func TestMockHelmClient(t *testing.T) {
 // 2. Creating test chart files
 // 3. Setting up a test Kubernetes environment
 // These are better suited for integration tests rather than unit tests.
+
+func TestNewClientPinsSettingsNamespaceBeforeConfigurationInit(t *testing.T) {
+	kubeconfig := t.TempDir() + "/config"
+	require.NoError(t, os.WriteFile(kubeconfig, []byte(`apiVersion: v1
+kind: Config
+current-context: test
+clusters:
+- name: test
+  cluster: {server: "https://127.0.0.1:1"}
+contexts:
+- name: test
+  context: {cluster: test, namespace: kumquat-system}
+users: []
+`), 0600))
+	t.Setenv("KUBECONFIG", kubeconfig)
+	t.Setenv("HELM_NAMESPACE", "kumquat-system")
+	t.Setenv("HELM_DRIVER", "memory")
+	for _, namespace := range []string{"submariner-operator", "victoriametrics"} {
+		t.Run(namespace, func(t *testing.T) {
+			c, err := NewClient(namespace)
+			require.NoError(t, err)
+			require.Equal(t, namespace, c.settings.Namespace())
+			actual, _, err := c.settings.RESTClientGetter().ToRawKubeConfigLoader().Namespace()
+			require.NoError(t, err)
+			require.Equal(t, namespace, actual)
+			require.Equal(t, namespace, c.ns)
+		})
+	}
+}

@@ -13,7 +13,7 @@ NETWORK="${KUMQUAT_E2E_NETWORK:-kumquat-e2e-net}"
 OWNER_LABEL="io.kumquat.e2e.owner"
 OWNER_VALUE="kumquat-dual-kind-plugin-e2e-v1"
 MARKER="/etc/kumquat-dual-kind-plugin-e2e-owner"
-IMAGE="${KUMQUAT_E2E_IMAGE:-kumquat/engine:demo}"
+IMAGE="${KUMQUAT_E2E_IMAGE:-kumquat/engine:e2e-$(openssl rand -hex 16)}"
 NODE_IMAGE="${KUMQUAT_E2E_NODE_IMAGE:-kindest/node:v1.29.2}"
 NAMESPACE="kumquat-system"
 TUNNEL_HOST="hub-tunnel"
@@ -107,10 +107,10 @@ create() {
 }
 
 load_image() {
-  if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    log "building $IMAGE"
-    docker build -t "$IMAGE" "$ENGINE_ROOT"
-  fi
+  # Always rebuild: a reused local tag does not prove that the image contains
+  # the source revision being accepted by this run.
+  log "building $IMAGE from current source"
+  docker build -t "$IMAGE" "$ENGINE_ROOT"
   kind load docker-image "$IMAGE" --name "$HUB_CLUSTER"
   kind load docker-image "$IMAGE" --name "$EDGE_CLUSTER"
 }
@@ -197,7 +197,10 @@ wait_for_edge() {
 }
 
 set_all_addons() {
-  kubectl --context "$HUB_CONTEXT" patch managedcluster edge --type=merge -p '{"spec":{"addons":[{"name":"mcs-lighthouse","enabled":true},{"name":"kruise-rollout","enabled":true},{"name":"victoriametrics","enabled":true}]}}' >/dev/null
+  # These task-owned Kind fixtures each have one node; production never selects gateways.
+  kubectl --context "$HUB_CONTEXT" label node "${HUB_CLUSTER}-control-plane" submariner.io/gateway=true --overwrite >/dev/null
+  kubectl --context "$EDGE_CONTEXT" label node "${EDGE_CLUSTER}-control-plane" submariner.io/gateway=true --overwrite >/dev/null
+  kubectl --context "$HUB_CONTEXT" patch managedcluster edge --type=merge -p "{\"spec\":{\"addons\":[{\"name\":\"mcs-lighthouse\",\"enabled\":true,\"config\":{\"brokerURL\":\"https://${HUB_CLUSTER}-control-plane:6443\"}},{\"name\":\"kruise-rollout\",\"enabled\":true},{\"name\":\"victoriametrics\",\"enabled\":true}]}}" >/dev/null
 }
 
 addon_state() {
@@ -226,12 +229,23 @@ assert_plugin_resources() {
   kubectl --context "$HUB_CONTEXT" get namespace submariner-k8s-broker >/dev/null
   kubectl --context "$HUB_CONTEXT" get secret -n submariner-k8s-broker submariner-k8s-broker-client-token >/dev/null
   kubectl --context "$EDGE_CONTEXT" get namespace submariner-operator >/dev/null
+  local context
+  for context in "$HUB_CONTEXT" "$EDGE_CONTEXT"; do
+    kubectl --context "$context" -n submariner-operator get serviceaccount submariner-operator >/dev/null
+    kubectl --context "$context" -n submariner-operator rollout status deployment/submariner-submariner-operator --timeout=5m >/dev/null
+    kubectl --context "$context" -n submariner-operator rollout status deployment/submariner-lighthouse-agent --timeout=5m >/dev/null
+    kubectl --context "$context" -n submariner-operator rollout status deployment/submariner-lighthouse-coredns --timeout=5m >/dev/null
+    kubectl --context "$context" -n submariner-operator rollout status daemonset/submariner-gateway --timeout=5m >/dev/null
+  done
+  kubectl --context "$HUB_CONTEXT" -n victoriametrics wait --for=condition=Valid serviceexport/victoria-metrics-victoria-metrics-single-server --timeout=5m >/dev/null
+  kubectl --context "$HUB_CONTEXT" -n victoriametrics wait --for=condition=Synced serviceexport/victoria-metrics-victoria-metrics-single-server --timeout=5m >/dev/null
+  kubectl --context "$EDGE_CONTEXT" -n victoriametrics get serviceimport victoria-metrics-victoria-metrics-single-server >/dev/null
   kubectl --context "$EDGE_CONTEXT" get crd rollouts.rollouts.kruise.io >/dev/null
   kubectl --context "$EDGE_CONTEXT" -n kruise-rollout rollout status deployment/kruise-rollout-controller-manager --timeout=5m >/dev/null
-  kubectl --context "$EDGE_CONTEXT" -n kumquat-system rollout status deployment/submariner-submariner-operator --timeout=5m >/dev/null
   kubectl --context "$HUB_CONTEXT" -n victoriametrics rollout status statefulset/victoria-metrics-victoria-metrics-single-server --timeout=5m >/dev/null
   kubectl --context "$EDGE_CONTEXT" -n vm-agent rollout status deployment/vm-agent-victoria-metrics-agent --timeout=5m >/dev/null
-  helm --kube-context "$HUB_CONTEXT" list -A --filter 'submariner-k8s-broker|victoria-metrics|kruise-rollout' --deployed
+  kubectl --context "$EDGE_CONTEXT" -n vm-agent run "kumquat-mcs-vm-probe-${RANDOM}" --rm -i --restart=Never --pod-running-timeout=5m --image=curlimages/curl:8.10.1 --command -- curl --fail --show-error --max-time 60 http://victoria-metrics-victoria-metrics-single-server.victoriametrics.svc.clusterset.local:8428/health
+  helm --kube-context "$HUB_CONTEXT" list -A --filter 'submariner|victoria-metrics|kruise-rollout' --deployed
   helm --kube-context "$EDGE_CONTEXT" list -A --filter 'submariner|victoria|kruise-rollout' --deployed
 }
 

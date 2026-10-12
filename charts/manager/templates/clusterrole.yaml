@@ -6,6 +6,14 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - nodes
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - secrets
   - configmaps
   - endpoints
@@ -187,6 +195,19 @@ rules:
   - create
   - update
   - patch
+# Submariner's Helm chart creates the member custom resource directly.
+- apiGroups:
+  - submariner.io
+  resources:
+  - submariners
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
 # Permissions required for Helm-based addon installation
 - apiGroups:
   - ""

@@ -90,6 +90,12 @@ function require_grants(group,resource,operations,    n,expected,i) {
 }
 END {
   check_rule()
+  require_grants("submariner.io", "submariners", "get list watch create update patch delete")
+  require_grants("", "nodes", "get list watch")
+  split("create update patch delete deletecollection", nodeWrites, " ")
+  for (i in nodeWrites) if (grants["" SUBSEP "nodes" SUBSEP nodeWrites[i]]) {
+    print "Manager must not mutate gateway Node labels" > "/dev/stderr"; failed=1
+  }
   require_grants("", "resourcequotas", "get list watch create update")
   require_grants("", "limitranges", "get list watch create update")
   require_grants("batch", "jobs", "get list watch create patch delete")

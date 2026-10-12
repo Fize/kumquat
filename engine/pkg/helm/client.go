@@ -29,6 +29,7 @@ var _ HelmClient = (*Client)(nil)
 
 func NewClient(namespace string) (*Client, error) {
 	settings := cli.New()
+	settings.SetNamespace(namespace)
 	cfg := new(action.Configuration)
 
 	if err := cfg.Init(settings.RESTClientGetter(), namespace, os.Getenv("HELM_DRIVER"), func(format string, v ...interface{}) {
