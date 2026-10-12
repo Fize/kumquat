@@ -3,7 +3,9 @@ package addon
 import (
 	"context"
 	"errors"
+	"github.com/stretchr/testify/require"
 	"testing"
+	"time"
 
 	"github.com/fize/kumquat/engine/internal/addon"
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
@@ -83,11 +85,41 @@ func TestUpdateAddonStatus(t *testing.T) {
 
 // mockAddonController is a mock implementation of addon.AddonController
 type mockAddonController struct {
-	reconcileErr error
+	reconcileConfig addon.AddonConfig
+	reconcileErr    error
+	cleanupErr      error
+	cleanupCalls    int
+}
+
+func (m *mockAddonController) Cleanup(context.Context, addon.AddonConfig) error {
+	m.cleanupCalls++
+	return m.cleanupErr
 }
 
 func (m *mockAddonController) Reconcile(ctx context.Context, config addon.AddonConfig) error {
+	m.reconcileConfig = config
 	return m.reconcileErr
+}
+
+func TestAddonReconciler_DisabledCleanupFailureThenSuccess(t *testing.T) {
+	cluster := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "edge"}}
+	r, hub := setupTestReconciler(t, cluster, "test-addon", nil)
+	mock := r.Controllers["test-addon"].(*mockAddonController)
+	mock.cleanupErr = errors.New("cleanup pending")
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cluster)}
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, 1, mock.cleanupCalls)
+	require.Equal(t, 30*time.Second, result.RequeueAfter)
+	updated := &storagev1alpha1.ManagedCluster{}
+	require.NoError(t, hub.Get(context.Background(), req.NamespacedName, updated))
+	require.Equal(t, "Failed", updated.Status.AddonStatus[0].State)
+	require.Contains(t, updated.Status.AddonStatus[0].Message, "cleanup pending")
+	mock.cleanupErr = nil
+	_, err = r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	require.NoError(t, hub.Get(context.Background(), req.NamespacedName, updated))
+	require.Equal(t, "Disabled", updated.Status.AddonStatus[0].State)
 }
 
 // mockAddon is a mock implementation of addon.Addon for testing
@@ -275,6 +307,7 @@ func TestAddonReconciler_Reconcile_Success(t *testing.T) {
 	}
 
 	r, fakeClient := setupTestReconciler(t, cluster, "test-addon", nil)
+	r.LocalAPIReader = fakeClient
 
 	_, err := r.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: client.ObjectKey{Name: "test-cluster"},
@@ -284,6 +317,7 @@ func TestAddonReconciler_Reconcile_Success(t *testing.T) {
 		t.Errorf("Reconcile() error = %v, want nil", err)
 	}
 
+	require.Same(t, fakeClient, r.Controllers["test-addon"].(*mockAddonController).reconcileConfig.APIReader)
 	updated := &storagev1alpha1.ManagedCluster{}
 	if err := fakeClient.Get(context.Background(), client.ObjectKey{Name: "test-cluster"}, updated); err != nil {
 		t.Fatalf("Failed to get updated cluster: %v", err)
@@ -314,7 +348,7 @@ func TestAddonReconciler_Reconcile_Disabled(t *testing.T) {
 		Status: storagev1alpha1.ManagedClusterStatus{},
 	}
 
-	// For disabled addon, we don't need a controller
+	// Disabled addons still need their controller to perform cleanup.
 	scheme := runtime.NewScheme()
 	storagev1alpha1.AddToScheme(scheme)
 
@@ -324,7 +358,7 @@ func TestAddonReconciler_Reconcile_Disabled(t *testing.T) {
 		WithStatusSubresource(&storagev1alpha1.ManagedCluster{}).
 		Build()
 
-	// Create registry with addon but it won't be used since addon is disabled
+	// Register the controller used for cleanup.
 	mockCtrl := &mockAddonController{
 		reconcileErr: nil,
 	}
@@ -343,6 +377,7 @@ func TestAddonReconciler_Reconcile_Disabled(t *testing.T) {
 		LocalClient: fakeHubClient,
 		ClusterName: "test-cluster",
 		Registry:    registry,
+		Controllers: map[string]addon.AddonController{"test-addon": mockCtrl},
 	}
 
 	_, err := r.Reconcile(context.Background(), ctrl.Request{

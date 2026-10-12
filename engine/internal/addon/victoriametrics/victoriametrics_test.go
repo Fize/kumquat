@@ -2,14 +2,18 @@ package victoriametrics
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/fize/kumquat/engine/internal/addon"
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
+	"github.com/fize/kumquat/engine/pkg/helm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/release"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -46,6 +50,119 @@ func (m *mockHelmClient) InstallOrUpgrade(releaseName string, chartPath string, 
 func (m *mockHelmClient) Uninstall(releaseName string) error {
 	m.uninstallCalls = append(m.uninstallCalls, releaseName)
 	return m.uninstallError
+}
+
+func TestControllersCleanupExactResourcesAndResetState(t *testing.T) {
+	manager := &ManagerController{lastVMConfig: map[string]string{"key": "value"}}
+	agent := &AgentController{lastVmAgentConfig: map[string]string{"key": "value"}}
+	for _, tc := range []struct {
+		name, release, namespace string
+		controller               interface{}
+		setHelm                  func(helm.HelmClient)
+		last                     func() map[string]string
+	}{
+		{"manager", "victoria-metrics", VictoriaMetricsNamespace, manager, manager.SetHelmClient, func() map[string]string { return manager.lastVMConfig }},
+		{"agent", "vm-agent", VmAgentNamespace, agent, agent.SetHelmClient, func() map[string]string { return agent.lastVmAgentConfig }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cleanup, ok := tc.controller.(interface {
+				Cleanup(context.Context, addon.AddonConfig) error
+			})
+			require.True(t, ok, "provider must implement Cleanup")
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.namespace, Annotations: map[string]string{addon.OwnershipKey: tc.release}}}).Build()
+			hc := &mockHelmClient{uninstallError: fmt.Errorf("uninstall failed")}
+			tc.setHelm(hc)
+			cfg := addon.AddonConfig{Client: cli}
+			require.ErrorContains(t, cleanup.Cleanup(context.Background(), cfg), "uninstall failed")
+			require.NotNil(t, tc.last())
+			require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: tc.namespace}, &corev1.Namespace{}))
+			hc.uninstallError = nil
+			require.NoError(t, cleanup.Cleanup(context.Background(), cfg))
+			require.Nil(t, tc.last())
+			require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKey{Name: tc.namespace}, &corev1.Namespace{})))
+			require.Equal(t, []string{tc.release, tc.release}, hc.uninstallCalls)
+		})
+	}
+}
+
+func TestControllersReenableAfterInterruptedCleanup(t *testing.T) {
+	manager := &ManagerController{lastVMConfig: map[string]string{"key": "value"}}
+	agent := &AgentController{lastVmAgentConfig: map[string]string{"key": "value"}}
+	for _, tc := range []struct {
+		name, namespace string
+		controller      interface {
+			Cleanup(context.Context, addon.AddonConfig) error
+			Reconcile(context.Context, addon.AddonConfig) error
+		}
+		setHelm func(helm.HelmClient)
+	}{
+		{"manager", VictoriaMetricsNamespace, manager, manager.SetHelmClient},
+		{"agent", VmAgentNamespace, agent, agent.SetHelmClient},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			owner := "victoria-metrics"
+			if tc.name == "agent" {
+				owner = "vm-agent"
+			}
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.namespace, Annotations: map[string]string{addon.OwnershipKey: owner}, Finalizers: []string{"test/hold"}}}
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()
+			manager.mgrClient = cli
+			hc := &mockHelmClient{}
+			tc.setHelm(hc)
+			cfg := addon.AddonConfig{Client: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://vm.example.test"}}
+			require.ErrorContains(t, tc.controller.Cleanup(ctx, cfg), "namespace cleanup pending")
+			hc.installError = fmt.Errorf("install blocked")
+			require.ErrorContains(t, tc.controller.Reconcile(ctx, cfg), "install blocked")
+			require.Len(t, hc.installOrUpgradeCalls, 1, "identical config must force installation after partial cleanup")
+			flag := reflect.ValueOf(tc.controller).Elem().FieldByName("cleanupInProgress")
+			require.True(t, flag.IsValid())
+			require.True(t, flag.Bool(), "failed install must retain recovery state")
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(ns), ns))
+			ns.Finalizers = nil
+			require.NoError(t, cli.Update(ctx, ns))
+			hc.installError = nil
+			require.NoError(t, tc.controller.Reconcile(ctx, cfg))
+			require.Len(t, hc.installOrUpgradeCalls, 2)
+			require.False(t, reflect.ValueOf(tc.controller).Elem().FieldByName("cleanupInProgress").Bool())
+		})
+	}
+}
+
+func TestControllersRejectUnownedNamespaceBeforeInstall(t *testing.T) {
+	for _, agent := range []bool{false, true} {
+		t.Run(fmt.Sprint(agent), func(t *testing.T) {
+			namespace := VictoriaMetricsNamespace
+			if agent {
+				namespace = VmAgentNamespace
+			}
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace, Annotations: map[string]string{"foreign": "kept"}}}
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()
+			hc := &mockHelmClient{}
+			cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://vm.example.test"}}
+			var err error
+			if agent {
+				c := &AgentController{}
+				c.SetHelmClient(hc)
+				err = c.Reconcile(context.Background(), cfg)
+			} else {
+				c := &ManagerController{mgrClient: cli}
+				c.SetHelmClient(hc)
+				err = c.Reconcile(context.Background(), cfg)
+			}
+			require.ErrorContains(t, err, "not owned")
+			require.Empty(t, hc.installOrUpgradeCalls)
+			got := &corev1.Namespace{}
+			require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(ns), got))
+			require.Equal(t, ns.Annotations, got.Annotations)
+		})
+	}
 }
 
 func TestVictoriaMetricsAddon_Name(t *testing.T) {

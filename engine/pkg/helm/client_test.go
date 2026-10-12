@@ -1,10 +1,31 @@
 package helm
 
 import (
+	"fmt"
+	"io"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/action"
+	kubefake "helm.sh/helm/v3/pkg/kube/fake"
 	"helm.sh/helm/v3/pkg/release"
+	"helm.sh/helm/v3/pkg/storage"
+	"helm.sh/helm/v3/pkg/storage/driver"
 )
+
+type unavailableKubeClient struct{ kubefake.PrintingKubeClient }
+
+func (*unavailableKubeClient) IsReachable() error { return fmt.Errorf("cluster unreachable") }
+
+func TestUninstallIsIdempotentWithoutHidingOtherErrors(t *testing.T) {
+	c := &Client{cfg: &action.Configuration{
+		Releases: storage.Init(driver.NewMemory()), KubeClient: &kubefake.PrintingKubeClient{Out: io.Discard},
+		Log: func(string, ...interface{}) {},
+	}}
+	require.NoError(t, c.Uninstall("missing-release"))
+	c.cfg.KubeClient = &unavailableKubeClient{}
+	require.ErrorContains(t, c.Uninstall("missing-release"), "cluster unreachable")
+}
 
 // mockHelmClient is a mock implementation of HelmClient for testing.
 type mockHelmClient struct {

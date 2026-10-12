@@ -15,9 +15,10 @@ import (
 )
 
 type ManagerController struct {
-	helmClient helm.HelmClient
-	mu         sync.RWMutex
-	lastConfig map[string]string
+	helmClient        helm.HelmClient
+	mu                sync.RWMutex
+	lastConfig        map[string]string
+	cleanupInProgress bool
 }
 
 func (c *ManagerController) SetHelmClient(hc helm.HelmClient) {
@@ -32,8 +33,13 @@ func (c *ManagerController) getHelmClient(namespace string) (helm.HelmClient, er
 }
 
 func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonConfig) error {
+	if err := addon.EnsureOwnedNamespace(ctx, config, DefaultReleaseName, DefaultNamespace); err != nil {
+		return err
+	}
 	if c.hasConfigChanged(config.Config) {
+		c.mu.Lock()
 		c.lastConfig = nil
+		c.mu.Unlock()
 	}
 
 	chartURL, err := resolveChartURL(ChartConfig{
@@ -72,12 +78,6 @@ func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonCon
 		values = mergeValues(values, extraValues)
 	}
 
-	if config.Client != nil {
-		if err := helm.EnsureNamespaceWithHelmLabels(ctx, config.Client, DefaultNamespace); err != nil {
-			return fmt.Errorf("failed to ensure namespace %s: %w", DefaultNamespace, err)
-		}
-	}
-
 	_, err = helmClient.InstallOrUpgrade(DefaultReleaseName, chartURL, values)
 	if err != nil {
 		return fmt.Errorf("failed to install/upgrade kruise-rollout: %w", err)
@@ -85,6 +85,7 @@ func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonCon
 
 	c.mu.Lock()
 	c.updateLastConfig(config.Config)
+	c.cleanupInProgress = false
 	c.mu.Unlock()
 
 	return nil
@@ -143,9 +144,10 @@ func (c *ManagerController) updateLastConfig(cfg map[string]string) {
 }
 
 type AgentController struct {
-	helmClient helm.HelmClient
-	mu         sync.RWMutex
-	lastConfig map[string]string
+	helmClient        helm.HelmClient
+	mu                sync.RWMutex
+	lastConfig        map[string]string
+	cleanupInProgress bool
 }
 
 func (c *AgentController) SetHelmClient(hc helm.HelmClient) {
@@ -160,8 +162,13 @@ func (c *AgentController) getHelmClient(namespace string) (helm.HelmClient, erro
 }
 
 func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfig) error {
+	if err := addon.EnsureOwnedNamespace(ctx, config, DefaultReleaseName, DefaultNamespace); err != nil {
+		return err
+	}
 	if c.hasConfigChanged(config.Config) {
+		c.mu.Lock()
 		c.lastConfig = nil
+		c.mu.Unlock()
 	}
 
 	chartURL, err := resolveChartURL(ChartConfig{
@@ -200,12 +207,6 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 		values = mergeValues(values, extraValues)
 	}
 
-	if config.Client != nil {
-		if err := helm.EnsureNamespaceWithHelmLabels(ctx, config.Client, DefaultNamespace); err != nil {
-			return fmt.Errorf("failed to ensure namespace %s: %w", DefaultNamespace, err)
-		}
-	}
-
 	_, err = helmClient.InstallOrUpgrade(DefaultReleaseName, chartURL, values)
 	if err != nil {
 		return fmt.Errorf("failed to install/upgrade kruise-rollout: %w", err)
@@ -213,6 +214,7 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 
 	c.mu.Lock()
 	c.updateLastConfig(config.Config)
+	c.cleanupInProgress = false
 	c.mu.Unlock()
 
 	return nil
@@ -378,4 +380,42 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func (c *ManagerController) Cleanup(ctx context.Context, config addon.AddonConfig) error {
+	c.mu.Lock()
+	c.cleanupInProgress = true
+	c.mu.Unlock()
+	hc, err := c.getHelmClient(DefaultNamespace)
+	cleanupErr := addon.CleanupHelmRelease(ctx, config, hc, "kruise-rollout", DefaultNamespace)
+	if err != nil {
+		return fmt.Errorf("create cleanup Helm client: %w; cleanup: %v", err, cleanupErr)
+	}
+	if cleanupErr != nil {
+		return cleanupErr
+	}
+	c.mu.Lock()
+	c.lastConfig = nil
+	c.cleanupInProgress = false
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *AgentController) Cleanup(ctx context.Context, config addon.AddonConfig) error {
+	c.mu.Lock()
+	c.cleanupInProgress = true
+	c.mu.Unlock()
+	hc, err := c.getHelmClient(DefaultNamespace)
+	cleanupErr := addon.CleanupHelmRelease(ctx, config, hc, "kruise-rollout", DefaultNamespace)
+	if err != nil {
+		return fmt.Errorf("create cleanup Helm client: %w; cleanup: %v", err, cleanupErr)
+	}
+	if cleanupErr != nil {
+		return cleanupErr
+	}
+	c.mu.Lock()
+	c.lastConfig = nil
+	c.cleanupInProgress = false
+	c.mu.Unlock()
+	return nil
 }

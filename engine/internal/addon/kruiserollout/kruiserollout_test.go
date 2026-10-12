@@ -2,6 +2,8 @@ package kruiserollout
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/fize/kumquat/engine/internal/addon"
@@ -9,6 +11,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/release"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 // mockHelmClient implements helm.HelmClient for testing
@@ -18,6 +26,8 @@ type mockHelmClient struct {
 	lastChartURL           string
 	lastValues             map[string]interface{}
 	installOrUpgradeError  error
+	uninstallCalls         []string
+	uninstallError         error
 }
 
 func (m *mockHelmClient) InstallOrUpgrade(releaseName, chartURL string, values map[string]interface{}) (*release.Release, error) {
@@ -29,7 +39,112 @@ func (m *mockHelmClient) InstallOrUpgrade(releaseName, chartURL string, values m
 }
 
 func (m *mockHelmClient) Uninstall(releaseName string) error {
-	return nil
+	m.uninstallCalls = append(m.uninstallCalls, releaseName)
+	return m.uninstallError
+}
+
+func TestControllersCleanupOwnedReleaseAndResetOnlyAfterSuccess(t *testing.T) {
+	manager := &ManagerController{lastConfig: map[string]string{"key": "value"}}
+	agent := &AgentController{lastConfig: map[string]string{"key": "value"}}
+	for _, tc := range []struct {
+		name       string
+		controller interface{}
+		setHelm    func(helm.HelmClient)
+		last       func() map[string]string
+	}{
+		{"manager", manager, manager.SetHelmClient, func() map[string]string { return manager.lastConfig }},
+		{"agent", agent, agent.SetHelmClient, func() map[string]string { return agent.lastConfig }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cleanup, ok := tc.controller.(interface {
+				Cleanup(context.Context, addon.AddonConfig) error
+			})
+			require.True(t, ok, "provider must implement real Cleanup")
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: DefaultNamespace, Annotations: map[string]string{addon.OwnershipKey: DefaultReleaseName}}}).Build()
+			hc := &mockHelmClient{uninstallError: fmt.Errorf("uninstall denied")}
+			tc.setHelm(hc)
+			cfg := addon.AddonConfig{Client: cli}
+			require.ErrorContains(t, cleanup.Cleanup(context.Background(), cfg), "uninstall denied")
+			require.NotNil(t, tc.last())
+			require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: DefaultNamespace}, &corev1.Namespace{}))
+			hc.uninstallError = nil
+			require.NoError(t, cleanup.Cleanup(context.Background(), cfg))
+			require.Nil(t, tc.last())
+			require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKey{Name: DefaultNamespace}, &corev1.Namespace{})))
+			require.Equal(t, []string{"kruise-rollout", "kruise-rollout"}, hc.uninstallCalls)
+		})
+	}
+}
+
+func TestControllersReenableAfterInterruptedCleanup(t *testing.T) {
+	manager := &ManagerController{lastConfig: map[string]string{"key": "value"}}
+	agent := &AgentController{lastConfig: map[string]string{"key": "value"}}
+	for _, tc := range []struct {
+		name       string
+		controller interface {
+			Cleanup(context.Context, addon.AddonConfig) error
+			Reconcile(context.Context, addon.AddonConfig) error
+		}
+		setHelm func(helm.HelmClient)
+	}{
+		{"manager", manager, manager.SetHelmClient}, {"agent", agent, agent.SetHelmClient},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: DefaultNamespace, Annotations: map[string]string{addon.OwnershipKey: DefaultReleaseName}, Finalizers: []string{"test/hold"}}}
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()
+			hc := &mockHelmClient{}
+			tc.setHelm(hc)
+			cfg := addon.AddonConfig{Client: cli}
+			require.ErrorContains(t, tc.controller.Cleanup(ctx, cfg), "namespace cleanup pending")
+			hc.installOrUpgradeError = fmt.Errorf("install blocked")
+			require.ErrorContains(t, tc.controller.Reconcile(ctx, cfg), "install blocked")
+			require.True(t, hc.installOrUpgradeCalled)
+			flag := reflect.ValueOf(tc.controller).Elem().FieldByName("cleanupInProgress")
+			require.True(t, flag.IsValid())
+			require.True(t, flag.Bool())
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(ns), ns))
+			ns.Finalizers = nil
+			require.NoError(t, cli.Update(ctx, ns))
+			hc.installOrUpgradeError = nil
+			hc.installOrUpgradeCalled = false
+			require.NoError(t, tc.controller.Reconcile(ctx, cfg))
+			require.True(t, hc.installOrUpgradeCalled)
+			require.False(t, reflect.ValueOf(tc.controller).Elem().FieldByName("cleanupInProgress").Bool())
+		})
+	}
+}
+
+func TestControllersRejectUnownedNamespaceBeforeInstall(t *testing.T) {
+	for _, agent := range []bool{false, true} {
+		t.Run(fmt.Sprint(agent), func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: DefaultNamespace, Annotations: map[string]string{"foreign": "kept"}}}
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()
+			hc := &mockHelmClient{}
+			cfg := addon.AddonConfig{Client: cli, APIReader: cli}
+			var err error
+			if agent {
+				c := &AgentController{}
+				c.SetHelmClient(hc)
+				err = c.Reconcile(context.Background(), cfg)
+			} else {
+				c := &ManagerController{}
+				c.SetHelmClient(hc)
+				err = c.Reconcile(context.Background(), cfg)
+			}
+			require.ErrorContains(t, err, "not owned")
+			require.False(t, hc.installOrUpgradeCalled)
+			got := &corev1.Namespace{}
+			require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(ns), got))
+			require.Equal(t, ns.Annotations, got.Annotations)
+		})
+	}
 }
 
 // Ensure mock implements interface
@@ -67,7 +182,10 @@ func TestManagerController_Reconcile(t *testing.T) {
 	controller := &ManagerController{}
 	controller.SetHelmClient(mockClient)
 
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
 	config := addon.AddonConfig{
+		Client:      fake.NewClientBuilder().WithScheme(scheme).Build(),
 		ClusterName: "test-cluster",
 		Config:      map[string]string{},
 	}
@@ -82,7 +200,10 @@ func TestAgentController_Reconcile(t *testing.T) {
 	controller := &AgentController{}
 	controller.SetHelmClient(mockClient)
 
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
 	config := addon.AddonConfig{
+		Client:      fake.NewClientBuilder().WithScheme(scheme).Build(),
 		ClusterName: "test-cluster",
 		Config: map[string]string{
 			ConfigChartRepoURL: "https://github.com/openkruise/charts/releases/download",
@@ -102,7 +223,10 @@ func TestAgentController_Reconcile_Defaults(t *testing.T) {
 	controller := &AgentController{}
 	controller.SetHelmClient(mockClient)
 
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
 	config := addon.AddonConfig{
+		Client:      fake.NewClientBuilder().WithScheme(scheme).Build(),
 		ClusterName: "test-cluster",
 		Config:      map[string]string{},
 	}

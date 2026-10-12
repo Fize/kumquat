@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/fize/kumquat/engine/internal/addon"
@@ -13,12 +15,279 @@ import (
 	"github.com/stretchr/testify/require"
 	helm_release "helm.sh/helm/v3/pkg/release"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
+
+func TestControllersCleanupExactResourcesAndRBAC(t *testing.T) {
+	manager := &ManagerController{lastBrokerConfig: map[string]string{"key": "value"}}
+	agent := &AgentController{lastSubmarinerConfig: map[string]string{"key": "value"}}
+	for _, tc := range []struct {
+		name, release, namespace string
+		controller               interface{}
+		setHelm                  func(helm.HelmClient)
+		last                     func() map[string]string
+	}{
+		{"manager", "submariner-k8s-broker", BrokerNamespace, manager, manager.SetHelmClient, func() map[string]string { return manager.lastBrokerConfig }},
+		{"agent", "submariner", "submariner-operator", agent, agent.SetHelmClient, func() map[string]string { return agent.lastSubmarinerConfig }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cleanup, ok := tc.controller.(interface {
+				Cleanup(context.Context, addon.AddonConfig) error
+			})
+			require.True(t, ok, "provider must implement Cleanup")
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.namespace, Annotations: map[string]string{addon.OwnershipKey: tc.release}}},
+				&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}},
+				&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}},
+				&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "unrelated-role"}},
+			).Build()
+			hc := helm.NewMockClient()
+			hc.UninstallFn = func(string) error { return errors.New("uninstall failed") }
+			tc.setHelm(hc)
+			cfg := addon.AddonConfig{Client: cli}
+			require.ErrorContains(t, cleanup.Cleanup(context.Background(), cfg), "uninstall failed")
+			require.NotNil(t, tc.last())
+			require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: tc.namespace}, &corev1.Namespace{}))
+			if tc.name == "agent" {
+				require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: submarinerOperatorCRDRBACName}, &rbacv1.ClusterRole{}))
+				require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: submarinerOperatorCRDRBACName}, &rbacv1.ClusterRoleBinding{}))
+			}
+			require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: "unrelated-role"}, &rbacv1.ClusterRole{}))
+			hc.UninstallFn = func(string) error { return nil }
+			require.NoError(t, cleanup.Cleanup(context.Background(), cfg))
+			require.Nil(t, tc.last())
+			if tc.name == "agent" {
+				require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKey{Name: submarinerOperatorCRDRBACName}, &rbacv1.ClusterRoleBinding{})))
+			}
+			if tc.name == "agent" {
+				require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKey{Name: submarinerOperatorCRDRBACName}, &rbacv1.ClusterRole{})))
+			}
+			require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKey{Name: tc.namespace}, &corev1.Namespace{})))
+			require.Equal(t, []string{tc.release, tc.release}, hc.UninstallCalls)
+		})
+	}
+}
+
+func TestControllersReenableAfterInterruptedCleanup(t *testing.T) {
+	manager := &ManagerController{lastBrokerConfig: map[string]string{"key": "value"}}
+	agent := &AgentController{lastSubmarinerConfig: map[string]string{"key": "value"}}
+	for _, tc := range []struct {
+		name, namespace string
+		controller      interface {
+			Cleanup(context.Context, addon.AddonConfig) error
+			Reconcile(context.Context, addon.AddonConfig) error
+		}
+		setHelm func(helm.HelmClient)
+	}{
+		{"manager", BrokerNamespace, manager, manager.SetHelmClient},
+		{"agent", "submariner-operator", agent, agent.SetHelmClient},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			owner := "submariner-k8s-broker"
+			if tc.name == "agent" {
+				owner = "submariner"
+			}
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.namespace, Annotations: map[string]string{addon.OwnershipKey: owner}, Finalizers: []string{"test/hold"}}}
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: BrokerSecretName, Namespace: BrokerNamespace}, Data: map[string][]byte{"token": []byte("token"), "ca.crt": []byte("ca")}}).Build()
+			manager.mgrClient = cli
+			hc := helm.NewMockClient()
+			tc.setHelm(hc)
+			cfg := addon.AddonConfig{Client: cli, Config: map[string]string{"brokerURL": "https://hub.example.test", "brokerToken": "token", "brokerCA": base64.StdEncoding.EncodeToString([]byte("ca")), "brokerNamespace": BrokerNamespace}}
+			require.ErrorContains(t, tc.controller.Cleanup(ctx, cfg), "namespace cleanup pending")
+			hc.InstallOrUpgradeFn = func(string, string, map[string]interface{}) (*helm_release.Release, error) {
+				return nil, errors.New("install blocked")
+			}
+			require.ErrorContains(t, tc.controller.Reconcile(ctx, cfg), "install blocked")
+			require.Len(t, hc.InstallOrUpgradeCalls, 1)
+			flag := reflect.ValueOf(tc.controller).Elem().FieldByName("cleanupInProgress")
+			require.True(t, flag.IsValid())
+			require.True(t, flag.Bool())
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(ns), ns))
+			ns.Finalizers = nil
+			require.NoError(t, cli.Update(ctx, ns))
+			hc.InstallOrUpgradeFn = func(string, string, map[string]interface{}) (*helm_release.Release, error) {
+				return &helm_release.Release{}, nil
+			}
+			require.NoError(t, tc.controller.Reconcile(ctx, cfg))
+			require.Len(t, hc.InstallOrUpgradeCalls, 2)
+			require.False(t, reflect.ValueOf(tc.controller).Elem().FieldByName("cleanupInProgress").Bool())
+		})
+	}
+}
+
+func TestControllersRejectUnownedNamespaceBeforeInstall(t *testing.T) {
+	for _, name := range []string{"manager", "agent"} {
+		t.Run(name, func(t *testing.T) {
+			namespace := BrokerNamespace
+			if name == "agent" {
+				namespace = "submariner-operator"
+			}
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace, Annotations: map[string]string{"foreign": "kept"}}}
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: BrokerSecretName, Namespace: BrokerNamespace}, Data: map[string][]byte{"token": []byte("token"), "ca.crt": []byte("ca")}}).Build()
+			hc := helm.NewMockClient()
+			cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{"brokerURL": "https://hub.example.test", "brokerToken": "token", "brokerCA": base64.StdEncoding.EncodeToString([]byte("ca")), "brokerNamespace": BrokerNamespace}}
+			var err error
+			if name == "agent" {
+				c := &AgentController{mgrClient: cli}
+				c.SetHelmClient(hc)
+				err = c.Reconcile(context.Background(), cfg)
+			} else {
+				c := &ManagerController{mgrClient: cli}
+				c.SetHelmClient(hc)
+				err = c.Reconcile(context.Background(), cfg)
+			}
+			require.ErrorContains(t, err, "not owned")
+			require.Empty(t, hc.InstallOrUpgradeCalls)
+			got := &corev1.Namespace{}
+			require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(ns), got))
+			require.Equal(t, ns.Annotations, got.Annotations)
+			require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKey{Name: submarinerOperatorCRDRBACName}, &rbacv1.ClusterRole{})))
+		})
+	}
+}
+
+func TestAgentCleanupPreservesRBACOnNamespaceOwnershipReadFailure(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(role).Build()
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.Namespace); ok {
+			return errors.New("ownership unavailable")
+		}
+		return cli.Get(ctx, key, obj, opts...)
+	}}).Build()
+	c := &AgentController{lastSubmarinerConfig: map[string]string{"key": "value"}}
+	hc := helm.NewMockClient()
+	c.SetHelmClient(hc)
+	require.ErrorContains(t, c.Cleanup(context.Background(), addon.AddonConfig{Client: cli, APIReader: reader}), "ownership unavailable")
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(role), &rbacv1.ClusterRole{}))
+	require.Empty(t, hc.UninstallCalls)
+	require.NotNil(t, c.lastSubmarinerConfig)
+}
+
+func TestAgentCleanupPreservesUnownedOperatorRBAC(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{"app.kubernetes.io/managed-by": "kumquat"}}}
+	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "other"}}}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(role, binding).Build()
+	c := &AgentController{}
+	hc := helm.NewMockClient()
+	c.SetHelmClient(hc)
+	require.NoError(t, c.Cleanup(context.Background(), addon.AddonConfig{Client: cli, APIReader: cli}))
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(role), &rbacv1.ClusterRole{}))
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(binding), &rbacv1.ClusterRoleBinding{}))
+	require.Empty(t, hc.UninstallCalls)
+}
+
+func TestAgentRejectsUnownedOperatorRBAC(t *testing.T) {
+	for _, binding := range []bool{false, true} {
+		t.Run(fmt.Sprint(binding), func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, clientgoscheme.AddToScheme(scheme))
+			role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{"app.kubernetes.io/managed-by": "kumquat"}}}
+			if binding {
+				role.Labels[addon.OwnershipKey] = "submariner"
+			}
+			rb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName}}
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(role, rb, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "submariner-operator", Annotations: map[string]string{addon.OwnershipKey: "submariner"}}}).Build()
+			c := &AgentController{mgrClient: cli}
+			hc := helm.NewMockClient()
+			c.SetHelmClient(hc)
+			err := c.Reconcile(context.Background(), addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{"brokerURL": "https://hub.example.test", "brokerToken": "token"}})
+			require.ErrorContains(t, err, "not owned")
+			require.Empty(t, hc.InstallOrUpgradeCalls)
+			got := &rbacv1.ClusterRoleBinding{}
+			require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(rb), got))
+			require.Equal(t, rb.Labels, got.Labels)
+		})
+	}
+}
+
+func TestAgentCleanupWaitsForBothRBACResources(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}, Finalizers: []string{"test/hold"}}}
+	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}, Finalizers: []string{"test/hold"}}}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(role, binding, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "unrelated-role"}}).Build()
+	agent := &AgentController{lastSubmarinerConfig: map[string]string{"key": "value"}}
+	agent.SetHelmClient(helm.NewMockClient())
+	cfg := addon.AddonConfig{Client: cli}
+	err := agent.Cleanup(ctx, cfg)
+	require.ErrorContains(t, err, "RBAC cleanup pending")
+	require.ErrorContains(t, err, "ClusterRoleBinding")
+	require.NotNil(t, agent.lastSubmarinerConfig)
+	for _, obj := range []client.Object{role, binding} {
+		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+		require.False(t, obj.GetDeletionTimestamp().IsZero())
+		obj.SetFinalizers(nil)
+		require.NoError(t, cli.Update(ctx, obj))
+	}
+	require.NoError(t, agent.Cleanup(ctx, cfg))
+	require.Nil(t, agent.lastSubmarinerConfig)
+	require.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(role), &rbacv1.ClusterRole{})))
+	require.True(t, apierrors.IsNotFound(cli.Get(ctx, client.ObjectKeyFromObject(binding), &rbacv1.ClusterRoleBinding{})))
+	require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: "unrelated-role"}, &rbacv1.ClusterRole{}))
+}
+
+func TestAgentCleanupUsesAuthoritativeRBACReader(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	cached := fake.NewClientBuilder().WithScheme(scheme).Build()
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}}
+	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, Labels: map[string]string{addon.OwnershipKey: "submariner"}}}
+	authoritative := fake.NewClientBuilder().WithScheme(scheme).WithObjects(role, binding).Build()
+	agent := &AgentController{lastSubmarinerConfig: map[string]string{"key": "value"}}
+	agent.SetHelmClient(helm.NewMockClient())
+	cfg := addon.AddonConfig{Client: cached, APIReader: authoritative}
+	require.ErrorContains(t, agent.Cleanup(ctx, cfg), "RBAC cleanup pending")
+	require.NotNil(t, agent.lastSubmarinerConfig)
+	require.NoError(t, authoritative.Delete(ctx, role))
+	require.NoError(t, authoritative.Delete(ctx, binding))
+	require.NoError(t, agent.Cleanup(ctx, cfg))
+	require.Nil(t, agent.lastSubmarinerConfig)
+}
+
+func TestAgentCleanupAggregatesRBACObservationErrors(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			switch obj.(type) {
+			case *rbacv1.ClusterRole:
+				return errors.New("role observation denied")
+			case *rbacv1.ClusterRoleBinding:
+				return errors.New("binding observation denied")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
+	agent := &AgentController{lastSubmarinerConfig: map[string]string{"key": "value"}}
+	agent.SetHelmClient(helm.NewMockClient())
+	err := agent.Cleanup(context.Background(), addon.AddonConfig{Client: cli, APIReader: reader})
+	require.ErrorContains(t, err, "role observation denied")
+	require.ErrorContains(t, err, "binding observation denied")
+	require.NotNil(t, agent.lastSubmarinerConfig)
+}
 
 func TestGetBrokerInfo(t *testing.T) {
 	scheme := runtime.NewScheme()
@@ -323,7 +592,10 @@ func TestAgentController_Reconcile_WithMockHelm(t *testing.T) {
 	ac := &AgentController{}
 	ac.SetHelmClient(mockHelm)
 
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	config := addon.AddonConfig{
+		Client:      fake.NewClientBuilder().WithScheme(scheme).Build(),
 		ClusterName: "test-cluster",
 		Config: map[string]string{
 			"brokerURL":       "https://broker.example.com",
@@ -362,7 +634,10 @@ func TestAgentController_Reconcile_HelmError(t *testing.T) {
 	ac := &AgentController{}
 	ac.SetHelmClient(mockHelm)
 
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	config := addon.AddonConfig{
+		Client:      fake.NewClientBuilder().WithScheme(scheme).Build(),
 		ClusterName: "test-cluster",
 		Config: map[string]string{
 			"brokerURL":       "https://broker.example.com",
@@ -547,4 +822,32 @@ func TestAgentController_SubmarinerConfigChanged_Detection(t *testing.T) {
 	// Fifth reconciliation with same token - should not detect change
 	changed = ac.hasSubmarinerConfigChanged(config3.Config)
 	assert.False(t, changed, "should not detect change when config is same after update")
+}
+func TestAgentCleanupRBACUIDReplacementIsPreserved(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: submarinerOperatorCRDRBACName, UID: types.UID("original"), Labels: map[string]string{addon.OwnershipKey: "submariner"}}}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(role).WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		if _, ok := obj.(*rbacv1.ClusterRole); !ok {
+			return c.Delete(ctx, obj, opts...)
+		}
+		options := &client.DeleteOptions{}
+		options.ApplyOptions(opts)
+		require.NotNil(t, options.Preconditions)
+		require.NotNil(t, options.Preconditions.UID)
+		require.Equal(t, role.UID, *options.Preconditions.UID)
+		require.NoError(t, c.Delete(ctx, role))
+		replacement := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: role.Name, UID: types.UID("replacement")}}
+		require.NoError(t, c.Create(ctx, replacement))
+		// The fake client does not enforce UID preconditions; emulate API-server Conflict.
+		return apierrors.NewConflict(schema.GroupResource{Group: rbacv1.GroupName, Resource: "clusterroles"}, role.Name, errors.New("UID conflict"))
+	}}).Build()
+	c := &AgentController{lastSubmarinerConfig: map[string]string{"key": "value"}}
+	c.SetHelmClient(helm.NewMockClient())
+	require.ErrorContains(t, c.Cleanup(ctx, addon.AddonConfig{Client: cli, APIReader: cli}), "UID conflict")
+	got := &rbacv1.ClusterRole{}
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(role), got))
+	require.Equal(t, types.UID("replacement"), got.UID)
+	require.NotNil(t, c.lastSubmarinerConfig)
 }

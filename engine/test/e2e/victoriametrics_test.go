@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -211,10 +212,24 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 
 		// Wait for namespace to be deleted (cleanup)
 		err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 2*time.Minute, true, func(ctx context.Context) (bool, error) {
+			reader := env.Manager.GetAPIReader()
+			latest := &clusterv1alpha1.ManagedCluster{}
+			if err := reader.Get(ctx, types.NamespacedName{Name: mc.Name}, latest); err != nil {
+				return false, err
+			}
+			disabled := false
+			for _, status := range latest.Status.AddonStatus {
+				if status.Name == victoriametrics.AddonName && status.State == "Disabled" {
+					disabled = true
+				}
+			}
 			ns := &corev1.Namespace{}
-			err := c.Get(ctx, types.NamespacedName{Name: victoriametrics.VictoriaMetricsNamespace}, ns)
+			err := reader.Get(ctx, types.NamespacedName{Name: victoriametrics.VictoriaMetricsNamespace}, ns)
 			if errors.IsNotFound(err) {
-				return true, nil
+				return disabled, nil
+			}
+			if err == nil && disabled {
+				return false, fmt.Errorf("addon reported Disabled while VictoriaMetrics namespace still exists")
 			}
 			return false, err
 		})
@@ -244,7 +259,16 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 				}
 				return false, err
 			}
-			return deploy.Status.ReadyReplicas > 0, nil
+			latest := &clusterv1alpha1.ManagedCluster{}
+			if err := env.Manager.GetAPIReader().Get(ctx, types.NamespacedName{Name: mc.Name}, latest); err != nil {
+				return false, err
+			}
+			for _, status := range latest.Status.AddonStatus {
+				if status.Name == victoriametrics.AddonName && status.State == "Applied" {
+					return deploy.Status.ReadyReplicas > 0, nil
+				}
+			}
+			return false, nil
 		})
 		require.NoError(t, err, "VictoriaMetrics should be running again after re-enabling")
 	})

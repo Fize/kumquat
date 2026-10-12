@@ -19,6 +19,7 @@ type AddonConfig struct {
 	ClusterName string
 	Config      map[string]string
 	Client      client.Client
+	APIReader   client.Reader
 }
 
 type Addon interface {
@@ -30,4 +31,5 @@ type Addon interface {
 
 type AddonController interface {
 	Reconcile(ctx context.Context, config AddonConfig) error
+	Cleanup(ctx context.Context, config AddonConfig) error
 }

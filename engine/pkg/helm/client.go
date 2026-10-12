@@ -1,7 +1,7 @@
 package helm
 
 import (
-	"context"
+	stderrors "errors"
 	"fmt"
 	"os"
 	"strings"
@@ -11,9 +11,7 @@ import (
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/cli"
 	"helm.sh/helm/v3/pkg/release"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	"helm.sh/helm/v3/pkg/storage/driver"
 )
 
 type HelmClient interface {
@@ -47,53 +45,6 @@ func NewClient(namespace string) (*Client, error) {
 
 func NewClientInCluster(namespace string) (*Client, error) {
 	return NewClient(namespace)
-}
-
-// EnsureNamespaceWithHelmLabels ensures the target namespace exists with Helm ownership labels.
-// This prevents "cannot be imported into the current release: invalid ownership metadata" errors
-// when a namespace was created outside of Helm (e.g., by a previous failed install or by the chart itself).
-func EnsureNamespaceWithHelmLabels(ctx context.Context, k8sClient client.Client, namespace string) error {
-	if k8sClient == nil {
-		return nil
-	}
-	ns := &corev1.Namespace{}
-	err := k8sClient.Get(ctx, client.ObjectKey{Name: namespace}, ns)
-	if err != nil {
-		if errors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("failed to get namespace %s: %w", namespace, err)
-	}
-
-	needsUpdate := false
-	if ns.Labels == nil {
-		ns.Labels = make(map[string]string)
-		needsUpdate = true
-	}
-	if ns.Labels["app.kubernetes.io/managed-by"] != "Helm" {
-		ns.Labels["app.kubernetes.io/managed-by"] = "Helm"
-		needsUpdate = true
-	}
-	if ns.Annotations == nil {
-		ns.Annotations = make(map[string]string)
-		needsUpdate = true
-	}
-	// Use a generic release name annotation to satisfy Helm's ownership check.
-	if ns.Annotations["meta.helm.sh/release-name"] == "" {
-		ns.Annotations["meta.helm.sh/release-name"] = "kumquat-addon"
-		needsUpdate = true
-	}
-	if ns.Annotations["meta.helm.sh/release-namespace"] == "" {
-		ns.Annotations["meta.helm.sh/release-namespace"] = namespace
-		needsUpdate = true
-	}
-
-	if needsUpdate {
-		if err := k8sClient.Update(ctx, ns); err != nil {
-			return fmt.Errorf("failed to update namespace %s with Helm labels: %w", namespace, err)
-		}
-	}
-	return nil
 }
 
 func (c *Client) InstallOrUpgrade(releaseName string, chartPath string, values map[string]interface{}) (*release.Release, error) {
@@ -183,5 +134,8 @@ func (c *Client) resolveChartPath(chartPath string) (string, error) {
 func (c *Client) Uninstall(releaseName string) error {
 	client := action.NewUninstall(c.cfg)
 	_, err := client.Run(releaseName)
+	if stderrors.Is(err, driver.ErrReleaseNotFound) {
+		return nil
+	}
 	return err
 }

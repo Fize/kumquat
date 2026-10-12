@@ -15,12 +15,13 @@ import (
 )
 
 type AddonReconciler struct {
-	HubClient   client.Client
-	LocalClient client.Client
-	Scheme      *runtime.Scheme
-	ClusterName string
-	Controllers map[string]addon.AddonController
-	Registry    addon.AddonRegistry
+	HubClient      client.Client
+	LocalClient    client.Client
+	LocalAPIReader client.Reader
+	Scheme         *runtime.Scheme
+	ClusterName    string
+	Controllers    map[string]addon.AddonController
+	Registry       addon.AddonRegistry
 }
 
 func (r *AddonReconciler) getRegistry() addon.AddonRegistry {
@@ -45,6 +46,7 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	logger.Info("Reconciling addons for cluster", "cluster", cluster.Name)
 
 	statusUpdated := false
+	needsRetry := false
 	addonStatuses := cluster.Status.AddonStatus
 
 	for _, a := range r.getRegistry().List() {
@@ -62,7 +64,16 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 
 		if !enabled {
-			addonStatuses = updateAddonStatus(addonStatuses, addonName, "Disabled", "Addon is disabled")
+			controller := r.Controllers[addonName]
+			if controller == nil {
+				addonStatuses = updateAddonStatus(addonStatuses, addonName, "Pending", "Cleanup controller not registered")
+				needsRetry = true
+			} else if err := controller.Cleanup(ctx, addon.AddonConfig{ClusterName: cluster.Name, Config: config, Client: r.LocalClient, APIReader: r.LocalAPIReader}); err != nil {
+				addonStatuses = updateAddonStatus(addonStatuses, addonName, "Failed", err.Error())
+				needsRetry = true
+			} else {
+				addonStatuses = updateAddonStatus(addonStatuses, addonName, "Disabled", "Addon cleanup completed")
+			}
 			statusUpdated = true
 			continue
 		}
@@ -79,6 +90,7 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			ClusterName: cluster.Name,
 			Config:      config,
 			Client:      r.LocalClient,
+			APIReader:   r.LocalAPIReader,
 		}
 
 		logger.Info("Calling AgentController.Reconcile", "addon", addonName)
@@ -110,6 +122,9 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 	}
 
+	if needsRetry {
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -129,6 +144,7 @@ func updateAddonStatus(statuses []storagev1alpha1.AddonStatus, name, state, mess
 }
 
 func (r *AddonReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.LocalAPIReader = mgr.GetAPIReader()
 	r.Controllers = make(map[string]addon.AddonController)
 
 	for _, a := range r.getRegistry().List() {

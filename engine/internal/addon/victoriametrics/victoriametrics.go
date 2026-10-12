@@ -11,7 +11,6 @@ import (
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	"github.com/fize/kumquat/engine/pkg/helm"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -115,10 +114,11 @@ func (a *VictoriaMetricsAddon) Manifests() []runtime.Object {
 }
 
 type ManagerController struct {
-	mgrClient    client.Client
-	helmClient   helm.HelmClient
-	mu           sync.RWMutex
-	lastVMConfig map[string]string
+	mgrClient         client.Client
+	helmClient        helm.HelmClient
+	mu                sync.RWMutex
+	lastVMConfig      map[string]string
+	cleanupInProgress bool
 }
 
 func (c *ManagerController) SetHelmClient(hc helm.HelmClient) {
@@ -133,8 +133,11 @@ func (c *ManagerController) getHelmClient(namespace string) (helm.HelmClient, er
 }
 
 func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonConfig) error {
+	if err := addon.EnsureOwnedNamespace(ctx, config, "victoria-metrics", VictoriaMetricsNamespace); err != nil {
+		return err
+	}
 	c.mu.Lock()
-	shouldUpdate := c.shouldUpdateVM(config.Config)
+	shouldUpdate := c.cleanupInProgress || c.shouldUpdateVM(config.Config)
 	c.mu.Unlock()
 
 	if shouldUpdate {
@@ -181,6 +184,9 @@ func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonCon
 		}
 	}
 
+	c.mu.Lock()
+	c.cleanupInProgress = false
+	c.mu.Unlock()
 	return nil
 }
 
@@ -210,14 +216,6 @@ func (c *ManagerController) updateLastVMConfig(cfg map[string]string) {
 }
 
 func (c *ManagerController) ensureVictoriaMetrics(ctx context.Context, config addon.AddonConfig) error {
-	ns := &corev1.Namespace{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: VictoriaMetricsNamespace,
-		},
-	}
-	if err := c.mgrClient.Create(ctx, ns); err != nil {
-	}
-
 	chartURL, err := resolveChartURL(chartURLConfig{
 		URL:          config.Config[ConfigVMChartURL],
 		RepoURL:      firstNonEmpty(config.Config[ConfigVMChartRepoURL], os.Getenv(EnvVMChartURL), defaultVMChartRepoURL),
@@ -304,6 +302,7 @@ type AgentController struct {
 	helmClient        helm.HelmClient
 	mu                sync.RWMutex
 	lastVmAgentConfig map[string]string
+	cleanupInProgress bool
 }
 
 func (c *AgentController) SetHelmClient(hc helm.HelmClient) {
@@ -324,8 +323,13 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 		return fmt.Errorf("%w: victoriametricsURL not configured", addon.ErrPrerequisitesNotMet)
 	}
 
+	if err := addon.EnsureOwnedNamespace(ctx, config, "vm-agent", VmAgentNamespace); err != nil {
+		return err
+	}
 	if c.hasVmAgentConfigChanged(config.Config) {
+		c.mu.Lock()
 		c.lastVmAgentConfig = nil
+		c.mu.Unlock()
 	}
 
 	chartURL, err := resolveChartURL(chartURLConfig{
@@ -385,6 +389,9 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 		return fmt.Errorf("failed to install vmagent: %v", err)
 	}
 
+	c.mu.Lock()
+	c.cleanupInProgress = false
+	c.mu.Unlock()
 	return nil
 }
 
@@ -526,4 +533,42 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func (c *ManagerController) Cleanup(ctx context.Context, config addon.AddonConfig) error {
+	c.mu.Lock()
+	c.cleanupInProgress = true
+	c.mu.Unlock()
+	hc, err := c.getHelmClient(VictoriaMetricsNamespace)
+	cleanupErr := addon.CleanupHelmRelease(ctx, config, hc, "victoria-metrics", VictoriaMetricsNamespace)
+	if err != nil {
+		return fmt.Errorf("create cleanup Helm client: %w; cleanup: %v", err, cleanupErr)
+	}
+	if cleanupErr != nil {
+		return cleanupErr
+	}
+	c.mu.Lock()
+	c.lastVMConfig = nil
+	c.cleanupInProgress = false
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *AgentController) Cleanup(ctx context.Context, config addon.AddonConfig) error {
+	c.mu.Lock()
+	c.cleanupInProgress = true
+	c.mu.Unlock()
+	hc, err := c.getHelmClient(VmAgentNamespace)
+	cleanupErr := addon.CleanupHelmRelease(ctx, config, hc, "vm-agent", VmAgentNamespace)
+	if err != nil {
+		return fmt.Errorf("create cleanup Helm client: %w; cleanup: %v", err, cleanupErr)
+	}
+	if cleanupErr != nil {
+		return cleanupErr
+	}
+	c.mu.Lock()
+	c.lastVmAgentConfig = nil
+	c.cleanupInProgress = false
+	c.mu.Unlock()
+	return nil
 }
