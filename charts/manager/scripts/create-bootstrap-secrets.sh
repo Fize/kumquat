@@ -12,6 +12,7 @@ NAMESPACE="${NAMESPACE:-kumquat-system}"
 EDGE_SECRET="${EDGE_SECRET:-engine-agent-bootstrap}"
 TOKEN_TTL_SECONDS="${TOKEN_TTL_SECONDS:-7200}"
 TUNNEL_TLS_SECRET="${TUNNEL_TLS_SECRET:-engine-manager-secret}"
+TUNNEL_CA_SECRET="${TUNNEL_CA_SECRET:-engine-manager-ca}"
 ENABLE_HUB_ADDON_READ="${ENABLE_HUB_ADDON_READ:-false}"
 group="system:bootstrappers:engine-agent:${CLUSTER_NAME}"
 token_id="$(printf '%s' "${CLUSTER_NAME}" | openssl dgst -sha256 -r | cut -c1-6)"
@@ -26,6 +27,33 @@ if ! kubectl --context "${HUB_CONTEXT}" get crd managedclusters.storage.kumquat.
 fi
 if ! kubectl --context "${HUB_CONTEXT}" -n "${NAMESPACE}" get secret "${TUNNEL_TLS_SECRET}" >/dev/null 2>&1; then
   printf 'manager TLS Secret %s/%s is not ready; install manager and wait for its Certificate first\n' "${NAMESPACE}" "${TUNNEL_TLS_SECRET}" >&2
+  exit 1
+fi
+
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "${tmp_dir}"' EXIT
+chmod 700 "${tmp_dir}"
+kubectl --context "${HUB_CONTEXT}" -n "${NAMESPACE}" get secret "${TUNNEL_TLS_SECRET}" -o jsonpath='{.data.ca\.crt}' | base64 --decode >"${tmp_dir}/tunnel-ca.crt"
+if [[ ! -s "${tmp_dir}/tunnel-ca.crt" ]]; then
+  printf 'manager TLS CA bundle is not ready; wait for the serving Certificate before bootstrap\n' >&2
+  exit 1
+fi
+chmod 600 "${tmp_dir}/tunnel-ca.crt"
+kubectl --context "${HUB_CONTEXT}" -n "${NAMESPACE}" get secret "${TUNNEL_CA_SECRET}" -o jsonpath='{.data.tls\.crt}' | base64 --decode >"${tmp_dir}/current-ca.crt"
+chmod 600 "${tmp_dir}/current-ca.crt"
+if [[ ! -s "${tmp_dir}/current-ca.crt" ]]; then
+  printf 'current manager CA is not ready; wait for the CA Certificate before bootstrap\n' >&2
+  exit 1
+fi
+if ! cmp -s "${tmp_dir}/tunnel-ca.crt" "${tmp_dir}/current-ca.crt"; then
+  printf 'serving CA differs from current manager CA; wait for serving Certificate reissuance\n' >&2
+  exit 1
+fi
+
+kubectl --context "${HUB_CONTEXT}" -n "${NAMESPACE}" get secret "${TUNNEL_TLS_SECRET}" -o jsonpath='{.data.tls\.crt}' | base64 --decode >"${tmp_dir}/serving.crt"
+chmod 600 "${tmp_dir}/serving.crt"
+if ! openssl verify -CAfile "${tmp_dir}/current-ca.crt" "${tmp_dir}/serving.crt" >/dev/null 2>&1; then
+  printf 'serving certificate does not verify against current manager CA; wait for serving Certificate readiness\n' >&2
   exit 1
 fi
 
@@ -122,13 +150,9 @@ subjects:
 YAML
 fi
 
-tmp_dir="$(mktemp -d)"
-trap 'rm -rf "${tmp_dir}"' EXIT
-chmod 700 "${tmp_dir}"
 printf '%s' "${token_id}.${token_secret}" >"${tmp_dir}/token"
 chmod 600 "${tmp_dir}/token"
 kubectl config view --raw --minify --context "${HUB_CONTEXT}" -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 --decode >"${tmp_dir}/hub-ca.crt"
-kubectl --context "${HUB_CONTEXT}" -n "${NAMESPACE}" get secret "${TUNNEL_TLS_SECRET}" -o jsonpath='{.data.tls\.crt}' | base64 --decode >"${tmp_dir}/tunnel-ca.crt"
 chmod 600 "${tmp_dir}/hub-ca.crt" "${tmp_dir}/tunnel-ca.crt"
 
 kubectl --context "${EDGE_CONTEXT}" create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl --context "${EDGE_CONTEXT}" apply -f - >/dev/null

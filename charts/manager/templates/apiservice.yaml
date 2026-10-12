@@ -5,6 +5,8 @@ apiVersion: apiregistration.k8s.io/v1
 kind: APIService
 metadata:
   name: v1alpha1.cluster.kumquat.io
+  annotations:
+    cert-manager.io/inject-ca-from: {{ printf "%s/%s" .Release.Namespace (include "manager.fullname" .) | quote }}
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 spec:
@@ -16,7 +18,3 @@ spec:
     namespace: {{ .Release.Namespace }}
     port: 443
   version: v1alpha1
-  {{- if .Values.caBundle }}
-  caBundle: {{ .Values.caBundle }}
-  {{- end }}
-  insecureSkipTLSVerify: {{ .Values.insecureSkipTLSVerify | default true }}

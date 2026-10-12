@@ -12,6 +12,52 @@ assert_absent() {
 }
 
 output="$(helm template engine-manager "${ROOT}/charts/manager")"
+# Validate references within each rendered object, not just matching names globally.
+awk '
+function finish() {
+  if (kind == "Issuer" && name == "engine-manager-selfsigned") {
+    if (!selfsigned) fail("bootstrap issuer must be selfSigned")
+    bootstrap++
+  }
+  if (kind == "Certificate" && name == "engine-manager-ca") {
+    if (isca != "true" || secret != "engine-manager-ca" || ref != "engine-manager-selfsigned") fail("CA certificate must use bootstrap issuer and its dedicated CA secret")
+    root++
+  }
+  if (kind == "Issuer" && name == "engine-manager-ca") {
+    if (casecret != "engine-manager-ca") fail("CA issuer must reference CA certificate secret")
+    issuer++
+  }
+  if (kind == "Certificate" && name == "engine-manager") {
+    if (ref != "engine-manager-ca" || secret != "engine-manager-secret") fail("serving certificate must use CA issuer")
+    serving++
+  }
+  if (kind == "Issuer" && name == "engine-manager") fail("legacy selfSigned issuer name must not be reused")
+}
+function fail(message) { print message > "/dev/stderr"; failed=1 }
+/^---$/ { finish(); kind=""; name=""; selfsigned=0; isca=""; secret=""; ref=""; casecret=""; inref=0 }
+/^kind:/ { kind=$2 }
+/^  name:/ { name=$2 }
+/^  selfSigned:/ { selfsigned=1 }
+/^  isCA:/ { isca=$2 }
+/^  secretName:/ { secret=$2 }
+/^  issuerRef:/ { inref=1 }
+/^    name:/ { if (inref) ref=$2 }
+/^    secretName:/ { casecret=$2 }
+END { finish(); if (bootstrap != 1 || root != 1 || issuer != 1 || serving != 1) fail("incomplete rendered CA trust chain"); exit failed }
+' <<<"${output}"
+
+apiservice_output="$(helm template engine-manager "${ROOT}/charts/manager" --namespace kumquat-system --show-only templates/apiservice.yaml)"
+grep -Fq 'cert-manager.io/inject-ca-from: "kumquat-system/engine-manager"' <<<"${apiservice_output}" || {
+  printf 'APIService must inject trust from the serving Certificate\n' >&2; exit 1
+}
+assert_absent 'insecureSkipTLSVerify:' "${apiservice_output}"
+for legacy in true false; do
+  legacy_output="$(helm template engine-manager "${ROOT}/charts/manager" --namespace kumquat-system \
+    --set "insecureSkipTLSVerify=${legacy}" --set caBundle=aW52YWxpZA== --show-only templates/apiservice.yaml)"
+  assert_absent 'insecureSkipTLSVerify:' "${legacy_output}"
+  assert_absent 'caBundle:' "${legacy_output}"
+done
+
 # Check operation grants in the Manager role, rather than finding resource names
 # in unrelated roles or chart objects. This reads Helm's block-list RBAC output.
 manager_roles="$(helm template engine-manager "${ROOT}/charts/manager" --show-only templates/clusterrole.yaml)"
@@ -90,6 +136,29 @@ grep -Fq -- '--from-file=tunnel-ca.crt=' "${ROOT}/charts/manager/scripts/create-
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "${tmp_dir}"' EXIT
 mkdir -p "${tmp_dir}/bin"
+cat >"${tmp_dir}/ca.cnf" <<'CONF'
+[req]
+distinguished_name=dn
+x509_extensions=ca_extensions
+prompt=no
+[dn]
+CN=temporary-test-CA
+[ca_extensions]
+basicConstraints=critical,CA:TRUE
+keyUsage=critical,keyCertSign,cRLSign
+CONF
+for ca in current old; do
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -config "${tmp_dir}/ca.cnf" \
+    -subj "/CN=${ca}-test-CA" -keyout "${tmp_dir}/${ca}.key" -out "${tmp_dir}/${ca}.crt" >/dev/null 2>&1
+done
+openssl req -newkey rsa:2048 -nodes -subj '/CN=serving-test' \
+  -keyout "${tmp_dir}/serving.key" -out "${tmp_dir}/serving.csr" >/dev/null 2>&1
+for ca in current old; do
+  openssl x509 -req -in "${tmp_dir}/serving.csr" -CA "${tmp_dir}/${ca}.crt" -CAkey "${tmp_dir}/${ca}.key" \
+    -set_serial 1 -days 1 -out "${tmp_dir}/${ca}-leaf.crt" >/dev/null 2>&1
+done
+export FAKE_CA_FILE="${tmp_dir}/current.crt" FAKE_OLD_CA_FILE="${tmp_dir}/old.crt"
+export FAKE_LEAF_FILE="${tmp_dir}/current-leaf.crt" FAKE_OLD_LEAF_FILE="${tmp_dir}/old-leaf.crt"
 cat >"${tmp_dir}/bin/kubectl" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -98,12 +167,35 @@ case " $* " in
     [[ "${FAKE_FAIL_CRD:-false}" != "true" ]] || exit 1 ;;
   *" config view "*) printf 'aHViLWNh' ;;
   *" get secret bootstrap-token-"*) printf 'edge' ;;
-  *" get secret engine-manager-secret "*)
+  *" get secret engine-manager-secret "*|*" get secret custom-serving "*)
     [[ "${FAKE_FAIL_TLS:-false}" != "true" ]] || exit 1
-    printf 'dHVubmVsLWNh' ;;
+    case " $* " in
+      *'jsonpath={.data.ca\.crt}'*)
+        if [[ "${FAKE_EMPTY_CA:-false}" != true ]]; then
+          ca="${FAKE_CA_FILE}"; [[ "${FAKE_MISMATCH_CA:-false}" != true ]] || ca="${FAKE_OLD_CA_FILE}"
+          base64 <"${ca}"
+        fi ;;
+      *'jsonpath={.data.tls\.crt}'*)
+        leaf="${FAKE_LEAF_FILE}"; [[ "${FAKE_MISMATCH_CA:-false}" != true && "${FAKE_BAD_LEAF:-false}" != true ]] || leaf="${FAKE_OLD_LEAF_FILE}"
+        base64 <"${leaf}" ;;
+    esac ;;
+  *" get secret engine-manager-ca "*|*" get secret custom-ca "*)
+    case " $* " in *'jsonpath={.data.tls\.crt}'*) base64 <"${FAKE_CA_FILE}" ;; esac ;;
   *" apply -f - "*) tee -a "${FAKE_KUBE_LOG}" >/dev/null ;;
   *" create namespace "*) printf '%s\n' 'apiVersion: v1' 'kind: Namespace' 'metadata: {name: kumquat-system}' ;;
-  *" create secret generic "*) printf '%s\n' 'apiVersion: v1' 'kind: Secret' 'metadata: {name: engine-agent-bootstrap}' ;;
+  *" create secret generic "*)
+    checked=false
+    for arg in "$@"; do
+      case "${arg}" in
+        --from-file=tunnel-ca.crt=*)
+          file="${arg#--from-file=tunnel-ca.crt=}"
+          expected="${FAKE_CA_FILE}"; [[ "${FAKE_MISMATCH_CA:-false}" != true ]] || expected="${FAKE_OLD_CA_FILE}"
+          cmp -s "${file}" "${expected}" || { printf 'bootstrap tunnel trust must be ca.crt, not the leaf certificate\n' >&2; exit 1; }
+          checked=true ;;
+      esac
+    done
+    [[ "${checked}" == true ]] || { printf 'missing tunnel CA file\n' >&2; exit 1; }
+    printf '%s\n' 'apiVersion: v1' 'kind: Secret' 'metadata: {name: engine-agent-bootstrap}' ;;
   *) printf 'unexpected kubectl invocation: %s\n' "$*" >&2; exit 1 ;;
 esac
 SH
@@ -121,8 +213,32 @@ if PATH="${tmp_dir}/bin:${PATH}" FAKE_FAIL_TLS=true HUB_CONTEXT=hub EDGE_CONTEXT
   exit 1
 fi
 grep -Fq 'manager TLS Secret' "${tmp_dir}/missing-tls.out"
+if PATH="${tmp_dir}/bin:${PATH}" FAKE_EMPTY_CA=true HUB_CONTEXT=hub EDGE_CONTEXT=edge CLUSTER_NAME=edge \
+  "${ROOT}/charts/manager/scripts/create-bootstrap-secrets.sh" >"${tmp_dir}/missing-ca.out" 2>&1; then
+  printf 'bootstrap script accepted a TLS Secret without a CA bundle\n' >&2
+  exit 1
+fi
+grep -Fq 'manager TLS CA bundle is not ready' "${tmp_dir}/missing-ca.out" || {
+  printf 'bootstrap must reject missing CA before token rotation\n' >&2; exit 1
+}
+[[ ! -s "${FAKE_KUBE_LOG}" ]] || { printf 'missing CA must not mutate Hub or Edge resources\n' >&2; exit 1; }
+if PATH="${tmp_dir}/bin:${PATH}" FAKE_MISMATCH_CA=true HUB_CONTEXT=hub EDGE_CONTEXT=edge CLUSTER_NAME=edge \
+  "${ROOT}/charts/manager/scripts/create-bootstrap-secrets.sh" >"${tmp_dir}/mismatch-ca.out" 2>&1; then
+  printf 'bootstrap accepted a stale serving CA during an issuer upgrade\n' >&2; exit 1
+fi
+grep -Fq 'serving CA differs from current manager CA' "${tmp_dir}/mismatch-ca.out"
+[[ ! -s "${FAKE_KUBE_LOG}" ]] || { printf 'CA mismatch must not mutate Hub or Edge resources\n' >&2; exit 1; }
+if PATH="${tmp_dir}/bin:${PATH}" FAKE_BAD_LEAF=true HUB_CONTEXT=hub EDGE_CONTEXT=edge CLUSTER_NAME=edge \
+  "${ROOT}/charts/manager/scripts/create-bootstrap-secrets.sh" >"${tmp_dir}/bad-leaf.out" 2>&1; then
+  printf 'bootstrap accepted a serving leaf not signed by the current CA\n' >&2; exit 1
+fi
+grep -Fq 'serving certificate does not verify against current manager CA' "${tmp_dir}/bad-leaf.out"
+[[ ! -s "${FAKE_KUBE_LOG}" ]] || { printf 'invalid serving chain must not mutate Hub or Edge resources\n' >&2; exit 1; }
 for run in 1 2; do
+  tls_secret=engine-manager-secret; ca_secret=engine-manager-ca
+  if [[ "${run}" == 2 ]]; then tls_secret=custom-serving; ca_secret=custom-ca; fi
   PATH="${tmp_dir}/bin:${PATH}" HUB_CONTEXT=hub EDGE_CONTEXT=edge CLUSTER_NAME=edge \
+    TUNNEL_TLS_SECRET="${tls_secret}" TUNNEL_CA_SECRET="${ca_secret}" \
     "${ROOT}/charts/manager/scripts/create-bootstrap-secrets.sh" >"${tmp_dir}/run-${run}.out"
 done
 first_secret="$(sed -n 's/^Rotated Hub Secret: //p' "${tmp_dir}/run-1.out")"

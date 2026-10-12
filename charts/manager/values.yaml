@@ -31,14 +31,6 @@ service:
   type: ClusterIP
   # nodePort: 30443
 
-# APIService configuration
-# The aggregated APIServer provides virtual Cluster resources (cluster.kumquat.io/v1alpha1)
-# backed by ManagedCluster CRDs (storage.kumquat.io/v1alpha1)
-# Set to true to skip TLS verification (for development/testing)
-insecureSkipTLSVerify: true
-# CA bundle for the APIService (base64 encoded). If not set, insecureSkipTLSVerify should be true
-# caBundle: ""
-
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""

@@ -1,6 +1,14 @@
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
-  name: {{ include "manager.fullname" . }}
+  name: {{ include "manager.fullname" . }}-selfsigned
 spec:
   selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ include "manager.fullname" . }}-ca
+spec:
+  ca:
+    secretName: {{ include "manager.fullname" . }}-ca

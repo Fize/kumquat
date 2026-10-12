@@ -1,6 +1,18 @@
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
+  name: {{ include "manager.fullname" . }}-ca
+spec:
+  isCA: true
+  commonName: {{ printf "%s-ca" (include "manager.fullname" .) | trunc 64 | trimSuffix "-" | quote }}
+  secretName: {{ include "manager.fullname" . }}-ca
+  issuerRef:
+    kind: Issuer
+    name: {{ include "manager.fullname" . }}-selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
   name: {{ include "manager.fullname" . }}
 spec:
   dnsNames:
@@ -17,5 +29,5 @@ spec:
   {{- end }}
   issuerRef:
     kind: Issuer
-    name: {{ include "manager.fullname" . }}
+    name: {{ include "manager.fullname" . }}-ca
   secretName: {{ include "manager.fullname" . }}-secret
