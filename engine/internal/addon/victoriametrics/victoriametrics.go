@@ -2,7 +2,10 @@ package victoriametrics
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -13,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -110,7 +114,7 @@ func (a *VictoriaMetricsAddon) ManagerController(mgr ctrl.Manager) (addon.AddonC
 }
 
 func (a *VictoriaMetricsAddon) AgentController(mgr ctrl.Manager) (addon.AddonController, error) {
-	return &AgentController{}, nil
+	return &AgentController{namespace: firstNonEmpty(os.Getenv("NAMESPACE"), "default")}, nil
 }
 
 func (a *VictoriaMetricsAddon) Manifests() []runtime.Object {
@@ -382,6 +386,7 @@ func (c *ManagerController) resolveVictoriaMetricsURL(ctx context.Context, confi
 }
 
 type AgentController struct {
+	namespace         string
 	helmClient        helm.HelmClient
 	mu                sync.RWMutex
 	lastVmAgentConfig map[string]string
@@ -404,6 +409,16 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 
 	if vmURL == "" {
 		return fmt.Errorf("%w: victoriametricsURL not configured", addon.ErrPrerequisitesNotMet)
+	}
+
+	parsed, err := url.Parse(vmURL)
+	if err != nil {
+		return fmt.Errorf("invalid VictoriaMetrics URL")
+	}
+	if strings.HasSuffix(strings.ToLower(parsed.Hostname()), "."+VictoriaMetricsNamespace+".svc.clusterset.local") {
+		if err := ensureImportNamespace(ctx, config, c.namespace); err != nil {
+			return err
+		}
 	}
 
 	if err := addon.EnsureOwnedNamespace(ctx, config, "vm-agent", VmAgentNamespace); err != nil {
@@ -476,6 +491,165 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 	c.cleanupInProgress = false
 	c.mu.Unlock()
 	return nil
+}
+
+const importNamespaceOwner = "vm-agent-service-imports"
+const importNamespaceUIDKey = "addons.kumquat.io/import-namespace-uid"
+const importNamespaceProofKey = "addons.kumquat.io/import-namespace-creation-proof"
+
+func validImportCreationProof(proof string) bool {
+	if len(proof) != 64 {
+		return false
+	}
+	decoded, err := hex.DecodeString(proof)
+	return err == nil && hex.EncodeToString(decoded) == proof
+}
+
+const importNamespaceRecordUIDKey = "addons.kumquat.io/import-namespace-record-uid"
+const importNamespaceRecordName = "kumquat-vm-service-import-namespace"
+
+func importReader(config addon.AddonConfig) client.Reader {
+	if config.APIReader != nil {
+		return config.APIReader
+	}
+	return config.Client
+}
+func importRecordKey(namespaces []string) client.ObjectKey {
+	return client.ObjectKey{Name: importNamespaceRecordName, Namespace: firstNonEmpty(append(namespaces, os.Getenv("NAMESPACE"), "default")...)}
+}
+func validImportRecord(record *corev1.ConfigMap) bool {
+	return record.UID != "" && record.Annotations[addon.OwnershipKey] == importNamespaceOwner && record.Data["namespace"] == VictoriaMetricsNamespace && validImportCreationProof(record.Data["token"])
+}
+func importTargetMatches(record *corev1.ConfigMap, ns *corev1.Namespace) bool {
+	return ns.UID != "" && ns.Annotations[addon.OwnershipKey] == importNamespaceOwner && ns.Annotations[importNamespaceRecordUIDKey] == string(record.UID) && ns.Annotations[importNamespaceProofKey] == record.Data["token"] && (record.Data["namespaceUID"] == "" || record.Data["namespaceUID"] == string(ns.UID)) && (ns.Annotations[importNamespaceUIDKey] == "" || ns.Annotations[importNamespaceUIDKey] == string(ns.UID))
+}
+func bindImportTarget(ctx context.Context, config addon.AddonConfig, record *corev1.ConfigMap, ns *corev1.Namespace) error {
+	if !importTargetMatches(record, ns) {
+		return nil
+	}
+	if ns.Annotations[importNamespaceUIDKey] == "" {
+		return fmt.Errorf("VM import namespace ownership pending: target UID annotation missing")
+	}
+	if record.Data["namespaceUID"] == "" {
+		record.Data["namespaceUID"] = string(ns.UID)
+		if err := config.Client.Update(ctx, record); err != nil {
+			return fmt.Errorf("record VM import target UID: %w", err)
+		}
+	}
+
+	return nil
+}
+func deleteImportRecord(ctx context.Context, config addon.AddonConfig, record *corev1.ConfigMap) error {
+	reader := importReader(config)
+	observed := &corev1.ConfigMap{}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(record), observed); apierrors.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if observed.UID != record.UID || !validImportRecord(observed) || observed.Data["token"] != record.Data["token"] || observed.Data["namespaceUID"] != record.Data["namespaceUID"] {
+		return nil
+	}
+	if config.Client == nil {
+		return fmt.Errorf("VM import record writer unavailable")
+	}
+	uid := record.UID
+	resourceVersion := observed.ResourceVersion
+	if err := config.Client.Delete(ctx, observed, &client.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &resourceVersion}}); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(record), observed); apierrors.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if observed.UID != uid {
+		return nil
+	}
+	return fmt.Errorf("VM import record cleanup pending")
+}
+func ensureImportNamespace(ctx context.Context, config addon.AddonConfig, namespaces ...string) error {
+	reader := importReader(config)
+	if reader == nil || config.Client == nil {
+		return fmt.Errorf("VM import namespace client unavailable")
+	}
+	ns := &corev1.Namespace{}
+	targetErr := reader.Get(ctx, client.ObjectKey{Name: VictoriaMetricsNamespace}, ns)
+	if targetErr != nil && !apierrors.IsNotFound(targetErr) {
+		return targetErr
+	}
+	if targetErr == nil && ns.Annotations[addon.OwnershipKey] != importNamespaceOwner {
+		return nil
+	}
+	record := &corev1.ConfigMap{}
+	key := importRecordKey(namespaces)
+	recordErr := reader.Get(ctx, key, record)
+	if targetErr == nil {
+		if apierrors.IsNotFound(recordErr) {
+			return nil
+		}
+		if recordErr != nil {
+			return recordErr
+		}
+		if !validImportRecord(record) {
+			return nil
+		}
+		if record.DeletionTimestamp != nil {
+			return fmt.Errorf("VM import record cleanup pending")
+		}
+		return bindImportTarget(ctx, config, record, ns)
+	}
+	if recordErr != nil && !apierrors.IsNotFound(recordErr) {
+		return recordErr
+	}
+	if recordErr == nil {
+		if !validImportRecord(record) {
+			return fmt.Errorf("VM import record is not trusted")
+		}
+		if record.DeletionTimestamp != nil {
+			return fmt.Errorf("VM import record cleanup pending")
+		}
+		if record.Data["namespaceUID"] != "" {
+			if err := deleteImportRecord(ctx, config, record); err != nil {
+				return err
+			}
+			recordErr = apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
+		}
+	}
+	if apierrors.IsNotFound(recordErr) {
+		token := make([]byte, 32)
+		if _, err := rand.Read(token); err != nil {
+			return err
+		}
+		record = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Annotations: map[string]string{addon.OwnershipKey: importNamespaceOwner}}, Data: map[string]string{"namespace": VictoriaMetricsNamespace, "token": hex.EncodeToString(token)}}
+		if err := config.Client.Create(ctx, record); err != nil {
+			return fmt.Errorf("create VM import record: %w", err)
+		}
+		if !validImportRecord(record) {
+			return fmt.Errorf("VM import record creation returned no UID")
+		}
+	}
+	ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: VictoriaMetricsNamespace, Annotations: map[string]string{addon.OwnershipKey: importNamespaceOwner, importNamespaceProofKey: record.Data["token"], importNamespaceRecordUIDKey: string(record.UID)}}}
+	if err := config.Client.Create(ctx, ns); apierrors.IsAlreadyExists(err) {
+		winner := &corev1.Namespace{}
+		if err := reader.Get(ctx, client.ObjectKey{Name: VictoriaMetricsNamespace}, winner); err != nil {
+			return err
+		}
+		if importTargetMatches(record, winner) {
+			return bindImportTarget(ctx, config, record, winner)
+		}
+		return deleteImportRecord(ctx, config, record) // Only a confirmed foreign winner abandons this record.
+	} else if err != nil {
+		return fmt.Errorf("create VM import namespace: %w", err)
+	}
+	if ns.UID == "" {
+		return fmt.Errorf("VM import namespace creation returned no UID")
+	}
+	ns.Annotations[importNamespaceUIDKey] = string(ns.UID)
+	if err := config.Client.Update(ctx, ns); err != nil {
+		return fmt.Errorf("record VM import namespace creation UID: %w", err)
+	}
+	return bindImportTarget(ctx, config, record, ns)
 }
 
 func (c *AgentController) hasVmAgentConfigChanged(cfg map[string]string) bool {
@@ -649,9 +823,58 @@ func (c *AgentController) Cleanup(ctx context.Context, config addon.AddonConfig)
 	if cleanupErr != nil {
 		return cleanupErr
 	}
+	if err := cleanupImportNamespace(ctx, config, c.namespace); err != nil {
+		return err
+	}
+
 	c.mu.Lock()
 	c.lastVmAgentConfig = nil
 	c.cleanupInProgress = false
 	c.mu.Unlock()
 	return nil
+}
+
+func cleanupImportNamespace(ctx context.Context, config addon.AddonConfig, namespaces ...string) error {
+	reader := importReader(config)
+	if reader == nil {
+		return fmt.Errorf("VM import namespace reader unavailable")
+	}
+	record := &corev1.ConfigMap{}
+	if err := reader.Get(ctx, importRecordKey(namespaces), record); apierrors.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if !validImportRecord(record) {
+		return nil
+	}
+	ns := &corev1.Namespace{}
+	if err := reader.Get(ctx, client.ObjectKey{Name: VictoriaMetricsNamespace}, ns); apierrors.IsNotFound(err) {
+		return deleteImportRecord(ctx, config, record)
+	} else if err != nil {
+		return err
+	}
+	if !importTargetMatches(record, ns) {
+		return nil
+	}
+	if config.Client == nil {
+		return fmt.Errorf("VM import namespace writer unavailable")
+	}
+	if err := bindImportTarget(ctx, config, record, ns); err != nil {
+		return err
+	}
+	uid := ns.UID
+	if err := config.Client.Delete(ctx, ns, &client.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	observed := &corev1.Namespace{}
+	if err := reader.Get(ctx, client.ObjectKey{Name: VictoriaMetricsNamespace}, observed); apierrors.IsNotFound(err) {
+		return deleteImportRecord(ctx, config, record)
+	} else if err != nil {
+		return err
+	}
+	if observed.UID != uid || !importTargetMatches(record, observed) {
+		return nil
+	}
+	return fmt.Errorf("VM import namespace cleanup pending: %s still exists", VictoriaMetricsNamespace)
 }
