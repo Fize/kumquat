@@ -176,6 +176,17 @@ rules:
   - list
   - update
   - watch
+- apiGroups:
+  - multicluster.x-k8s.io
+  resources:
+  - serviceexports
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
 # Permissions required for Helm-based addon installation
 - apiGroups:
   - ""

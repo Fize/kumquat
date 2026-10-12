@@ -16,6 +16,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
@@ -120,24 +122,23 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 		edgeMC, _ := env.CreateEdgeCluster(t, edgeClusterName, map[string]string{"e2e-test": "vm-edge"})
 		defer env.DeleteCluster(edgeClusterName)
 
-		// Enable vmagent on Edge cluster with Hub's VM URL
+		// Enable MCS and wait for an exported Hub VM URL before installing vmagent.
 		err = wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
 			var latest clusterv1alpha1.ManagedCluster
 			if err := c.Get(ctx, types.NamespacedName{Name: edgeMC.Name}, &latest); err != nil {
 				return false, nil
 			}
 			latest.Spec.Addons = []clusterv1alpha1.ClusterAddon{
+				{Name: "mcs-lighthouse", Enabled: true},
 				{
 					Name:    victoriametrics.AddonName,
 					Enabled: true,
-					Config: map[string]string{
-						victoriametrics.ConfigVictoriaMetricsURL: vmURL,
-					},
 				},
 			}
 			return c.Update(ctx, &latest) == nil, nil
 		})
 		require.NoError(t, err, "Failed to enable vmagent on Edge cluster")
+		waitForEdgeVMClustersetURL(t, env, edgeClusterName)
 		env.ReconcileEdgeVictoriaMetrics(t, edgeClusterName)
 
 		// Wait for vmagent Deployment to be created and ready
@@ -368,17 +369,16 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 					return false, nil
 				}
 				latest.Spec.Addons = []clusterv1alpha1.ClusterAddon{
+					{Name: "mcs-lighthouse", Enabled: true},
 					{
 						Name:    victoriametrics.AddonName,
 						Enabled: true,
-						Config: map[string]string{
-							victoriametrics.ConfigVictoriaMetricsURL: vmURL,
-						},
 					},
 				}
 				return c.Update(ctx, &latest) == nil, nil
 			})
 			require.NoError(t, err, "Failed to enable vmagent on Edge cluster %s", clusterName)
+			waitForEdgeVMClustersetURL(t, env, clusterName)
 			env.ReconcileEdgeVictoriaMetrics(t, clusterName)
 		}
 
@@ -397,4 +397,50 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 			require.NoError(t, err, "vmagent should be running on Edge cluster %s", clusterName)
 		}
 	})
+}
+
+// This assertion observes real MCS controller status; the host fixture never synthesizes it.
+func waitForEdgeVMClustersetURL(t *testing.T, env *TestEnvironment, clusterName string) {
+	t.Helper()
+	expected := "http://" + victoriametrics.VictoriaMetricsServiceName + "." + victoriametrics.VictoriaMetricsNamespace + ".svc.clusterset.local:8428"
+	reader := env.Manager.GetAPIReader()
+	err := wait.PollUntilContextTimeout(env.Context(), 2*time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
+		cluster := &clusterv1alpha1.ManagedCluster{}
+		if err := reader.Get(ctx, types.NamespacedName{Name: clusterName}, cluster); err != nil {
+			return false, nil
+		}
+		configured := false
+		for _, a := range cluster.Spec.Addons {
+			if a.Name == victoriametrics.AddonName && a.Config[victoriametrics.ConfigVictoriaMetricsURL] == expected {
+				configured = true
+			}
+		}
+		if !configured {
+			return false, nil
+		}
+		export := &unstructured.Unstructured{}
+		export.SetGroupVersionKind(schema.GroupVersionKind{Group: "multicluster.x-k8s.io", Version: "v1alpha1", Kind: "ServiceExport"})
+		if err := reader.Get(ctx, types.NamespacedName{Name: victoriametrics.VictoriaMetricsServiceName, Namespace: victoriametrics.VictoriaMetricsNamespace}, export); err != nil {
+			return false, nil
+		}
+		conditions, _, err := unstructured.NestedSlice(export.Object, "status", "conditions")
+		if err != nil {
+			return false, err
+		}
+		valid, synced := false, false
+		for _, entry := range conditions {
+			condition, ok := entry.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if condition["type"] == "Valid" {
+				valid = condition["status"] == "True"
+			}
+			if condition["type"] == "Synced" {
+				synced = condition["status"] == "True"
+			}
+		}
+		return valid && synced, nil
+	})
+	require.NoError(t, err, "Edge auto VM URL requires real Valid and Synced ServiceExport plus clusterset URL")
 }

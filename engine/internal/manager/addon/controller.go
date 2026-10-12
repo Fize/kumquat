@@ -2,6 +2,7 @@ package addon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -47,6 +48,12 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	defer span.End()
 
 	statusUpdated := false
+	changedAddons := make(map[string]bool)
+	prerequisiteAddons := make(map[string]bool)
+	setStatus := func(name, state, message string) {
+		r.updateAddonStatus(&cluster, name, state, message)
+		changedAddons[name] = true
+	}
 	needsRetry := false
 	var cleanupErrors []error
 
@@ -73,7 +80,7 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			}
 			if err := reader.List(ctx, &clusters); err != nil {
 				if ownsStatus {
-					r.updateAddonStatus(&cluster, addonName, "Failed", fmt.Sprintf("Check shared addon users: %v", err))
+					setStatus(addonName, "Failed", fmt.Sprintf("Check shared addon users: %v", err))
 					statusUpdated = true
 				} else {
 					cleanupErrors = append(cleanupErrors, fmt.Errorf("check shared %s users: %w", addonName, err))
@@ -100,7 +107,7 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			}
 			if shared {
 				if ownsStatus {
-					r.updateAddonStatus(&cluster, addonName, "Disabled", "Shared Hub addon retained for another cluster")
+					setStatus(addonName, "Disabled", "Shared Hub addon retained for another cluster")
 					statusUpdated = true
 				}
 				continue
@@ -108,20 +115,20 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			controller := r.Controllers[addonName]
 			if controller == nil {
 				if ownsStatus {
-					r.updateAddonStatus(&cluster, addonName, "Pending", "Cleanup controller not registered")
+					setStatus(addonName, "Pending", "Cleanup controller not registered")
 				} else {
 					cleanupErrors = append(cleanupErrors, fmt.Errorf("cleanup controller not registered: %s", addonName))
 				}
 				needsRetry = true
 			} else if err := controller.Cleanup(ctx, addon.AddonConfig{ClusterName: cluster.Name, Config: config, Client: r.Client, APIReader: r.APIReader}); err != nil {
 				if ownsStatus {
-					r.updateAddonStatus(&cluster, addonName, "Failed", fmt.Sprintf("Cleanup error: %v", err))
+					setStatus(addonName, "Failed", fmt.Sprintf("Cleanup error: %v", err))
 				} else {
 					cleanupErrors = append(cleanupErrors, fmt.Errorf("cleanup %s: %w", addonName, err))
 				}
 				needsRetry = true
 			} else if ownsStatus {
-				r.updateAddonStatus(&cluster, addonName, "Disabled", "Addon cleanup completed")
+				setStatus(addonName, "Disabled", "Addon cleanup completed")
 			}
 			if ownsStatus {
 				statusUpdated = true
@@ -131,7 +138,7 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 		controller, ok := r.Controllers[addonName]
 		if !ok || controller == nil {
-			r.updateAddonStatus(&cluster, addonName, "Pending", "Controller not registered")
+			setStatus(addonName, "Pending", "Controller not registered")
 			statusUpdated = true
 			continue
 		}
@@ -146,7 +153,30 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		addonStart := time.Now()
 		if err := controller.Reconcile(ctx, addonConfig); err != nil {
 			needsRetry = true
-			r.updateAddonStatus(&cluster, addonName, "Failed", fmt.Sprintf("Reconcile error: %v", err))
+			if errors.Is(err, addon.ErrPrerequisitesNotMet) {
+				reader := r.APIReader
+				if reader == nil {
+					reader = r.Client
+				}
+				var current storagev1alpha1.ManagedCluster
+				if readErr := reader.Get(ctx, req.NamespacedName, &current); readErr != nil {
+					return ctrl.Result{RequeueAfter: 30 * time.Second}, fmt.Errorf("check current addon enablement: %w", readErr)
+				}
+				stillEnabled := false
+				for _, a := range current.Spec.Addons {
+					if a.Name == addonName && a.Enabled {
+						stillEnabled = true
+						break
+					}
+				}
+				if !stillEnabled {
+					return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+				}
+				prerequisiteAddons[addonName] = true
+				setStatus(addonName, "Pending", err.Error())
+			} else {
+				setStatus(addonName, "Failed", fmt.Sprintf("Reconcile error: %v", err))
+			}
 			managermetrics.RecordAddonReconcile(addonName, "error", time.Since(addonStart))
 			observability.SpanError(ctx, err)
 			statusUpdated = true
@@ -156,18 +186,38 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		// Only update addon status for Hub clusters.
 		// Edge clusters' addon status is managed by their agents.
 		if cluster.Spec.ConnectionMode == "Hub" {
-			r.updateAddonStatus(&cluster, addonName, "Applied", "Addon successfully applied")
+			setStatus(addonName, "Applied", "Addon successfully applied")
 		}
 		managermetrics.RecordAddonReconcile(addonName, "success", time.Since(addonStart))
 		statusUpdated = true
 	}
 
-	if statusUpdated {
+	if statusUpdated && len(changedAddons) > 0 {
+		reader := r.APIReader
+		if reader == nil {
+			reader = r.Client
+		}
 		var latestCluster storagev1alpha1.ManagedCluster
-		if err := r.Get(ctx, req.NamespacedName, &latestCluster); err != nil {
+		if err := reader.Get(ctx, req.NamespacedName, &latestCluster); err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to re-fetch cluster: %w", err)
 		}
-		latestCluster.Status.AddonStatus = cluster.Status.AddonStatus
+		for name := range prerequisiteAddons {
+			enabled := false
+			for _, a := range latestCluster.Spec.Addons {
+				if a.Name == name && a.Enabled {
+					enabled = true
+					break
+				}
+			}
+			if !enabled {
+				return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+			}
+		}
+		for _, status := range cluster.Status.AddonStatus {
+			if changedAddons[status.Name] {
+				r.updateAddonStatus(&latestCluster, status.Name, status.State, status.Message)
+			}
+		}
 		if err := r.Status().Update(ctx, &latestCluster); err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to update cluster addon status: %w", err)
 		}

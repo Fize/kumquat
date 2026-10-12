@@ -11,7 +11,11 @@ import (
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	"github.com/fize/kumquat/engine/pkg/helm"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -133,6 +137,12 @@ func (c *ManagerController) getHelmClient(namespace string) (helm.HelmClient, er
 }
 
 func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonConfig) error {
+	cluster, index, err := currentVMAddon(ctx, config)
+	if err != nil {
+		return err
+	}
+	config.Config = cluster.Spec.Addons[index].Config
+
 	if err := addon.EnsureOwnedNamespace(ctx, config, "victoria-metrics", VictoriaMetricsNamespace); err != nil {
 		return err
 	}
@@ -150,35 +160,19 @@ func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonCon
 		c.mu.Unlock()
 	}
 
-	vmURL, err := c.getVictoriaMetricsURL(ctx, config)
+	vmURL, err := c.resolveVictoriaMetricsURL(ctx, config, cluster)
 	if err != nil {
-		return fmt.Errorf("failed to get VictoriaMetrics URL: %v", err)
+		return fmt.Errorf("failed to get VictoriaMetrics URL: %w", err)
 	}
 
-	needUpdate := false
-	newConfig := make(map[string]string)
-	for k, v := range config.Config {
-		newConfig[k] = v
-	}
-
-	if newConfig[ConfigVictoriaMetricsURL] != vmURL {
-		newConfig[ConfigVictoriaMetricsURL] = vmURL
-		needUpdate = true
-	}
-
-	if needUpdate {
-		cluster := &storagev1alpha1.ManagedCluster{}
-		if err := config.Client.Get(ctx, types.NamespacedName{Name: config.ClusterName}, cluster); err != nil {
-			return err
+	if config.Config[ConfigVictoriaMetricsURL] != vmURL {
+		if config.Client == nil {
+			return fmt.Errorf("ManagedCluster writer unavailable")
 		}
-
-		for i, addons := range cluster.Spec.Addons {
-			if addons.Name == AddonName {
-				cluster.Spec.Addons[i].Config = newConfig
-				break
-			}
+		if cluster.Spec.Addons[index].Config == nil {
+			cluster.Spec.Addons[index].Config = make(map[string]string)
 		}
-
+		cluster.Spec.Addons[index].Config[ConfigVictoriaMetricsURL] = vmURL
 		if err := config.Client.Update(ctx, cluster); err != nil {
 			return err
 		}
@@ -271,7 +265,39 @@ func (c *ManagerController) ensureVictoriaMetrics(ctx context.Context, config ad
 	return nil
 }
 
+func currentVMAddon(ctx context.Context, config addon.AddonConfig) (*storagev1alpha1.ManagedCluster, int, error) {
+	reader := config.APIReader
+	if reader == nil {
+		reader = config.Client
+	}
+	if reader == nil {
+		return nil, -1, fmt.Errorf("ManagedCluster reader unavailable")
+	}
+	cluster := &storagev1alpha1.ManagedCluster{}
+	if err := reader.Get(ctx, client.ObjectKey{Name: config.ClusterName}, cluster); err != nil {
+		return nil, -1, fmt.Errorf("read current ManagedCluster: %w", err)
+	}
+	for i, a := range cluster.Spec.Addons {
+		if a.Name == AddonName && a.Enabled {
+			return cluster, i, nil
+		}
+	}
+	return nil, -1, fmt.Errorf("%w: VictoriaMetrics addon is removed or disabled", addon.ErrPrerequisitesNotMet)
+}
 func (c *ManagerController) getVictoriaMetricsURL(ctx context.Context, config addon.AddonConfig) (string, error) {
+	cluster, index, err := currentVMAddon(ctx, config)
+	if err != nil {
+		return "", err
+	}
+	config.Config = cluster.Spec.Addons[index].Config
+	return c.resolveVictoriaMetricsURL(ctx, config, cluster)
+}
+func (c *ManagerController) resolveVictoriaMetricsURL(ctx context.Context, config addon.AddonConfig, cluster *storagev1alpha1.ManagedCluster) (string, error) {
+	reader := config.APIReader
+	if reader == nil {
+		reader = config.Client
+	}
+
 	// Construct the service URL
 	// Format: http://<service-name>.<namespace>.svc.cluster.local:<port>
 	serviceName := VictoriaMetricsServiceName
@@ -279,20 +305,77 @@ func (c *ManagerController) getVictoriaMetricsURL(ctx context.Context, config ad
 	port := 8428 // Default VictoriaMetrics port
 
 	// Allow override from config
-	if url := config.Config[ConfigVictoriaMetricsURL]; url != "" {
+	localURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", serviceName, namespace, port)
+	clustersetURL := fmt.Sprintf("http://%s.%s.svc.clusterset.local:%d", serviceName, namespace, port)
+	if url := config.Config[ConfigVictoriaMetricsURL]; url != "" && url != localURL && url != clustersetURL {
 		return url, nil
 	}
 
+	if cluster.Spec.ConnectionMode == storagev1alpha1.ClusterConnectionModeEdge {
+		enabled := false
+		for _, a := range cluster.Spec.Addons {
+			if a.Name == "mcs-lighthouse" && a.Enabled {
+				enabled = true
+			}
+		}
+		if !enabled {
+			return "", fmt.Errorf("%w: Edge auto VictoriaMetrics URL requires mcs-lighthouse", addon.ErrPrerequisitesNotMet)
+		}
+	}
 	// Verify service exists
 	svc := &corev1.Service{}
-	err := c.mgrClient.Get(ctx, types.NamespacedName{
+	err := reader.Get(ctx, types.NamespacedName{
 		Name:      serviceName,
 		Namespace: namespace,
 	}, svc)
 	if err != nil {
-		return "", fmt.Errorf("VictoriaMetrics service not found: %v", err)
+		return "", fmt.Errorf("VictoriaMetrics service not found: %w", err)
 	}
 
+	if cluster.Spec.ConnectionMode == storagev1alpha1.ClusterConnectionModeEdge {
+		export := &unstructured.Unstructured{}
+		export.SetGroupVersionKind(schema.GroupVersionKind{Group: "multicluster.x-k8s.io", Version: "v1alpha1", Kind: "ServiceExport"})
+		export.SetName(serviceName)
+		export.SetNamespace(namespace)
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(export), export); apierrors.IsNotFound(err) {
+			if config.Client == nil {
+				return "", fmt.Errorf("ServiceExport writer unavailable")
+			}
+			if err := config.Client.Create(ctx, export); err != nil && !apierrors.IsAlreadyExists(err) {
+				if meta.IsNoMatchError(err) {
+					return "", fmt.Errorf("%w: ServiceExport CRD unavailable: %v", addon.ErrPrerequisitesNotMet, err)
+				}
+				return "", fmt.Errorf("create VictoriaMetrics ServiceExport: %w", err)
+			}
+			return "", fmt.Errorf("%w: VictoriaMetrics ServiceExport created; waiting for sync", addon.ErrPrerequisitesNotMet)
+		} else if err != nil {
+			if meta.IsNoMatchError(err) {
+				return "", fmt.Errorf("%w: ServiceExport CRD unavailable: %v", addon.ErrPrerequisitesNotMet, err)
+			}
+			return "", fmt.Errorf("read VictoriaMetrics ServiceExport: %w", err)
+		}
+		conditions, _, err := unstructured.NestedSlice(export.Object, "status", "conditions")
+		if err != nil {
+			return "", fmt.Errorf("read ServiceExport conditions: %w", err)
+		}
+		valid, synced := false, false
+		for _, item := range conditions {
+			condition, ok := item.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if condition["type"] == "Valid" {
+				valid = condition["status"] == "True"
+			}
+			if condition["type"] == "Synced" {
+				synced = condition["status"] == "True"
+			}
+		}
+		if valid && synced {
+			return fmt.Sprintf("http://%s.%s.svc.clusterset.local:%d", serviceName, namespace, port), nil
+		}
+		return "", fmt.Errorf("%w: VictoriaMetrics ServiceExport is not synced", addon.ErrPrerequisitesNotMet)
+	}
 	// Construct internal DNS name
 	vmURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", serviceName, namespace, port)
 	return vmURL, nil

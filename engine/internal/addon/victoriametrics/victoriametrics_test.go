@@ -14,10 +14,14 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // mockHelmClient implements helm.HelmClient for testing
@@ -105,16 +109,17 @@ func TestControllersReenableAfterInterruptedCleanup(t *testing.T) {
 			ctx := context.Background()
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, storagev1alpha1.AddToScheme(scheme))
 			owner := "victoria-metrics"
 			if tc.name == "agent" {
 				owner = "vm-agent"
 			}
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.namespace, Annotations: map[string]string{addon.OwnershipKey: owner}, Finalizers: []string{"test/hold"}}}
-			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "recovery"}, Spec: storagev1alpha1.ManagedClusterSpec{Addons: []storagev1alpha1.ClusterAddon{{Name: AddonName, Enabled: true, Config: map[string]string{ConfigVictoriaMetricsURL: "http://vm.example.test"}}}}}).Build()
 			manager.mgrClient = cli
 			hc := &mockHelmClient{}
 			tc.setHelm(hc)
-			cfg := addon.AddonConfig{Client: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://vm.example.test"}}
+			cfg := addon.AddonConfig{ClusterName: "recovery", Client: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://vm.example.test"}}
 			require.ErrorContains(t, tc.controller.Cleanup(ctx, cfg), "namespace cleanup pending")
 			hc.installError = fmt.Errorf("install blocked")
 			require.ErrorContains(t, tc.controller.Reconcile(ctx, cfg), "install blocked")
@@ -142,10 +147,11 @@ func TestControllersRejectUnownedNamespaceBeforeInstall(t *testing.T) {
 			}
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, storagev1alpha1.AddToScheme(scheme))
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace, Annotations: map[string]string{"foreign": "kept"}}}
-			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "ownership"}, Spec: storagev1alpha1.ManagedClusterSpec{Addons: []storagev1alpha1.ClusterAddon{{Name: AddonName, Enabled: true}}}}).Build()
 			hc := &mockHelmClient{}
-			cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://vm.example.test"}}
+			cfg := addon.AddonConfig{ClusterName: "ownership", Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://vm.example.test"}}
 			var err error
 			if agent {
 				c := &AgentController{}
@@ -318,6 +324,7 @@ func TestManagerController_Reconcile_ConfigUpdate(t *testing.T) {
 		Client: c,
 	}
 
+	persistVMFixtureConfig(t, c, config)
 	// First reconcile
 	err := controller.Reconcile(context.Background(), config)
 	require.NoError(t, err)
@@ -675,4 +682,330 @@ func TestMergeValues(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+func vmURLFixture(t *testing.T, mode string, mcs bool) (client.Client, addon.AddonConfig) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, storagev1alpha1.AddToScheme(scheme))
+	scheme.AddKnownTypeWithName(schema.GroupVersionKind{Group: "multicluster.x-k8s.io", Version: "v1alpha1", Kind: "ServiceExport"}, &unstructured.Unstructured{})
+	cluster := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "url-target"}, Spec: storagev1alpha1.ManagedClusterSpec{ConnectionMode: storagev1alpha1.ClusterConnectionMode(mode), Addons: []storagev1alpha1.ClusterAddon{{Name: AddonName, Enabled: true}}}}
+	if mcs {
+		cluster.Spec.Addons = append(cluster.Spec.Addons, storagev1alpha1.ClusterAddon{Name: "mcs-lighthouse", Enabled: true})
+	}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: VictoriaMetricsServiceName, Namespace: VictoriaMetricsNamespace}}).Build()
+	return cli, addon.AddonConfig{Client: cli, APIReader: cli, ClusterName: cluster.Name, Config: map[string]string{}}
+}
+func TestVMURLRequiresCurrentCluster(t *testing.T) {
+	cli, cfg := vmURLFixture(t, "Hub", false)
+	cfg.ClusterName = "absent"
+	_, err := (&ManagerController{mgrClient: cli}).getVictoriaMetricsURL(context.Background(), cfg)
+	require.Error(t, err)
+}
+func TestVMEdgeAutoURLRequiresMCS(t *testing.T) {
+	cli, cfg := vmURLFixture(t, "Edge", false)
+	_, err := (&ManagerController{mgrClient: cli}).getVictoriaMetricsURL(context.Background(), cfg)
+	require.ErrorIs(t, err, addon.ErrPrerequisitesNotMet)
+}
+
+func vmServiceExport() *unstructured.Unstructured {
+	export := &unstructured.Unstructured{}
+	export.SetGroupVersionKind(schema.GroupVersionKind{Group: "multicluster.x-k8s.io", Version: "v1alpha1", Kind: "ServiceExport"})
+	export.SetName(VictoriaMetricsServiceName)
+	export.SetNamespace(VictoriaMetricsNamespace)
+	return export
+}
+func TestVMEdgeCreatesExportBeforePublishingURL(t *testing.T) {
+	cli, cfg := vmURLFixture(t, "Edge", true)
+	hc := &mockHelmClient{}
+	controller := &ManagerController{mgrClient: cli}
+	controller.SetHelmClient(hc)
+	err := controller.Reconcile(context.Background(), cfg)
+	require.ErrorIs(t, err, addon.ErrPrerequisitesNotMet)
+	export := vmServiceExport()
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(export), export))
+	cluster := &storagev1alpha1.ManagedCluster{}
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: cfg.ClusterName}, cluster))
+	require.Empty(t, cluster.Spec.Addons[0].Config[ConfigVictoriaMetricsURL])
+}
+func TestVMEdgeSyncedExportPublishesClustersetURL(t *testing.T) {
+	cli, cfg := vmURLFixture(t, "Edge", true)
+	export := vmServiceExport()
+	require.NoError(t, unstructured.SetNestedSlice(export.Object, []interface{}{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Synced", "status": "True"}}, "status", "conditions"))
+	require.NoError(t, cli.Create(context.Background(), export))
+	c := &ManagerController{mgrClient: cli}
+	c.SetHelmClient(&mockHelmClient{})
+	require.NoError(t, c.Reconcile(context.Background(), cfg))
+	cluster := &storagev1alpha1.ManagedCluster{}
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: cfg.ClusterName}, cluster))
+	require.Equal(t, "http://"+VictoriaMetricsServiceName+"."+VictoriaMetricsNamespace+".svc.clusterset.local:8428", cluster.Spec.Addons[0].Config[ConfigVictoriaMetricsURL])
+}
+
+func TestVMEdgeMissingExportCRDIsPending(t *testing.T) {
+	for _, op := range []string{"get", "create"} {
+		t.Run(op, func(t *testing.T) {
+			cli, cfg := vmURLFixture(t, "Edge", true)
+			missing := &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "multicluster.x-k8s.io", Kind: "ServiceExport"}, SearchedVersions: []string{"v1alpha1"}}
+			wrapped := interceptor.NewClient(cli.(client.WithWatch), interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*unstructured.Unstructured); ok && op == "get" {
+						return missing
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, ok := obj.(*unstructured.Unstructured); ok && op == "create" {
+						return missing
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+			})
+			cfg.Client = wrapped
+			cfg.APIReader = wrapped
+			_, err := (&ManagerController{mgrClient: cli}).getVictoriaMetricsURL(context.Background(), cfg)
+			require.ErrorIs(t, err, addon.ErrPrerequisitesNotMet)
+		})
+	}
+}
+func TestVMEdgeRecognizesPreviouslyPublishedAutoURLs(t *testing.T) {
+	for _, domain := range []string{"cluster.local", "clusterset.local"} {
+		t.Run(domain, func(t *testing.T) {
+			cli, cfg := vmURLFixture(t, "Edge", false)
+			cfg.Config[ConfigVictoriaMetricsURL] = "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc." + domain + ":8428"
+			persistVMFixtureConfig(t, cli, cfg)
+			_, err := (&ManagerController{mgrClient: cli}).getVictoriaMetricsURL(context.Background(), cfg)
+			require.ErrorIs(t, err, addon.ErrPrerequisitesNotMet)
+		})
+	}
+}
+func TestVMURLHubAndExplicitEdgeBypassExport(t *testing.T) {
+	for _, mode := range []string{"Hub", "Edge"} {
+		t.Run(mode, func(t *testing.T) {
+			cli, cfg := vmURLFixture(t, mode, false)
+			expected := "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.cluster.local:8428"
+			if mode == "Edge" {
+				expected = "https://metrics.example.test/write"
+				cfg.Config[ConfigVictoriaMetricsURL] = expected
+				persistVMFixtureConfig(t, cli, cfg)
+				require.NoError(t, cli.Delete(context.Background(), &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: VictoriaMetricsServiceName, Namespace: VictoriaMetricsNamespace}}))
+			}
+			url, err := (&ManagerController{mgrClient: cli}).getVictoriaMetricsURL(context.Background(), cfg)
+			require.NoError(t, err)
+			require.Equal(t, expected, url)
+			require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKeyFromObject(vmServiceExport()), vmServiceExport())))
+		})
+	}
+}
+func TestVMEdgeUnsyncedExportUsesAuthoritativeConditions(t *testing.T) {
+	for _, conditions := range [][]interface{}{nil, {map[string]interface{}{"type": "Valid", "status": "True"}}, {map[string]interface{}{"type": "Synced", "status": "True"}}, {map[string]interface{}{"type": "Valid", "status": "False"}, map[string]interface{}{"type": "Synced", "status": "True"}}} {
+		cli, cfg := vmURLFixture(t, "Edge", true)
+		export := vmServiceExport()
+		require.NoError(t, unstructured.SetNestedSlice(export.Object, []interface{}{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Synced", "status": "True"}}, "status", "conditions"))
+		require.NoError(t, cli.Create(context.Background(), export))
+		cfg.APIReader = interceptor.NewClient(cli.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if export, ok := obj.(*unstructured.Unstructured); ok {
+				return unstructured.SetNestedSlice(export.Object, conditions, "status", "conditions")
+			}
+			return nil
+		}})
+		url, err := (&ManagerController{mgrClient: cli}).getVictoriaMetricsURL(context.Background(), cfg)
+		require.ErrorIs(t, err, addon.ErrPrerequisitesNotMet)
+		require.Empty(t, url)
+	}
+}
+func TestVMEdgeExportPermissionAndTransportErrorsPropagate(t *testing.T) {
+	for _, op := range []string{"get", "create"} {
+		for _, failure := range []error{apierrors.NewForbidden(schema.GroupResource{Group: "multicluster.x-k8s.io", Resource: "serviceexports"}, VictoriaMetricsServiceName, fmt.Errorf("denied")), fmt.Errorf("transport unavailable")} {
+			cli, cfg := vmURLFixture(t, "Edge", true)
+			wrapped := interceptor.NewClient(cli.(client.WithWatch), interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*unstructured.Unstructured); ok && op == "get" {
+						return failure
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if _, ok := obj.(*unstructured.Unstructured); ok && op == "create" {
+						return failure
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+			})
+			cfg.APIReader = wrapped
+			cfg.Client = wrapped
+			_, err := (&ManagerController{mgrClient: cli}).getVictoriaMetricsURL(context.Background(), cfg)
+			require.ErrorIs(t, err, failure)
+			require.NotErrorIs(t, err, addon.ErrPrerequisitesNotMet)
+		}
+	}
+}
+func TestVMEdgeLegacyLocalURLMigratesAfterSync(t *testing.T) {
+	cli, cfg := vmURLFixture(t, "Edge", true)
+	cfg.Config[ConfigVictoriaMetricsURL] = "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.cluster.local:8428"
+	cluster := &storagev1alpha1.ManagedCluster{}
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: cfg.ClusterName}, cluster))
+	cluster.Spec.Addons[0].Config = cfg.Config
+	require.NoError(t, cli.Update(context.Background(), cluster))
+	export := vmServiceExport()
+	require.NoError(t, unstructured.SetNestedSlice(export.Object, []interface{}{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Synced", "status": "True"}}, "status", "conditions"))
+	require.NoError(t, cli.Create(context.Background(), export))
+	c := &ManagerController{mgrClient: cli}
+	c.SetHelmClient(&mockHelmClient{})
+	require.NoError(t, c.Reconcile(context.Background(), cfg))
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(cluster), cluster))
+	require.Equal(t, "http://"+VictoriaMetricsServiceName+"."+VictoriaMetricsNamespace+".svc.clusterset.local:8428", cluster.Spec.Addons[0].Config[ConfigVictoriaMetricsURL])
+}
+func TestVMEdgeUsesCurrentAuthoritativeMCSEnablement(t *testing.T) {
+	cli, cfg := vmURLFixture(t, "Edge", true)
+	cfg.APIReader = interceptor.NewClient(cli.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if err := c.Get(ctx, key, obj, opts...); err != nil {
+			return err
+		}
+		if cluster, ok := obj.(*storagev1alpha1.ManagedCluster); ok {
+			cluster.Spec.Addons = []storagev1alpha1.ClusterAddon{{Name: AddonName, Enabled: true}}
+		}
+		return nil
+	}})
+	_, err := (&ManagerController{mgrClient: cli}).getVictoriaMetricsURL(context.Background(), cfg)
+	require.ErrorIs(t, err, addon.ErrPrerequisitesNotMet)
+	require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKeyFromObject(vmServiceExport()), vmServiceExport())))
+}
+func TestVMURLServicePermissionErrorRemainsOrdinary(t *testing.T) {
+	cli, cfg := vmURLFixture(t, "Hub", false)
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "services"}, VictoriaMetricsServiceName, fmt.Errorf("denied"))
+	cfg.APIReader = interceptor.NewClient(cli.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.Service); ok {
+			return forbidden
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	_, err := (&ManagerController{mgrClient: cli}).getVictoriaMetricsURL(context.Background(), cfg)
+	require.ErrorIs(t, err, forbidden)
+	require.NotErrorIs(t, err, addon.ErrPrerequisitesNotMet)
+}
+func TestVMReconcileUsesAuthoritativeExplicitConfig(t *testing.T) {
+	cli, cfg := vmURLFixture(t, "Edge", true)
+	cluster := &storagev1alpha1.ManagedCluster{}
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: cfg.ClusterName}, cluster))
+	expected := map[string]string{ConfigVictoriaMetricsURL: "https://current.example.test/write", ConfigVMChartVersion: "0.99.0", "retained": "current"}
+	cluster.Spec.Addons[0].Config = expected
+	require.NoError(t, cli.Update(context.Background(), cluster))
+	cfg.Config = map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.cluster.local:8428", ConfigVMChartVersion: "old"}
+	hc := &mockHelmClient{}
+	c := &ManagerController{mgrClient: cli}
+	c.SetHelmClient(hc)
+	require.NoError(t, c.Reconcile(context.Background(), cfg))
+	require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKeyFromObject(vmServiceExport()), vmServiceExport())))
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(cluster), cluster))
+	require.Equal(t, expected, cluster.Spec.Addons[0].Config)
+	require.Len(t, hc.installOrUpgradeCalls, 1)
+	require.Contains(t, hc.installOrUpgradeCalls[0].chartPath, "0.99.0")
+	url, err := c.getVictoriaMetricsURL(context.Background(), cfg)
+	require.NoError(t, err)
+	require.Equal(t, expected[ConfigVictoriaMetricsURL], url)
+}
+func TestVMReconcileRemovedOrDisabledHasNoSideEffects(t *testing.T) {
+	for _, removed := range []bool{true, false} {
+		t.Run(fmt.Sprint(removed), func(t *testing.T) {
+			cli, cfg := vmURLFixture(t, "Hub", false)
+			cluster := &storagev1alpha1.ManagedCluster{}
+			require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: cfg.ClusterName}, cluster))
+			if removed {
+				cluster.Spec.Addons = nil
+			} else {
+				cluster.Spec.Addons[0].Enabled = false
+			}
+			require.NoError(t, cli.Update(context.Background(), cluster))
+			before := cluster.DeepCopy()
+			hc := &mockHelmClient{}
+			c := &ManagerController{mgrClient: cli}
+			c.SetHelmClient(hc)
+			err := c.Reconcile(context.Background(), cfg)
+			require.ErrorIs(t, err, addon.ErrPrerequisitesNotMet)
+			require.Empty(t, hc.installOrUpgradeCalls)
+			require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKey{Name: VictoriaMetricsNamespace}, &corev1.Namespace{})))
+			require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKeyFromObject(vmServiceExport()), vmServiceExport())))
+			require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(cluster), cluster))
+			require.Equal(t, before.ResourceVersion, cluster.ResourceVersion)
+			require.Equal(t, before.Spec, cluster.Spec)
+		})
+	}
+}
+func TestVMURLPublicationConflictsWithConcurrentConfigChange(t *testing.T) {
+	ctx := context.Background()
+	cli, cfg := vmURLFixture(t, "Hub", false)
+	cluster := &storagev1alpha1.ManagedCluster{}
+	require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: cfg.ClusterName}, cluster))
+	cluster.Spec.Addons[0].Config = map[string]string{"retained": "initial"}
+	require.NoError(t, cli.Update(ctx, cluster))
+	changed := false
+	cfg.APIReader = interceptor.NewClient(cli.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.Service); ok && !changed {
+			changed = true
+			latest := &storagev1alpha1.ManagedCluster{}
+			require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: cfg.ClusterName}, latest))
+			latest.Spec.Addons[0].Config = map[string]string{ConfigVictoriaMetricsURL: "https://new.example.test/write", "retained": "concurrent", "new": "value"}
+			latest.Spec.Addons = append(latest.Spec.Addons, storagev1alpha1.ClusterAddon{Name: "other", Enabled: true, Config: map[string]string{"other": "current"}})
+			require.NoError(t, cli.Update(ctx, latest))
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	c := &ManagerController{mgrClient: cli}
+	c.SetHelmClient(&mockHelmClient{})
+	err := c.Reconcile(ctx, cfg)
+	require.True(t, apierrors.IsConflict(err), "expected resourceVersion conflict, got %v", err)
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.Equal(t, map[string]string{ConfigVictoriaMetricsURL: "https://new.example.test/write", "retained": "concurrent", "new": "value"}, cluster.Spec.Addons[0].Config)
+	require.Equal(t, map[string]string{"other": "current"}, cluster.Spec.Addons[1].Config)
+}
+func TestVMURLPublicationPreservesAuthoritativeFields(t *testing.T) {
+	ctx := context.Background()
+	cli, cfg := vmURLFixture(t, "Edge", true)
+	cluster := &storagev1alpha1.ManagedCluster{}
+	require.NoError(t, cli.Get(ctx, client.ObjectKey{Name: cfg.ClusterName}, cluster))
+	cluster.Spec.Addons[0].Config = map[string]string{"retained": "current", ConfigVMStorageSize: "23Gi"}
+	cluster.Spec.Addons[1].Config = map[string]string{"broker": "kept"}
+	require.NoError(t, cli.Update(ctx, cluster))
+	export := vmServiceExport()
+	require.NoError(t, unstructured.SetNestedSlice(export.Object, []interface{}{map[string]interface{}{"type": "Valid", "status": "True"}, map[string]interface{}{"type": "Synced", "status": "True"}}, "status", "conditions"))
+	require.NoError(t, cli.Create(ctx, export))
+	c := &ManagerController{mgrClient: cli}
+	c.SetHelmClient(&mockHelmClient{})
+	require.NoError(t, c.Reconcile(ctx, cfg))
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.Equal(t, map[string]string{"retained": "current", ConfigVMStorageSize: "23Gi", ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428"}, cluster.Spec.Addons[0].Config)
+	require.Equal(t, map[string]string{"broker": "kept"}, cluster.Spec.Addons[1].Config)
+}
+func TestVMReconcileNilWriterHasNoSideEffects(t *testing.T) {
+	cli, cfg := vmURLFixture(t, "Hub", false)
+	cfg.Client = nil
+	c := &ManagerController{mgrClient: cli}
+	hc := &mockHelmClient{}
+	c.SetHelmClient(hc)
+	require.Error(t, c.Reconcile(context.Background(), cfg))
+	require.Empty(t, hc.installOrUpgradeCalls)
+	require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKey{Name: VictoriaMetricsNamespace}, &corev1.Namespace{})))
+}
+
+func persistVMFixtureConfig(t *testing.T, cli client.Client, cfg addon.AddonConfig) {
+	t.Helper()
+	cluster := &storagev1alpha1.ManagedCluster{}
+	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: cfg.ClusterName}, cluster))
+	for i := range cluster.Spec.Addons {
+		if cluster.Spec.Addons[i].Name == AddonName {
+			cluster.Spec.Addons[i].Config = cfg.Config
+		}
+	}
+	require.NoError(t, cli.Update(context.Background(), cluster))
+}
+func TestVMURLResolverNilExportWriterReturnsError(t *testing.T) {
+	cli, cfg := vmURLFixture(t, "Edge", true)
+	cfg.Client = nil
+	var err error
+	require.NotPanics(t, func() { _, err = (&ManagerController{mgrClient: cli}).getVictoriaMetricsURL(context.Background(), cfg) })
+	require.ErrorContains(t, err, "writer unavailable")
+	require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKeyFromObject(vmServiceExport()), vmServiceExport())))
 }

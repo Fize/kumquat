@@ -452,7 +452,7 @@ func TestAddonReconciler_SharedGuardUsesAuthoritativeReaderAndFailsClosed(t *tes
 	require.NoError(t, storagev1alpha1.AddToScheme(scheme))
 	disabled := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "disabled"}}
 	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(disabled).WithStatusSubresource(disabled).Build()
-	failedReader := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+	failedReader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(disabled).WithInterceptorFuncs(interceptor.Funcs{
 		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 			return fmt.Errorf("authoritative list unavailable")
 		},
@@ -470,6 +470,7 @@ func TestAddonReconciler_SharedGuardUsesAuthoritativeReaderAndFailsClosed(t *tes
 	require.NoError(t, cli.Get(context.Background(), req.NamespacedName, updated))
 	require.Equal(t, "Failed", updated.Status.AddonStatus[0].State)
 	other := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "other"}, Spec: storagev1alpha1.ManagedClusterSpec{Addons: []storagev1alpha1.ClusterAddon{{Name: "test-addon", Enabled: true}}}}
+	require.NoError(t, cli.Get(context.Background(), req.NamespacedName, disabled))
 	r.APIReader = fake.NewClientBuilder().WithScheme(scheme).WithObjects(disabled, other).Build()
 	_, err = r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -672,4 +673,142 @@ func TestOmittedAddonPreservesForeignNamespace(t *testing.T) {
 	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
 	require.Len(t, cluster.Status.AddonStatus, 1)
 	require.Equal(t, "Disabled", cluster.Status.AddonStatus[0].State)
+}
+func TestAddonReconciler_PrerequisitesPendingAndRetry(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, storagev1alpha1.AddToScheme(scheme))
+	cluster := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "waiting"}, Spec: storagev1alpha1.ManagedClusterSpec{ConnectionMode: "Hub", Addons: []storagev1alpha1.ClusterAddon{{Name: "vm", Enabled: true}}}}
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).Build()
+	mock := &mockAddonController{reconcileFunc: func(context.Context, parentaddon.AddonConfig) error {
+		return fmt.Errorf("export not synced: %w", parentaddon.ErrPrerequisitesNotMet)
+	}}
+	registry := parentaddon.NewRegistry()
+	registry.Register(&mockAddon{name: "vm", managerCtrl: mock})
+	r := &AddonReconciler{Client: cli, APIReader: cli, Registry: registry, Controllers: map[string]parentaddon.AddonController{"vm": mock}}
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
+	require.NoError(t, err)
+	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
+	require.Len(t, cluster.Status.AddonStatus, 1)
+	require.Equal(t, "Pending", cluster.Status.AddonStatus[0].State)
+	require.Contains(t, cluster.Status.AddonStatus[0].Message, "export not synced")
+	require.Equal(t, 30*time.Second, result.RequeueAfter)
+}
+func TestAddonReconciler_StaleEnabledPrerequisitePreservesFreshStatus(t *testing.T) {
+	for _, removed := range []bool{true, false} {
+		t.Run(fmt.Sprint(removed), func(t *testing.T) {
+			ctx := context.Background()
+			scheme := runtime.NewScheme()
+			require.NoError(t, storagev1alpha1.AddToScheme(scheme))
+			cached := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "current"}, Spec: storagev1alpha1.ManagedClusterSpec{ConnectionMode: "Hub", Addons: []storagev1alpha1.ClusterAddon{{Name: "victoriametrics", Enabled: true}}}, Status: storagev1alpha1.ManagedClusterStatus{AddonStatus: []storagev1alpha1.AddonStatus{{Name: "victoriametrics", State: "Applied", Message: "cached"}, {Name: "other", State: "Failed", Message: "cached"}}}}
+			latest := cached.DeepCopy()
+			if removed {
+				latest.Spec.Addons = nil
+			} else {
+				latest.Spec.Addons[0].Enabled = false
+			}
+			latest.Status.AddonStatus = []storagev1alpha1.AddonStatus{{Name: "victoriametrics", State: "Disabled", Message: "fresh cleanup complete"}, {Name: "other", State: "Applied", Message: "fresh"}}
+			initialRead := true
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(latest).WithStatusSubresource(latest).WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if initialRead {
+					initialRead = false
+					*obj.(*storagev1alpha1.ManagedCluster) = *cached.DeepCopy()
+					return nil
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}}).Build()
+			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(latest).Build()
+			sideEffects := 0
+			provider := &mockAddonController{reconcileFunc: func(ctx context.Context, cfg parentaddon.AddonConfig) error {
+				current := &storagev1alpha1.ManagedCluster{}
+				if err := cfg.APIReader.Get(ctx, client.ObjectKey{Name: cfg.ClusterName}, current); err != nil {
+					return err
+				}
+				for _, a := range current.Spec.Addons {
+					if a.Name == "victoriametrics" && a.Enabled {
+						sideEffects++
+						return nil
+					}
+				}
+				return fmt.Errorf("%w: addon removed or disabled", parentaddon.ErrPrerequisitesNotMet)
+			}}
+			registry := parentaddon.NewRegistry()
+			registry.Register(&mockAddon{name: "victoriametrics", managerCtrl: provider})
+			r := &AddonReconciler{Client: cli, APIReader: reader, Registry: registry, Controllers: map[string]parentaddon.AddonController{"victoriametrics": provider}}
+			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cached)})
+			require.NoError(t, err)
+			got := &storagev1alpha1.ManagedCluster{}
+			require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(latest), got))
+			require.Equal(t, latest.Status.AddonStatus, got.Status.AddonStatus)
+			require.Equal(t, 30*time.Second, result.RequeueAfter)
+			require.Zero(t, sideEffects)
+		})
+	}
+}
+func TestAddonReconciler_MergesOnlyChangedStatusesFromAuthoritativeObject(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, storagev1alpha1.AddToScheme(scheme))
+	latest := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "current"}, Spec: storagev1alpha1.ManagedClusterSpec{ConnectionMode: "Hub", Addons: []storagev1alpha1.ClusterAddon{{Name: "vm", Enabled: true}}}, Status: storagev1alpha1.ManagedClusterStatus{AddonStatus: []storagev1alpha1.AddonStatus{{Name: "vm", State: "Pending", Message: "old"}, {Name: "other", State: "Applied", Message: "fresh"}, {Name: "new", State: "Applied", Message: "fresh new entry"}}}}
+	backend := fake.NewClientBuilder().WithScheme(scheme).WithObjects(latest).WithStatusSubresource(latest).Build()
+	require.NoError(t, backend.Get(ctx, client.ObjectKeyFromObject(latest), latest))
+	cached := latest.DeepCopy()
+	cached.Status.AddonStatus = []storagev1alpha1.AddonStatus{{Name: "vm", State: "Pending", Message: "cached"}, {Name: "other", State: "Failed", Message: "cached"}}
+	cli := interceptor.NewClient(backend.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		*obj.(*storagev1alpha1.ManagedCluster) = *cached.DeepCopy()
+		return nil
+	}})
+	provider := &mockAddonController{reconcileFunc: func(context.Context, parentaddon.AddonConfig) error {
+		return fmt.Errorf("%w: export waiting", parentaddon.ErrPrerequisitesNotMet)
+	}}
+	registry := parentaddon.NewRegistry()
+	registry.Register(&mockAddon{name: "vm", managerCtrl: provider})
+	r := &AddonReconciler{Client: cli, APIReader: backend, Registry: registry, Controllers: map[string]parentaddon.AddonController{"vm": provider}}
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(latest)})
+	require.NoError(t, err)
+	require.Equal(t, 30*time.Second, result.RequeueAfter)
+	got := &storagev1alpha1.ManagedCluster{}
+	require.NoError(t, backend.Get(ctx, client.ObjectKeyFromObject(latest), got))
+	expected := latest.DeepCopy()
+	expected.Status.AddonStatus[0].Message = "addon prerequisites not met: export waiting"
+	require.Equal(t, expected.Status.AddonStatus, got.Status.AddonStatus)
+}
+func TestAddonReconciler_PrerequisiteDisableBeforePersistenceAborts(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, storagev1alpha1.AddToScheme(scheme))
+	latest := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "current"}, Spec: storagev1alpha1.ManagedClusterSpec{ConnectionMode: "Hub", Addons: []storagev1alpha1.ClusterAddon{{Name: "vm", Enabled: false}}}, Status: storagev1alpha1.ManagedClusterStatus{AddonStatus: []storagev1alpha1.AddonStatus{{Name: "vm", State: "Disabled", Message: "fresh"}, {Name: "other", State: "Applied", Message: "fresh"}}}}
+	backend := fake.NewClientBuilder().WithScheme(scheme).WithObjects(latest).WithStatusSubresource(latest).Build()
+	require.NoError(t, backend.Get(ctx, client.ObjectKeyFromObject(latest), latest))
+	cached := latest.DeepCopy()
+	cached.Spec.Addons[0].Enabled = true
+	cli := interceptor.NewClient(backend.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		*obj.(*storagev1alpha1.ManagedCluster) = *cached.DeepCopy()
+		return nil
+	}})
+	reads := 0
+	reader := interceptor.NewClient(backend.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if err := c.Get(ctx, key, obj, opts...); err != nil {
+			return err
+		}
+		reads++
+		if reads == 1 {
+			obj.(*storagev1alpha1.ManagedCluster).Spec.Addons[0].Enabled = true
+		}
+		return nil
+	}})
+	provider := &mockAddonController{reconcileFunc: func(context.Context, parentaddon.AddonConfig) error {
+		return fmt.Errorf("%w: waiting", parentaddon.ErrPrerequisitesNotMet)
+	}}
+	registry := parentaddon.NewRegistry()
+	registry.Register(&mockAddon{name: "vm", managerCtrl: provider})
+	r := &AddonReconciler{Client: cli, APIReader: reader, Registry: registry, Controllers: map[string]parentaddon.AddonController{"vm": provider}}
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(latest)})
+	require.NoError(t, err)
+	require.Equal(t, 30*time.Second, result.RequeueAfter)
+	require.Equal(t, 2, reads)
+	got := &storagev1alpha1.ManagedCluster{}
+	require.NoError(t, backend.Get(ctx, client.ObjectKeyFromObject(latest), got))
+	require.Equal(t, latest.Status.AddonStatus, got.Status.AddonStatus)
+	require.Equal(t, latest.ResourceVersion, got.ResourceVersion)
 }
