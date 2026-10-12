@@ -1,6 +1,19 @@
 package application
 
 import (
+	"context"
+	"encoding/json"
+	"github.com/stretchr/testify/require"
+	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	crdvalidation "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/validation"
+	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+	schemacel "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
+	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/pruning"
+	kubejson "k8s.io/apimachinery/pkg/util/json"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+	"os"
+	"sigs.k8s.io/yaml"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -150,13 +163,13 @@ func TestRolloutBuilder_BuildRollout_CanaryWithIstioTrafficRouting(t *testing.T)
 	spec, _, _ := unstructured.NestedMap(rollout.Object, "spec")
 	strategy, _, _ := unstructured.NestedMap(spec, "strategy")
 	canary, _, _ := unstructured.NestedMap(strategy, "canary")
-	trafficRouting, _, _ := unstructured.NestedMap(canary, "trafficRouting")
-	istio, _, _ := unstructured.NestedMap(trafficRouting, "istio")
-	vs, _, _ := unstructured.NestedMap(istio, "virtualService")
-	dr, _, _ := unstructured.NestedMap(istio, "destinationRule")
-
-	assert.Equal(t, "test-app-vs", vs["name"])
-	assert.Equal(t, "test-app-dr", dr["name"])
+	routings, _, _ := unstructured.NestedSlice(canary, "trafficRoutings")
+	trafficRouting := routings[0].(map[string]interface{})
+	refs, _, _ := unstructured.NestedSlice(trafficRouting, "customNetworkRefs")
+	assert.Equal(t, "test-app-vs", refs[0].(map[string]interface{})["name"])
+	assert.Equal(t, "VirtualService", refs[0].(map[string]interface{})["kind"])
+	assert.Equal(t, "test-app-dr", refs[1].(map[string]interface{})["name"])
+	assert.Equal(t, "test-app", trafficRouting["service"])
 }
 
 func TestRolloutBuilder_BuildRollout_CanaryWithNginxTrafficRouting(t *testing.T) {
@@ -198,11 +211,11 @@ func TestRolloutBuilder_BuildRollout_CanaryWithNginxTrafficRouting(t *testing.T)
 	spec, _, _ := unstructured.NestedMap(rollout.Object, "spec")
 	strategy, _, _ := unstructured.NestedMap(spec, "strategy")
 	canary, _, _ := unstructured.NestedMap(strategy, "canary")
-	trafficRouting, _, _ := unstructured.NestedMap(canary, "trafficRouting")
-	nginx, _, _ := unstructured.NestedMap(trafficRouting, "nginx")
-	annotation, _, _ := unstructured.NestedMap(nginx, "annotation")
-
-	assert.Equal(t, "test-app-ingress", annotation["name"])
+	routings, _, _ := unstructured.NestedSlice(canary, "trafficRoutings")
+	trafficRouting := routings[0].(map[string]interface{})
+	ingress, _, _ := unstructured.NestedMap(trafficRouting, "ingress")
+	assert.Equal(t, "test-app-ingress", ingress["name"])
+	assert.Equal(t, "nginx", ingress["classType"])
 }
 
 func TestRolloutBuilder_BuildRollout_CanaryWithBothTrafficRouting(t *testing.T) {
@@ -247,10 +260,11 @@ func TestRolloutBuilder_BuildRollout_CanaryWithBothTrafficRouting(t *testing.T) 
 	spec, _, _ := unstructured.NestedMap(rollout.Object, "spec")
 	strategy, _, _ := unstructured.NestedMap(spec, "strategy")
 	canary, _, _ := unstructured.NestedMap(strategy, "canary")
-	trafficRouting, _, _ := unstructured.NestedMap(canary, "trafficRouting")
+	routings, _, _ := unstructured.NestedSlice(canary, "trafficRoutings")
+	trafficRouting := routings[0].(map[string]interface{})
 
-	assert.Contains(t, trafficRouting, "istio")
-	assert.Contains(t, trafficRouting, "nginx")
+	assert.Contains(t, trafficRouting, "customNetworkRefs")
+	assert.Contains(t, trafficRouting, "ingress")
 }
 
 func TestRolloutBuilder_BuildRollout_CanaryNilStrategy(t *testing.T) {
@@ -332,13 +346,8 @@ func TestRolloutBuilder_BuildRollout_BlueGreen(t *testing.T) {
 				Kind:       "Deployment",
 			},
 			RolloutStrategy: &appsv1alpha1.RolloutStrategy{
-				Type: appsv1alpha1.RolloutTypeBlueGreen,
-				BlueGreen: &appsv1alpha1.BlueGreenStrategy{
-					ActiveService:         "test-app-active",
-					PreviewService:        "test-app-preview",
-					AutoPromotionEnabled:  true,
-					ScaleDownDelaySeconds: 30,
-				},
+				Type:      appsv1alpha1.RolloutTypeBlueGreen,
+				BlueGreen: nativeBlueGreenForTest(),
 			},
 		},
 	}
@@ -353,10 +362,15 @@ func TestRolloutBuilder_BuildRollout_BlueGreen(t *testing.T) {
 	strategy, _, _ := unstructured.NestedMap(spec, "strategy")
 	blueGreen, _, _ := unstructured.NestedMap(strategy, "blueGreen")
 
-	assert.Equal(t, "test-app-active", blueGreen["activeService"])
-	assert.Equal(t, "test-app-preview", blueGreen["previewService"])
-	assert.Equal(t, true, blueGreen["autoPromotionEnabled"])
-	assert.Equal(t, int64(30), blueGreen["scaleDownDelaySeconds"])
+	assert.Equal(t, "rollouts.kruise.io/v1beta1", rollout.GetAPIVersion())
+	assert.Contains(t, spec, "workloadRef")
+	assert.NotContains(t, spec, "objectRef")
+	assert.NotContains(t, blueGreen, "activeService")
+	steps, _, _ := unstructured.NestedSlice(blueGreen, "steps")
+	assert.Len(t, steps, 1)
+	assert.Equal(t, "100%", steps[0].(map[string]interface{})["replicas"])
+	traffic, _, _ := unstructured.NestedSlice(blueGreen, "trafficRoutings")
+	assert.Equal(t, "test-app-active", traffic[0].(map[string]interface{})["service"])
 }
 
 func TestRolloutBuilder_BuildRollout_BlueGreenMinimal(t *testing.T) {
@@ -372,13 +386,8 @@ func TestRolloutBuilder_BuildRollout_BlueGreenMinimal(t *testing.T) {
 				Kind:       "Deployment",
 			},
 			RolloutStrategy: &appsv1alpha1.RolloutStrategy{
-				Type: appsv1alpha1.RolloutTypeBlueGreen,
-				BlueGreen: &appsv1alpha1.BlueGreenStrategy{
-					ActiveService: "test-app-active",
-					// PreviewService empty
-					// AutoPromotionEnabled false
-					// ScaleDownDelaySeconds 0
-				},
+				Type:      appsv1alpha1.RolloutTypeBlueGreen,
+				BlueGreen: nativeBlueGreenForTest(),
 			},
 		},
 	}
@@ -393,7 +402,7 @@ func TestRolloutBuilder_BuildRollout_BlueGreenMinimal(t *testing.T) {
 	strategy, _, _ := unstructured.NestedMap(spec, "strategy")
 	blueGreen, _, _ := unstructured.NestedMap(strategy, "blueGreen")
 
-	assert.Equal(t, "test-app-active", blueGreen["activeService"])
+	assert.Contains(t, blueGreen, "steps")
 	assert.NotContains(t, blueGreen, "previewService")
 	assert.NotContains(t, blueGreen, "autoPromotionEnabled")
 	assert.NotContains(t, blueGreen, "scaleDownDelaySeconds")
@@ -420,13 +429,8 @@ func TestRolloutBuilder_BuildRollout_BlueGreenNilStrategy(t *testing.T) {
 	builder := NewRolloutBuilder()
 	rollout, err := builder.BuildRollout(app, "cluster-a", nil)
 
-	assert.NoError(t, err)
-	assert.NotNil(t, rollout)
-
-	spec, _, _ := unstructured.NestedMap(rollout.Object, "spec")
-	strategy, found, _ := unstructured.NestedMap(spec, "strategy")
-	assert.False(t, found)
-	assert.Nil(t, strategy)
+	assert.Error(t, err)
+	assert.Nil(t, rollout)
 }
 
 func TestRolloutBuilder_BuildRollout_ABTest(t *testing.T) {
@@ -842,4 +846,74 @@ func TestRolloutBuilder_BuildRollout_ABTestWithAssignment(t *testing.T) {
 	assert.Len(t, steps, 1)
 	step, _ := steps[0].(map[string]interface{})
 	assert.Equal(t, int64(30), step["replicas"]) // 30% of 100
+}
+
+func nativeBlueGreenForTest() *appsv1alpha1.BlueGreenStrategy {
+	var native appsv1alpha1.BlueGreenStrategy
+	if err := json.Unmarshal([]byte(`{"steps":[{"replicas":"100%","pause":{"duration":0}}],"trafficRoutings":[{"service":"test-app-active","ingress":{"name":"test-app-ingress","classType":"nginx"}}]}`), &native); err != nil {
+		panic(err)
+	}
+	return &native
+}
+
+// Native schema comes from the actual Applications CRD, whose BlueGreen subtree
+// is the pinned Kruise 0.6.2 v1beta1 schema. Exercise Kubernetes pruning and CEL,
+// including legacy fields declared expressly to reject them before pruning.
+func TestNativeBlueGreenSchemaAndAdmission(t *testing.T) {
+	data, err := os.ReadFile("../../../config/crd/bases/apps.kumquat.io_applications.yaml")
+	require.NoError(t, err)
+	var crd apiextensionsv1.CustomResourceDefinition
+	require.NoError(t, yaml.Unmarshal(data, &crd))
+	specSchema := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	rolloutSchema := specSchema.Properties["rolloutStrategy"]
+	blueSchema := rolloutSchema.Properties["blueGreen"]
+	var internal apiextensions.JSONSchemaProps
+	require.NoError(t, apiextensionsv1.Convert_v1_JSONSchemaProps_To_apiextensions_JSONSchemaProps(&blueSchema, &internal, nil))
+	structural, err := structuralschema.NewStructural(&internal)
+	require.NoError(t, err)
+	validator := schemacel.NewValidator(structural, false, 1000000)
+	require.NotNil(t, validator)
+	native := nativeBlueGreenForTest()
+	encoded, err := json.Marshal(native)
+	require.NoError(t, err)
+	decoded := &unstructured.Unstructured{}
+	require.NoError(t, kubejson.Unmarshal(encoded, &decoded.Object))
+	require.Empty(t, pruning.PruneWithOptions(decoded.Object, structural, false, structuralschema.UnknownFieldPathOptions{TrackUnknownFieldPaths: true}))
+	errs, _ := validator.Validate(context.Background(), field.NewPath("blueGreen"), structural, decoded.Object, nil, 1000000)
+	require.Empty(t, errs)
+	for key, value := range map[string]interface{}{"activeService": "old", "previewService": "old", "autoPromotionEnabled": false, "scaleDownDelaySeconds": int64(0)} {
+		legacy := decoded.DeepCopy().Object
+		legacy[key] = value
+		require.Empty(t, pruning.PruneWithOptions(legacy, structural, false, structuralschema.UnknownFieldPathOptions{TrackUnknownFieldPaths: true}), "legacy field must survive pruning until explicit rejection")
+		errs, _ := validator.Validate(context.Background(), field.NewPath("blueGreen"), structural, legacy, nil, 1000000)
+		require.NotEmpty(t, errs, "legacy field %s accepted", key)
+	}
+	// Workload admission follows Kruise's actual BlueGreen support boundary.
+	require.NoError(t, apiextensionsv1.Convert_v1_JSONSchemaProps_To_apiextensions_JSONSchemaProps(&specSchema, &internal, nil))
+	specStructural, err := structuralschema.NewStructural(&internal)
+	require.NoError(t, err)
+	specValidator := schemacel.NewValidator(specStructural, false, 1000000)
+	require.NotNil(t, specValidator)
+	for _, kind := range []string{"Deployment", "StatefulSet"} {
+		spec := map[string]interface{}{"workload": map[string]interface{}{"apiVersion": "apps/v1", "kind": kind}, "rolloutStrategy": map[string]interface{}{"type": "BlueGreen", "blueGreen": decoded.Object}}
+		errs, _ := specValidator.Validate(context.Background(), field.NewPath("spec"), specStructural, spec, nil, 1000000)
+		if kind == "Deployment" {
+			require.Empty(t, errs)
+		} else {
+			require.NotEmpty(t, errs)
+		}
+	}
+}
+
+func TestNativeBlueGreenCRDAdmissionCompilationBudget(t *testing.T) {
+	data, err := os.ReadFile("../../../config/crd/bases/apps.kumquat.io_applications.yaml")
+	require.NoError(t, err)
+	var external apiextensionsv1.CustomResourceDefinition
+	require.NoError(t, yaml.Unmarshal(data, &external))
+	apiextensionsv1.SetDefaults_CustomResourceDefinition(&external)
+	var internal apiextensions.CustomResourceDefinition
+	require.NoError(t, apiextensionsv1.Convert_v1_CustomResourceDefinition_To_apiextensions_CustomResourceDefinition(&external, &internal, nil))
+	internal.Status.StoredVersions = []string{external.Spec.Versions[0].Name}
+	errs := crdvalidation.ValidateCustomResourceDefinition(context.Background(), &internal)
+	require.Empty(t, errs, "Generated CRD must compile and satisfy actual admission CEL cost limits")
 }

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/fize/kumquat/apiserver/pkg/dto"
@@ -54,5 +55,35 @@ func TestApplicationAdapterRejectsUnsupportedTemplateAndInlineOverride(t *testin
 	spec := appsv1alpha1.ApplicationSpec{Workload: appsv1alpha1.WorkloadGVK{APIVersion: "apps/v1", Kind: "Deployment"}, Template: runtime.RawExtension{Raw: raw}, Overrides: []appsv1alpha1.PolicyOverride{{ClusterSelector: &metav1.LabelSelector{}, Env: []corev1.EnvVar{{Name: "TOKEN", Value: "secret"}}}}}
 	if _, err := applicationDesired(spec); err == nil {
 		t.Fatal("inline override was accepted")
+	}
+}
+
+func TestNativeBlueGreenValidationAndRoundTrip(t *testing.T) {
+	native := json.RawMessage(`{"type":"BlueGreen","blueGreen":{"steps":[{"replicas":"100%","pause":{"duration":0}}],"disableGenerateCanaryService":true,"failureThreshold":"10%","trafficRoutingRef":"existing-routing"}}`)
+	in := dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"}, RolloutStrategy: native}
+	spec, err := applicationSpec(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := applicationDesired(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var original, recovered interface{}
+	_ = json.Unmarshal(native, &original)
+	_ = json.Unmarshal(out.RolloutStrategy, &recovered)
+	if !reflect.DeepEqual(original, recovered) {
+		t.Fatalf("native fields changed: %s", out.RolloutStrategy)
+	}
+	for _, legacy := range []string{`"activeService":"old"`, `"previewService":"old"`, `"autoPromotionEnabled":false`, `"scaleDownDelaySeconds":0`} {
+		in.RolloutStrategy = json.RawMessage(`{"type":"BlueGreen","blueGreen":{"steps":[{"replicas":"100%"}],` + legacy + `}}`)
+		if _, err := applicationSpec(in); err == nil {
+			t.Fatalf("legacy field accepted: %s", legacy)
+		}
+	}
+	in.RolloutStrategy = native
+	in.Workload.Kind = "StatefulSet"
+	if _, err := applicationSpec(in); err == nil {
+		t.Fatal("unsupported StatefulSet BlueGreen accepted")
 	}
 }

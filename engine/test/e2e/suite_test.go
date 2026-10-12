@@ -11,19 +11,20 @@ package e2e
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/fize/kumquat/engine/internal/addon"
-	"github.com/fize/kumquat/engine/pkg/constants"
-	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
-	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	_ "github.com/fize/kumquat/engine/internal/addon/kruiserollout"
 	_ "github.com/fize/kumquat/engine/internal/addon/mcs"
 	_ "github.com/fize/kumquat/engine/internal/addon/victoriametrics"
@@ -38,16 +39,26 @@ import (
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/queue"
 	"github.com/fize/kumquat/engine/internal/manager/sharding"
 	"github.com/fize/kumquat/engine/internal/manager/workspace"
+	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
+	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
+	"github.com/fize/kumquat/engine/pkg/constants"
+	kumlabels "github.com/fize/kumquat/engine/pkg/util/labels"
 	"github.com/rancher/remotedialer"
 	appsv1 "k8s.io/api/apps/v1"
+	authv1 "k8s.io/api/authentication/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+
 	bootstrapapi "k8s.io/cluster-bootstrap/token/api"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -67,6 +78,8 @@ const (
 // TestEnvironment holds the shared test environment
 type TestEnvironment struct {
 	Config        *rest.Config
+	EdgeConfig    *rest.Config
+	EdgeClient    client.Client
 	Client        client.Client
 	Manager       ctrl.Manager
 	TunnelServer  *remotedialer.Server
@@ -85,9 +98,6 @@ type TestEnvironment struct {
 
 	// Secret for Hub-mode cluster credentials
 	ClusterSecretName string
-
-	// Bootstrap token for Edge cluster tunnel authentication
-	BootstrapToken string
 }
 
 var (
@@ -120,6 +130,11 @@ func setupTestEnvironmentInternal(t *testing.T) (*TestEnvironment, error) {
 		return nil, fmt.Errorf("failed to get config: %w", err)
 	}
 
+	// Resolve kubeconfig file-backed credentials before copying them to Secrets.
+	if err := loadCredentialData(cfg); err != nil {
+		cancel()
+		return nil, err
+	}
 	scheme := setupScheme()
 
 	// Create client
@@ -127,6 +142,35 @@ func setupTestEnvironmentInternal(t *testing.T) (*TestEnvironment, error) {
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("failed to create client: %w", err)
+	}
+
+	var edgeConfig *rest.Config
+	var edgeClient client.Client
+	if file := os.Getenv("KUMQUAT_E2E_EDGE_KUBECONFIG"); file != "" {
+		edgeConfig, err = clientcmd.BuildConfigFromFlags("", file)
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("load Edge kubeconfig: %w", err)
+		}
+		if edgeConfig.Host == cfg.Host {
+			cancel()
+			return nil, fmt.Errorf("Edge kubeconfig must target a distinct physical cluster")
+		}
+		if err := loadCredentialData(edgeConfig); err != nil {
+			cancel()
+			return nil, err
+		}
+		// Obtain genuine projected-style credentials instead of pretending the
+		// kubeconfig client certificate is a service account token.
+		if err := configureEdgeServiceAccount(ctx, edgeConfig); err != nil {
+			cancel()
+			return nil, err
+		}
+		edgeClient, err = client.New(edgeConfig, client.Options{Scheme: scheme})
+		if err != nil {
+			cancel()
+			return nil, err
+		}
 	}
 
 	// Create namespace
@@ -238,33 +282,8 @@ func setupTestEnvironmentInternal(t *testing.T) (*TestEnvironment, error) {
 		}
 	}()
 
-	// Create bootstrap token for Edge cluster tunnel authentication
-	// The token format is: [a-z0-9]{6}.[a-z0-9]{16}
-	bootstrapTokenID := "abcdef"
-	bootstrapTokenSecret := "1234567890abcdef"
-	bootstrapToken := bootstrapTokenID + "." + bootstrapTokenSecret
-
-	bootstrapTokenSecretObj := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "bootstrap-token-" + bootstrapTokenID,
-			Namespace: "kube-system",
-		},
-		Type: bootstrapapi.SecretTypeBootstrapToken,
-		Data: map[string][]byte{
-			bootstrapapi.BootstrapTokenIDKey:               []byte(bootstrapTokenID),
-			bootstrapapi.BootstrapTokenSecretKey:           []byte(bootstrapTokenSecret),
-			bootstrapapi.BootstrapTokenUsageAuthentication: []byte("true"),
-			bootstrapapi.BootstrapTokenExpirationKey:       []byte(time.Now().Add(24 * time.Hour).Format(time.RFC3339)),
-		},
-	}
-	_ = c.Delete(ctx, bootstrapTokenSecretObj)
-	if err := c.Create(ctx, bootstrapTokenSecretObj); err != nil {
-		cancel()
-		return nil, fmt.Errorf("failed to create bootstrap token secret: %w", err)
-	}
-
 	// Create mock tunnel server
-	mockTunnelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mockTunnelServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/connect" {
 			tunnelServer.ServeHTTP(w, r)
 		} else {
@@ -305,6 +324,8 @@ func setupTestEnvironmentInternal(t *testing.T) (*TestEnvironment, error) {
 
 	return &TestEnvironment{
 		Config:            cfg,
+		EdgeConfig:        edgeConfig,
+		EdgeClient:        edgeClient,
 		Client:            c,
 		Manager:           mgr,
 		TunnelServer:      tunnelServer,
@@ -317,12 +338,15 @@ func setupTestEnvironmentInternal(t *testing.T) (*TestEnvironment, error) {
 		ctx:               ctx,
 		cancel:            cancel,
 		ClusterSecretName: secretName,
-		BootstrapToken:    bootstrapToken,
 	}, nil
 }
 
 // Cleanup cleans up the test environment
 func (e *TestEnvironment) Cleanup() {
+	if e.EdgeClient != nil {
+		_ = e.EdgeClient.Delete(context.Background(), &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "kumquat-e2e-edge-agent"}})
+		_ = e.EdgeClient.Delete(context.Background(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "kumquat-e2e-edge-agent", Namespace: TestNamespace}})
+	}
 	if e.MockTunnelServer != nil {
 		e.MockTunnelServer.Close()
 	}
@@ -411,6 +435,9 @@ func (e *TestEnvironment) CreateHubCluster(t *testing.T, name string, labels map
 // CreateEdgeCluster creates an Edge-mode ManagedCluster with an agent for testing
 func (e *TestEnvironment) CreateEdgeCluster(t *testing.T, name string, labels map[string]string) (*clusterv1alpha1.ManagedCluster, *cluster.Agent) {
 	ctx := e.Context()
+	if e.EdgeConfig == nil || e.EdgeClient == nil {
+		t.Fatal("KUMQUAT_E2E_EDGE_KUBECONFIG must identify an independent Edge cluster")
+	}
 	mc := &clusterv1alpha1.ManagedCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:   name,
@@ -418,7 +445,7 @@ func (e *TestEnvironment) CreateEdgeCluster(t *testing.T, name string, labels ma
 		},
 		Spec: clusterv1alpha1.ManagedClusterSpec{
 			ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge,
-			APIServer:      e.Config.Host,
+			APIServer:      e.EdgeConfig.Host,
 		},
 	}
 
@@ -433,25 +460,31 @@ func (e *TestEnvironment) CreateEdgeCluster(t *testing.T, name string, labels ma
 		t.Fatalf("Failed to create Edge cluster %s: %v", name, err)
 	}
 
-	// Create and configure agent
-	// For e2e testing, we use the bootstrap token created during setup
-	agent := cluster.NewAgent(cluster.AgentOptions{
-		ClusterName:       name,
-		TunnelURL:         e.MockTunnelServer.URL,
-		HubURL:            e.Config.Host,
-		BootstrapToken:    e.BootstrapToken, // Use the real bootstrap token from setup
-		HeartbeatInterval: 2 * time.Second,
-	})
-
-	// Instead of agent.InitHubClient() which would fail with fake token,
-	// we directly set the HubClient to use the test client
+	// This host-process fixture emulates projected registration using real cluster
+	// credentials. Pod-only Agent.Register is exercised by deployment acceptance.
+	sum := sha256.Sum256([]byte(name))
+	tokenID := fmt.Sprintf("%x", sum)[:6]
+	tokenSecret := "1234567890abcdef"
+	token := tokenID + "." + tokenSecret
+	bootstrap := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "bootstrap-token-" + tokenID, Namespace: "kube-system", Annotations: map[string]string{"cluster.kumquat.io/bootstrap-cluster-name": name}}, Type: bootstrapapi.SecretTypeBootstrapToken, Data: map[string][]byte{
+		bootstrapapi.BootstrapTokenIDKey: []byte(tokenID), bootstrapapi.BootstrapTokenSecretKey: []byte(tokenSecret), bootstrapapi.BootstrapTokenUsageAuthentication: []byte("true"), bootstrapapi.BootstrapTokenExtraGroupsKey: []byte("system:bootstrappers:engine-agent:" + name), bootstrapapi.BootstrapTokenExpirationKey: []byte(time.Now().Add(time.Hour).Format(time.RFC3339)),
+	}}
+	_ = e.Client.Delete(ctx, bootstrap)
+	if err := e.Client.Create(ctx, bootstrap); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Client.Delete(context.Background(), bootstrap) })
+	tokenPath := filepath.Join(t.TempDir(), "bootstrap-token")
+	if err := os.WriteFile(tokenPath, []byte(token), 0600); err != nil {
+		t.Fatal(err)
+	}
+	caPath := filepath.Join(t.TempDir(), "tunnel-ca.crt")
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: e.MockTunnelServer.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	agent := cluster.NewAgent(cluster.AgentOptions{TunnelCAFile: caPath, ClusterName: name, TunnelURL: e.MockTunnelServer.URL, HubURL: e.Config.Host, BootstrapTokenFile: tokenPath, HeartbeatInterval: 2 * time.Second})
 	agent.HubClient = e.Client
 	agent.HubConfig = e.Config
-
-	// Register the cluster
-	if err := agent.Register(ctx); err != nil {
-		t.Fatalf("Failed to register agent: %v", err)
-	}
 
 	// Update cluster with credentials for the tunnel
 	err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
@@ -463,20 +496,21 @@ func (e *TestEnvironment) CreateEdgeCluster(t *testing.T, name string, labels ma
 			got.Annotations = make(map[string]string)
 		}
 		// Set credentials annotations (base64 encoded where needed)
-		if e.Config.BearerToken != "" {
-			got.Annotations[constants.AnnotationCredentialsToken] = e.Config.BearerToken
+		if e.EdgeConfig.BearerToken != "" {
+			got.Annotations[constants.AnnotationCredentialsToken] = e.EdgeConfig.BearerToken
 		}
-		if len(e.Config.CAData) > 0 {
-			got.Annotations[constants.AnnotationCredentialsCA] = base64.StdEncoding.EncodeToString(e.Config.CAData)
+		if len(e.EdgeConfig.CAData) > 0 {
+			got.Annotations[constants.AnnotationCredentialsCA] = base64.StdEncoding.EncodeToString(e.EdgeConfig.CAData)
 		}
-		if len(e.Config.CertData) > 0 {
-			got.Annotations["cluster.kumquat.io/credentials-cert"] = base64.StdEncoding.EncodeToString(e.Config.CertData)
+		if len(e.EdgeConfig.CertData) > 0 {
+			got.Annotations["cluster.kumquat.io/credentials-cert"] = base64.StdEncoding.EncodeToString(e.EdgeConfig.CertData)
 		}
-		if len(e.Config.KeyData) > 0 {
-			got.Annotations["cluster.kumquat.io/credentials-key"] = base64.StdEncoding.EncodeToString(e.Config.KeyData)
+		if len(e.EdgeConfig.KeyData) > 0 {
+			got.Annotations["cluster.kumquat.io/credentials-key"] = base64.StdEncoding.EncodeToString(e.EdgeConfig.KeyData)
 		}
-		got.Annotations[constants.AnnotationAPIServerURL] = e.Config.Host
-		got.Spec.APIServer = e.Config.Host
+		got.Annotations[constants.AnnotationAPIServerURL] = e.EdgeConfig.Host
+		got.Spec.APIServer = e.EdgeConfig.Host
+		got.Annotations[constants.AnnotationCredentialsHash] = fixtureCredentialsHash(got.Annotations)
 		return e.Client.Update(ctx, &got) == nil, nil
 	})
 	if err != nil {
@@ -525,7 +559,7 @@ func (e *TestEnvironment) CreateEdgeCluster(t *testing.T, name string, labels ma
 		if err := e.Client.Get(ctx, types.NamespacedName{Name: name}, &got); err != nil {
 			return false, nil
 		}
-		return got.Status.State == clusterv1alpha1.ClusterReady, nil
+		return got.Status.State == clusterv1alpha1.ClusterReady && e.TunnelServer.HasSession(name), nil
 	})
 	if err != nil {
 		t.Fatalf("Edge cluster %s did not become Ready: %v", name, err)
@@ -615,6 +649,11 @@ func (e *TestEnvironment) DeleteCluster(name string) {
 // CreateApplication creates an Application for testing
 func (e *TestEnvironment) CreateApplication(t *testing.T, app *appsv1alpha1.Application) {
 	ctx := e.Context()
+	if app.Labels == nil {
+		app.Labels = map[string]string{}
+	}
+	app.Labels[kumlabels.ApplicationIDKey] = "e2e-" + app.Name
+	app.Labels[kumlabels.WorkspaceIDKey] = "e2e-" + app.Namespace
 	// Delete if exists
 	_ = e.Client.Delete(ctx, app)
 	wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
@@ -723,6 +762,7 @@ func (e *TestEnvironment) PatchClusterAnnotations(t *testing.T, name string, ann
 		for k, v := range annotations {
 			cluster.Annotations[k] = v
 		}
+		cluster.Annotations[constants.AnnotationCredentialsHash] = fixtureCredentialsHash(cluster.Annotations)
 		return e.Client.Update(ctx, &cluster) == nil, nil
 	})
 	if err != nil {
@@ -766,4 +806,64 @@ type runnableFunc struct {
 
 func (r *runnableFunc) Start(ctx context.Context) error {
 	return r.fn(ctx)
+}
+
+func loadCredentialData(cfg *rest.Config) error {
+	raw := clientcmdapi.NewConfig()
+	raw.Clusters["test"] = &clientcmdapi.Cluster{CertificateAuthority: cfg.CAFile, CertificateAuthorityData: cfg.CAData}
+	raw.AuthInfos["test"] = &clientcmdapi.AuthInfo{ClientCertificate: cfg.CertFile, ClientCertificateData: cfg.CertData, ClientKey: cfg.KeyFile, ClientKeyData: cfg.KeyData}
+	if err := clientcmdapi.FlattenConfig(raw); err != nil {
+		return err
+	}
+	cfg.CAData = raw.Clusters["test"].CertificateAuthorityData
+	cfg.CertData = raw.AuthInfos["test"].ClientCertificateData
+	cfg.KeyData = raw.AuthInfos["test"].ClientKeyData
+	if cfg.BearerToken == "" && cfg.BearerTokenFile != "" {
+		data, err := os.ReadFile(cfg.BearerTokenFile)
+		if err != nil {
+			return err
+		}
+		cfg.BearerToken = strings.TrimSpace(string(data))
+	}
+	return nil
+}
+
+func fixtureCredentialsHash(creds map[string]string) string {
+	h := sha256.New()
+	for _, key := range []string{constants.AnnotationAPIServerURL, constants.AnnotationCredentialsCA, constants.AnnotationCredentialsCert, constants.AnnotationCredentialsKey, constants.AnnotationCredentialsToken} {
+		_, _ = h.Write([]byte(key))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(creds[key]))
+		_, _ = h.Write([]byte{0})
+	}
+	return fmt.Sprintf("sha256:%x", h.Sum(nil))
+}
+func configureEdgeServiceAccount(ctx context.Context, cfg *rest.Config) error {
+	c, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: TestNamespace}}
+	if _, err := c.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{}); client.IgnoreAlreadyExists(err) != nil {
+		return err
+	}
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "kumquat-e2e-edge-agent", Namespace: TestNamespace}}
+	if _, err := c.CoreV1().ServiceAccounts(TestNamespace).Create(ctx, sa, metav1.CreateOptions{}); client.IgnoreAlreadyExists(err) != nil {
+		return err
+	}
+	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: sa.Name}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: sa.Name, Namespace: TestNamespace}}}
+	if _, err := c.RbacV1().ClusterRoleBindings().Create(ctx, binding, metav1.CreateOptions{}); client.IgnoreAlreadyExists(err) != nil {
+		return err
+	}
+	expiration := int64(7200)
+	token, err := c.CoreV1().ServiceAccounts(TestNamespace).CreateToken(ctx, sa.Name, &authv1.TokenRequest{Spec: authv1.TokenRequestSpec{ExpirationSeconds: &expiration}}, metav1.CreateOptions{})
+	if err != nil {
+		return err
+	}
+	cfg.BearerToken = token.Status.Token
+	cfg.CertData = nil
+	cfg.CertFile = ""
+	cfg.KeyData = nil
+	cfg.KeyFile = ""
+	return nil
 }

@@ -704,3 +704,32 @@ func TestRolloutStatusAggregator_AggregateRolloutStatus_InvalidReplicaValues(t *
 	assert.Equal(t, int32(100), app.Status.ClustersStatus[0].Rollout.CanaryReplicas)
 	assert.Equal(t, int32(-1), app.Status.ClustersStatus[0].Rollout.CurrentStep)
 }
+
+func TestRolloutStatusAggregatorReadsNativeBetaBlueGreen(t *testing.T) {
+	rollout := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "rollouts.kruise.io/v1beta1", "kind": "Rollout",
+		"metadata": map[string]interface{}{"name": "native-bg", "namespace": "default"},
+		"spec":     map[string]interface{}{"strategy": map[string]interface{}{"blueGreen": map[string]interface{}{"steps": []interface{}{map[string]interface{}{"replicas": "100%"}}}}},
+		"status":   map[string]interface{}{"phase": "Progressing", "blueGreenStatus": map[string]interface{}{"currentStepIndex": int64(1), "updatedReplicas": int64(3), "updatedReadyReplicas": int64(2), "message": "native step paused"}},
+	}}
+	cli := fake.NewClientBuilder().WithScheme(setupStatusTestScheme()).WithObjects(rollout).Build()
+	app := &appsv1alpha1.Application{ObjectMeta: metav1.ObjectMeta{Name: "native-bg", Namespace: "default"}, Spec: appsv1alpha1.ApplicationSpec{RolloutStrategy: &appsv1alpha1.RolloutStrategy{Type: appsv1alpha1.RolloutTypeBlueGreen}}}
+	status, err := NewRolloutStatusAggregator(nil).getRolloutStatus(context.Background(), cli, app)
+	assert.NoError(t, err)
+	assert.Equal(t, int32(0), status.CurrentStep)
+	assert.Equal(t, int32(100), status.CurrentStepWeight)
+	assert.Equal(t, int32(3), status.UpdatedReplicas)
+	assert.Equal(t, int32(2), status.ReadyReplicas)
+	assert.Equal(t, "native step paused", status.Message)
+}
+
+func TestNativeHealthyAllowsSequentialCompletionButProgressingDoesNot(t *testing.T) {
+	aggregator := NewRolloutStatusAggregator(nil)
+	coordinator := NewRolloutCoordinator(nil)
+	for _, phase := range []string{"Healthy", "Progressing"} {
+		rollout := &unstructured.Unstructured{Object: map[string]interface{}{"status": map[string]interface{}{"phase": phase}}}
+		app := &appsv1alpha1.Application{}
+		aggregator.updateClusterRolloutStatus(app, "previous", aggregator.extractRolloutStatus(rollout))
+		assert.Equal(t, phase == "Healthy", coordinator.isRolloutComplete(context.Background(), app, "previous"))
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	applicationcontroller "github.com/fize/kumquat/engine/internal/manager/application"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -27,7 +28,6 @@ import (
 // TestKruiseRolloutE2E tests kruise-rollout addon and cross-cluster deployment strategies
 func TestKruiseRolloutE2E(t *testing.T) {
 	env := SetupTestEnvironment(t)
-	defer env.Cleanup()
 
 	t.Run("KruiseRolloutAddonInstall", func(t *testing.T) {
 		testKruiseRolloutAddonInstall(t, env)
@@ -217,32 +217,6 @@ func testCrossClusterBlueGreenRollout(t *testing.T, env *TestEnvironment) {
 	err := enableKruiseRolloutAddon(ctx, c, clusterName)
 	require.NoError(t, err)
 
-	// Create services for blue-green
-	serviceActive := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-bg-app-active",
-			Namespace: "default",
-		},
-		Spec: corev1.ServiceSpec{
-			Selector: map[string]string{"app": "test-bg-app"},
-			Ports:    []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(80)}},
-		},
-	}
-	servicePreview := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-bg-app-preview",
-			Namespace: "default",
-		},
-		Spec: corev1.ServiceSpec{
-			Selector: map[string]string{"app": "test-bg-app"},
-			Ports:    []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(80)}},
-		},
-	}
-
-	// Create services (ignore if already exists)
-	_ = c.Create(ctx, serviceActive)
-	_ = c.Create(ctx, servicePreview)
-
 	// Create application with blue-green rollout strategy
 	appName := "test-bg-app"
 	app := &appsv1alpha1.Application{
@@ -271,13 +245,8 @@ func testCrossClusterBlueGreenRollout(t *testing.T, env *TestEnvironment) {
 			}),
 			Replicas: int32Ptr(3),
 			RolloutStrategy: &appsv1alpha1.RolloutStrategy{
-				Type: appsv1alpha1.RolloutTypeBlueGreen,
-				BlueGreen: &appsv1alpha1.BlueGreenStrategy{
-					ActiveService:         "test-bg-app-active",
-					PreviewService:        "test-bg-app-preview",
-					AutoPromotionEnabled:  true,
-					ScaleDownDelaySeconds: 60,
-				},
+				Type:      appsv1alpha1.RolloutTypeBlueGreen,
+				BlueGreen: &appsv1alpha1.BlueGreenStrategy{Steps: []appsv1alpha1.BlueGreenStep{{Replicas: nativeRolloutReplicas("100%"), Pause: &appsv1alpha1.RolloutPause{Duration: int32Ptr(0)}}}},
 			},
 		},
 	}
@@ -294,7 +263,7 @@ func testCrossClusterBlueGreenRollout(t *testing.T, env *TestEnvironment) {
 	t.Log("Verifying Blue-Green Rollout CR was created...")
 	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 60*time.Second, true, func(ctx context.Context) (bool, error) {
 		rollout := &unstructured.Unstructured{}
-		rollout.SetAPIVersion("rollouts.kruise.io/v1alpha1")
+		rollout.SetAPIVersion("rollouts.kruise.io/v1beta1")
 		rollout.SetKind("Rollout")
 		err := c.Get(ctx, types.NamespacedName{Name: appName, Namespace: "default"}, rollout)
 		if err != nil {
@@ -311,7 +280,36 @@ func testCrossClusterBlueGreenRollout(t *testing.T, env *TestEnvironment) {
 	})
 	require.NoError(t, err, "Blue-Green Rollout CR should be created")
 
-	t.Log("Cross-cluster blue-green rollout test passed!")
+	// Strict server-side dry-run rejects fields not supported by the actual CRD.
+	// Typed reads do not retain TypeMeta; the direct builder fixture needs GVK.
+	scheduledApp.SetGroupVersionKind(appsv1alpha1.GroupVersion.WithKind("Application"))
+	desired, err := applicationcontroller.NewRolloutBuilder().BuildRollout(scheduledApp, clusterName, nil)
+	require.NoError(t, err)
+	desired.SetName(appName + "-strict-check")
+	_ = unstructured.SetNestedField(desired.Object, appName+"-strict-check", "spec", "workloadRef", "name")
+	require.NoError(t, c.Create(ctx, desired, &client.CreateOptions{Raw: &metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}, FieldValidation: "Strict"}}))
+	// Exercise repeated application-driven Rollout updates with fresh metadata.
+	for _, paused := range []bool{true, false} {
+		require.NoError(t, wait.PollUntilContextTimeout(ctx, time.Second, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+			var current appsv1alpha1.Application
+			if err := c.Get(ctx, client.ObjectKeyFromObject(app), &current); err != nil {
+				return false, err
+			}
+			current.Spec.RolloutStrategy.Paused = paused
+			return c.Update(ctx, &current) == nil, nil
+		}))
+		require.NoError(t, wait.PollUntilContextTimeout(ctx, time.Second, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+			current := &unstructured.Unstructured{}
+			current.SetAPIVersion("rollouts.kruise.io/v1beta1")
+			current.SetKind("Rollout")
+			if err := c.Get(ctx, client.ObjectKeyFromObject(app), current); err != nil {
+				return false, err
+			}
+			actual, _, _ := unstructured.NestedBool(current.Object, "spec", "strategy", "paused")
+			return actual == paused && current.GetResourceVersion() != "", nil
+		}))
+	}
+	t.Log("Native BlueGreen strict schema and repeated updates passed")
 }
 
 // testSequentialClusterRollout tests sequential rollout across clusters
@@ -446,4 +444,9 @@ func mustEncodeTemplate(template *corev1.PodTemplateSpec) runtime.RawExtension {
 
 func int32Ptr(i int32) *int32 {
 	return &i
+}
+
+func nativeRolloutReplicas(percent string) *intstr.IntOrString {
+	value := intstr.FromString(percent)
+	return &value
 }

@@ -12,6 +12,48 @@ assert_absent() {
 }
 
 output="$(helm template engine-manager "${ROOT}/charts/manager")"
+# Check operation grants in the Manager role, rather than finding resource names
+# in unrelated roles or chart objects. This reads Helm's block-list RBAC output.
+manager_roles="$(helm template engine-manager "${ROOT}/charts/manager" --show-only templates/clusterrole.yaml)"
+awk '
+function check_rule(    g,r,v) {
+  if (role != "kumquat:manager") return
+  for (g in groups) for (r in resources) for (v in verbs) {
+    if (g == "*" || r == "*" || v == "*") {
+      print "Manager role must not grant wildcards" > "/dev/stderr"; failed=1; exit 1
+    }
+    grants[g SUBSEP r SUBSEP v] = 1
+  }
+}
+function require_grants(group,resource,operations,    n,expected,i) {
+  n = split(operations, expected, " ")
+  for (i=1; i<=n; i++) if (!grants[group SUBSEP resource SUBSEP expected[i]]) {
+    print "missing Manager grant: " group "/" resource "/" expected[i] > "/dev/stderr"; failed=1
+  }
+}
+/^---$/ { check_rule(); role=""; section=""; delete groups; delete resources; delete verbs }
+/^  name:/ { role=$2 }
+/^- apiGroups:/ { check_rule(); delete groups; delete resources; delete verbs; section="groups"; next }
+/^  resources:/ { section="resources"; next }
+/^  verbs:/ { section="verbs"; next }
+/^  - / {
+  value=substr($0,5); gsub(/"/, "", value)
+  if (section == "groups") groups[value]=1
+  if (section == "resources") resources[value]=1
+  if (section == "verbs") verbs[value]=1
+}
+END {
+  check_rule()
+  require_grants("", "resourcequotas", "get list watch create update")
+  require_grants("", "limitranges", "get list watch create update")
+  require_grants("batch", "jobs", "get list watch create patch delete")
+  require_grants("batch", "cronjobs", "get list watch create patch delete")
+  require_grants("apps.kruise.io", "clonesets", "get list watch create patch delete")
+  require_grants("apps.kruise.io", "statefulsets", "get list watch create patch delete")
+  require_grants("policy", "poddisruptionbudgets", "get list watch create update delete")
+  require_grants("rollouts.kruise.io", "rollouts", "get list watch create update delete")
+  exit failed
+}' <<<"${manager_roles}"
 assert_absent 'name: kumquat:agent' "${output}"
 assert_absent 'system:bootstrappers:engine-agent' "${output}"
 assert_absent 'tunnel.external.example.test' "${output}"

@@ -111,6 +111,7 @@ type WorkloadGVK struct {
 }
 
 // ApplicationSpec defines the desired state of Application
+// +kubebuilder:validation:XValidation:rule="!has(self.rolloutStrategy) || self.rolloutStrategy.type != 'BlueGreen' || (has(self.rolloutStrategy.blueGreen) && ((self.workload.kind == 'Deployment' && self.workload.apiVersion == 'apps/v1') || (self.workload.kind == 'CloneSet' && self.workload.apiVersion == 'apps.kruise.io/v1alpha1')))",message="Kruise BlueGreen requires native blueGreen configuration and supports only Deployment or CloneSet"
 type ApplicationSpec struct {
 	// Workload specifies the GVK of the workload to create
 	Workload WorkloadGVK `json:"workload"`

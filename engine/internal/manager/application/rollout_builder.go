@@ -1,7 +1,9 @@
 package application
 
 import (
+	"encoding/json"
 	"fmt"
+	kubejson "k8s.io/apimachinery/pkg/util/json"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -28,11 +30,14 @@ func (b *RolloutBuilder) BuildRollout(
 		return nil, fmt.Errorf("no rollout strategy specified")
 	}
 
+	if err := app.Spec.RolloutStrategy.Validate(app.Spec.Workload); err != nil {
+		return nil, err
+	}
 	strategy := app.Spec.RolloutStrategy
 
 	rollout := &unstructured.Unstructured{
 		Object: map[string]interface{}{
-			"apiVersion": "rollouts.kruise.io/v1alpha1",
+			"apiVersion": rolloutAPIVersion(app),
 			"kind":       "Rollout",
 			"metadata": map[string]interface{}{
 				"name":      app.Name,
@@ -76,9 +81,13 @@ func (b *RolloutBuilder) buildRolloutSpec(
 		},
 	}
 
+	if strategy.Type == appsv1alpha1.RolloutTypeBlueGreen {
+		spec["workloadRef"] = spec["objectRef"].(map[string]interface{})["workloadRef"]
+		delete(spec, "objectRef")
+	}
 	switch strategy.Type {
 	case appsv1alpha1.RolloutTypeCanary:
-		if s := b.buildCanaryStrategy(strategy, assignment); s != nil {
+		if s := b.buildCanaryStrategy(strategy, assignment, app.Name); s != nil {
 			spec["strategy"] = s
 		}
 	case appsv1alpha1.RolloutTypeBlueGreen:
@@ -91,12 +100,17 @@ func (b *RolloutBuilder) buildRolloutSpec(
 		}
 	}
 
+	if strategy.Paused {
+		if generated, ok := spec["strategy"].(map[string]interface{}); ok {
+			generated["paused"] = true
+		}
+	}
 	return spec
 }
 
 // When GlobalReplicaDistribution is enabled, it uses absolute replica counts;
 // otherwise, it falls back to percentage-based steps.
-func (b *RolloutBuilder) buildCanaryStrategy(strategy *appsv1alpha1.RolloutStrategy, assignment *ClusterReplicaAssignment) map[string]interface{} {
+func (b *RolloutBuilder) buildCanaryStrategy(strategy *appsv1alpha1.RolloutStrategy, assignment *ClusterReplicaAssignment, serviceName string) map[string]interface{} {
 	if strategy.Canary == nil {
 		return nil
 	}
@@ -118,7 +132,7 @@ func (b *RolloutBuilder) buildCanaryStrategy(strategy *appsv1alpha1.RolloutStrat
 	}
 
 	if strategy.Canary.TrafficRouting != nil {
-		canary["trafficRouting"] = b.buildTrafficRouting(strategy.Canary.TrafficRouting)
+		canary["trafficRoutings"] = []interface{}{b.buildTrafficRouting(strategy.Canary.TrafficRouting, serviceName)}
 	}
 
 	return map[string]interface{}{
@@ -131,25 +145,10 @@ func (b *RolloutBuilder) buildBlueGreenStrategy(strategy *appsv1alpha1.RolloutSt
 		return nil
 	}
 
-	blueGreen := map[string]interface{}{
-		"activeService": strategy.BlueGreen.ActiveService,
-	}
-
-	if strategy.BlueGreen.PreviewService != "" {
-		blueGreen["previewService"] = strategy.BlueGreen.PreviewService
-	}
-
-	if strategy.BlueGreen.AutoPromotionEnabled {
-		blueGreen["autoPromotionEnabled"] = true
-	}
-
-	if strategy.BlueGreen.ScaleDownDelaySeconds > 0 {
-		blueGreen["scaleDownDelaySeconds"] = int64(strategy.BlueGreen.ScaleDownDelaySeconds)
-	}
-
-	return map[string]interface{}{
-		"blueGreen": blueGreen,
-	}
+	encoded, _ := json.Marshal(strategy.BlueGreen)
+	var blueGreen map[string]interface{}
+	_ = kubejson.Unmarshal(encoded, &blueGreen)
+	return map[string]interface{}{"blueGreen": blueGreen}
 }
 
 func (b *RolloutBuilder) buildABTestStrategy(strategy *appsv1alpha1.RolloutStrategy, assignment *ClusterReplicaAssignment) map[string]interface{} {
@@ -207,38 +206,32 @@ func (b *RolloutBuilder) buildCanarySteps(steps []appsv1alpha1.CanaryStep) []int
 	return result
 }
 
-func (b *RolloutBuilder) buildTrafficRouting(tr *appsv1alpha1.TrafficRouting) map[string]interface{} {
-	traffic := map[string]interface{}{}
-
+func (b *RolloutBuilder) buildTrafficRouting(tr *appsv1alpha1.TrafficRouting, serviceName string) map[string]interface{} {
+	traffic := map[string]interface{}{"service": serviceName}
 	if tr.Istio != nil {
-		istioConfig := map[string]interface{}{
-			"virtualService": map[string]interface{}{
-				"name": tr.Istio.VirtualService,
-			},
-		}
+		refs := []interface{}{map[string]interface{}{"apiVersion": "networking.istio.io/v1alpha3", "kind": "VirtualService", "name": tr.Istio.VirtualService}}
 		if tr.Istio.DestinationRule != "" {
-			istioConfig["destinationRule"] = map[string]interface{}{
-				"name": tr.Istio.DestinationRule,
-			}
+			refs = append(refs, map[string]interface{}{"apiVersion": "networking.istio.io/v1alpha3", "kind": "DestinationRule", "name": tr.Istio.DestinationRule})
 		}
-		traffic["istio"] = istioConfig
+		traffic["customNetworkRefs"] = refs
 	}
-
 	if tr.Nginx != nil {
-		traffic["nginx"] = map[string]interface{}{
-			"annotation": map[string]interface{}{
-				"name": tr.Nginx.Ingress,
-			},
-		}
+		traffic["ingress"] = map[string]interface{}{"name": tr.Nginx.Ingress, "classType": "nginx"}
 	}
-
 	return traffic
+}
+
+func rolloutAPIVersion(app *appsv1alpha1.Application) string {
+	if app.Spec.RolloutStrategy != nil && app.Spec.RolloutStrategy.Type == appsv1alpha1.RolloutTypeBlueGreen {
+		return "rollouts.kruise.io/v1beta1"
+	}
+	return "rollouts.kruise.io/v1alpha1"
 }
 
 func (b *RolloutBuilder) BuildEmptyRollout(app *appsv1alpha1.Application) *unstructured.Unstructured {
 	return &unstructured.Unstructured{
 		Object: map[string]interface{}{
-			"apiVersion": "rollouts.kruise.io/v1alpha1",
+			"apiVersion": rolloutAPIVersion(app),
 			"kind":       "Rollout",
 			"metadata": map[string]interface{}{
 				"name":      app.Name,

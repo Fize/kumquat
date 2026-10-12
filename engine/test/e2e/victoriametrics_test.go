@@ -54,9 +54,9 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 		})
 		require.NoError(t, err, "Failed to enable VictoriaMetrics addon")
 
-		// Wait for VictoriaMetrics Deployment to be created and ready
+		// Wait for VictoriaMetrics StatefulSet to be created and ready
 		err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
-			deploy := &appsv1.Deployment{}
+			deploy := &appsv1.StatefulSet{}
 			if err := c.Get(ctx, types.NamespacedName{Name: victoriametrics.VictoriaMetricsServiceName, Namespace: victoriametrics.VictoriaMetricsNamespace}, deploy); err != nil {
 				if errors.IsNotFound(err) {
 					return false, nil
@@ -137,11 +137,12 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 			return c.Update(ctx, &latest) == nil, nil
 		})
 		require.NoError(t, err, "Failed to enable vmagent on Edge cluster")
+		env.ReconcileEdgeVictoriaMetrics(t, edgeClusterName)
 
 		// Wait for vmagent Deployment to be created and ready
 		err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
 			deploy := &appsv1.Deployment{}
-			if err := c.Get(ctx, types.NamespacedName{Name: "vm-agent-victoria-metrics-agent", Namespace: victoriametrics.VmAgentNamespace}, deploy); err != nil {
+			if err := env.EdgeClient.Get(ctx, types.NamespacedName{Name: "vm-agent-victoria-metrics-agent", Namespace: victoriametrics.VmAgentNamespace}, deploy); err != nil {
 				if errors.IsNotFound(err) {
 					return false, nil
 				}
@@ -153,8 +154,8 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 		require.NoError(t, err, "vmagent should be running on Edge cluster")
 
 		// Verify VictoriaMetrics single is NOT deployed on Edge cluster
-		vmDeploy := &appsv1.Deployment{}
-		err = c.Get(ctx, types.NamespacedName{Name: victoriametrics.VictoriaMetricsServiceName, Namespace: victoriametrics.VictoriaMetricsNamespace}, vmDeploy)
+		vmDeploy := &appsv1.StatefulSet{}
+		err = env.EdgeClient.Get(ctx, types.NamespacedName{Name: victoriametrics.VictoriaMetricsServiceName, Namespace: victoriametrics.VictoriaMetricsNamespace}, vmDeploy)
 		assert.True(t, errors.IsNotFound(err), "VictoriaMetrics single should NOT be deployed on Edge cluster")
 	})
 
@@ -182,7 +183,7 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 
 		// Wait for deployment to be ready
 		err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
-			deploy := &appsv1.Deployment{}
+			deploy := &appsv1.StatefulSet{}
 			if err := c.Get(ctx, types.NamespacedName{Name: victoriametrics.VictoriaMetricsServiceName, Namespace: victoriametrics.VictoriaMetricsNamespace}, deploy); err != nil {
 				if errors.IsNotFound(err) {
 					return false, nil
@@ -236,7 +237,7 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 
 		// Wait for deployment to be ready again
 		err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
-			deploy := &appsv1.Deployment{}
+			deploy := &appsv1.StatefulSet{}
 			if err := c.Get(ctx, types.NamespacedName{Name: victoriametrics.VictoriaMetricsServiceName, Namespace: victoriametrics.VictoriaMetricsNamespace}, deploy); err != nil {
 				if errors.IsNotFound(err) {
 					return false, nil
@@ -275,7 +276,7 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 
 		// Wait for VictoriaMetrics to be ready
 		err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
-			deploy := &appsv1.Deployment{}
+			deploy := &appsv1.StatefulSet{}
 			if err := c.Get(ctx, types.NamespacedName{Name: victoriametrics.VictoriaMetricsServiceName, Namespace: victoriametrics.VictoriaMetricsNamespace}, deploy); err != nil {
 				if errors.IsNotFound(err) {
 					return false, nil
@@ -354,13 +355,14 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 				return c.Update(ctx, &latest) == nil, nil
 			})
 			require.NoError(t, err, "Failed to enable vmagent on Edge cluster %s", clusterName)
+			env.ReconcileEdgeVictoriaMetrics(t, clusterName)
 		}
 
 		// Verify vmagent is running on both Edge clusters
 		for _, clusterName := range []string{edge1MC.Name, edge2MC.Name} {
 			err := wait.PollUntilContextTimeout(ctx, 2*time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
 				deploy := &appsv1.Deployment{}
-				if err := c.Get(ctx, types.NamespacedName{Name: "vm-agent-victoria-metrics-agent", Namespace: victoriametrics.VmAgentNamespace}, deploy); err != nil {
+				if err := env.EdgeClient.Get(ctx, types.NamespacedName{Name: "vm-agent-victoria-metrics-agent", Namespace: victoriametrics.VmAgentNamespace}, deploy); err != nil {
 					if errors.IsNotFound(err) {
 						return false, nil
 					}

@@ -103,7 +103,7 @@ func InstallHandler(m *mux.PathRecorderMux, c client.Client, server *remotediale
 	}))
 
 	m.HandlePrefix("/proxy/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ns := r.URL.Query().Get("namespace")
+		ns := os.Getenv("POD_NAMESPACE")
 		if ns == "" {
 			ns = constants.DefaultNamespace
 		}
@@ -169,6 +169,8 @@ func InstallHandler(m *mux.PathRecorderMux, c client.Client, server *remotediale
 					req.URL.Host = u.Host
 					req.URL.Path = targetPath
 					req.RequestURI = ""
+					stripClientIdentityHeaders(req.Header)
+					req.Header.Del("Authorization")
 					if token != "" {
 						req.Header.Set("Authorization", "Bearer "+token)
 					}
@@ -193,12 +195,23 @@ func InstallHandler(m *mux.PathRecorderMux, c client.Client, server *remotediale
 
 			for _, peerIP := range peers {
 				url := fmt.Sprintf("https://%s:443/internal/check?cluster=%s", peerIP, clusterName)
-				resp, err := client.Get(url)
-				if err == nil && resp.StatusCode == http.StatusOK {
+				checkReq, err := NewPeerCheckRequest(r, url)
+				if err != nil {
+					continue
+				}
+				checkReq.Header = r.Header.Clone()
+				restorePeerIdentity(checkReq.Header, r)
+				resp, err := client.Do(checkReq)
+				connected := err == nil && resp.StatusCode == http.StatusOK
+				if resp != nil {
+					resp.Body.Close()
+				}
+				if connected {
 					rp := &httputil.ReverseProxy{
 						Director: func(req *http.Request) {
 							req.URL.Scheme = "https"
 							req.URL.Host = peerIP + ":443"
+							restorePeerIdentity(req.Header, r)
 						},
 						Transport: &http.Transport{
 							TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
@@ -291,4 +304,47 @@ func validateBootstrapToken(c client.Client, token string) (string, bool) {
 	}
 
 	return clusterName, true
+}
+
+// Stored credentials must not lend their impersonation privilege to the caller.
+func stripClientIdentityHeaders(headers http.Header) {
+	for name := range headers {
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(lower, "impersonate-") || strings.HasPrefix(lower, "x-remote-") || strings.HasPrefix(lower, "x-forwarded-") || lower == "forwarded" {
+			headers.Del(name)
+		}
+	}
+	// Suppress ReverseProxy's automatic X-Forwarded-For addition.
+	headers["X-Forwarded-For"] = nil
+}
+
+type peerAuthorizationKey struct{}
+
+// Authentication filters remove the incoming bearer header; retain it privately
+// so peers authenticate and authorize the original caller rather than the Manager.
+func WithPeerAuthorization(r *http.Request) *http.Request {
+	identity := make(http.Header)
+	for key, values := range r.Header {
+		if strings.EqualFold(key, "Authorization") || strings.HasPrefix(strings.ToLower(key), "impersonate-") {
+			identity[key] = append([]string(nil), values...)
+		}
+	}
+	return r.WithContext(context.WithValue(r.Context(), peerAuthorizationKey{}, identity))
+}
+func restorePeerIdentity(headers http.Header, r *http.Request) {
+	identity, _ := r.Context().Value(peerAuthorizationKey{}).(http.Header)
+	for key, values := range identity {
+		headers[key] = append([]string(nil), values...)
+	}
+}
+
+// NewPeerCheckRequest probes a peer with the original caller's operation grant.
+func NewPeerCheckRequest(original *http.Request, peerURL string) (*http.Request, error) {
+	check, err := http.NewRequestWithContext(original.Context(), original.Method, peerURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	check.Header = original.Header.Clone()
+	restorePeerIdentity(check.Header, original)
+	return check, nil
 }

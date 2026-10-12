@@ -8,6 +8,7 @@ rules:
   resources:
   - secrets
   - configmaps
+  - endpoints
   verbs:
   - create
   - delete
@@ -26,6 +27,17 @@ rules:
   - get
   - list
   - patch
+  - update
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - resourcequotas
+  - limitranges
+  verbs:
+  - create
+  - get
+  - list
   - update
   - watch
 - apiGroups:
@@ -121,19 +133,48 @@ rules:
 - apiGroups:
   - batch
   resources:
+  - jobs
   - cronjobs
   verbs:
+  - create
+  - delete
   - get
   - list
+  - patch
   - watch
 - apiGroups:
   - apps.kruise.io
   resources:
   - clonesets
-  - statefulset
+  - statefulsets
   verbs:
+  - create
+  - delete
   - get
   - list
+  - patch
+  - watch
+- apiGroups:
+  - policy
+  resources:
+  - poddisruptionbudgets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - rollouts.kruise.io
+  resources:
+  - rollouts
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
   - watch
 # Permissions required for Helm-based addon installation
 - apiGroups:

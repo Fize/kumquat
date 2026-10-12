@@ -648,13 +648,8 @@ func TestRolloutCoordinator_ReconcileRollout_BlueGreen(t *testing.T) {
 				Kind:       "Deployment",
 			},
 			RolloutStrategy: &appsv1alpha1.RolloutStrategy{
-				Type: appsv1alpha1.RolloutTypeBlueGreen,
-				BlueGreen: &appsv1alpha1.BlueGreenStrategy{
-					ActiveService:         "active-svc",
-					PreviewService:        "preview-svc",
-					AutoPromotionEnabled:  true,
-					ScaleDownDelaySeconds: 60,
-				},
+				Type:      appsv1alpha1.RolloutTypeBlueGreen,
+				BlueGreen: nativeBlueGreenForTest(),
 			},
 		},
 	}
@@ -670,7 +665,7 @@ func TestRolloutCoordinator_ReconcileRollout_BlueGreen(t *testing.T) {
 
 	// Verify rollout was created
 	rollout := &unstructured.Unstructured{}
-	rollout.SetAPIVersion("rollouts.kruise.io/v1alpha1")
+	rollout.SetAPIVersion("rollouts.kruise.io/v1beta1")
 	rollout.SetKind("Rollout")
 	err = clusterAClient.Get(ctx, typeUtil.NamespacedName{Name: "test-app", Namespace: "default"}, rollout)
 	assert.NoError(t, err)
@@ -680,9 +675,9 @@ func TestRolloutCoordinator_ReconcileRollout_BlueGreen(t *testing.T) {
 	strategy, _, _ := unstructured.NestedMap(spec, "strategy")
 	blueGreen, _, _ := unstructured.NestedMap(strategy, "blueGreen")
 
-	assert.Equal(t, "active-svc", blueGreen["activeService"])
-	assert.Equal(t, "preview-svc", blueGreen["previewService"])
-	assert.Equal(t, true, blueGreen["autoPromotionEnabled"])
+	assert.Contains(t, blueGreen, "steps")
+	assert.Contains(t, blueGreen, "trafficRoutings")
+	assert.NotContains(t, blueGreen, "activeService")
 }
 
 func TestRolloutCoordinator_ReconcileRollout_ABTest(t *testing.T) {
@@ -1055,4 +1050,52 @@ func TestRolloutCoordinator_DeleteRollout_MultipleClusters(t *testing.T) {
 	deletedB.SetKind("Rollout")
 	err = clusterBClient.Get(ctx, typeUtil.NamespacedName{Name: "test-app", Namespace: "default"}, deletedB)
 	assert.True(t, errors.IsNotFound(err))
+}
+
+// Enforce API-server update preconditions that a fake client can otherwise relax.
+type versionCheckingRolloutClient struct {
+	client.Client
+	updates int
+}
+
+func (c *versionCheckingRolloutClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(obj.GetObjectKind().GroupVersionKind())
+	if err := c.Client.Get(ctx, client.ObjectKeyFromObject(obj), live); err != nil {
+		return err
+	}
+	if obj.GetResourceVersion() == "" || obj.GetResourceVersion() != live.GetResourceVersion() {
+		return fmt.Errorf("resourceVersion must match live object")
+	}
+	c.updates++
+	return c.Client.Update(ctx, obj, opts...)
+}
+func TestRolloutCoordinatorApplyRepeatedUpdatePreservesLiveMetadata(t *testing.T) {
+	existing := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "rollouts.kruise.io/v1alpha1", "kind": "Rollout",
+		"metadata": map[string]interface{}{"name": "versioned-app", "namespace": "default", "resourceVersion": "5", "finalizers": []interface{}{"rollouts.kruise.io/finalizer"}, "annotations": map[string]interface{}{"rollouts.kruise.io/controller-state": "preserve"}},
+		"spec":     map[string]interface{}{"strategy": map[string]interface{}{"canary": map[string]interface{}{"steps": []interface{}{map[string]interface{}{"replicas": "20%"}}}}},
+		"status":   map[string]interface{}{"phase": "Progressing"},
+	}}
+	cli := &versionCheckingRolloutClient{Client: fake.NewClientBuilder().WithScheme(setupTestScheme()).WithObjects(existing).Build()}
+	coordinator := NewRolloutCoordinator(nil)
+	for _, weight := range []string{"50%", "100%"} {
+		desired := existing.DeepCopy()
+		desired.SetResourceVersion("")
+		desired.SetFinalizers(nil)
+		desired.SetAnnotations(nil)
+		delete(desired.Object, "status")
+		_ = unstructured.SetNestedSlice(desired.Object, []interface{}{map[string]interface{}{"replicas": weight}}, "spec", "strategy", "canary", "steps")
+		assert.NoError(t, coordinator.applyRollout(context.Background(), cli, desired))
+		got := &unstructured.Unstructured{}
+		got.SetGroupVersionKind(existing.GroupVersionKind())
+		assert.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(existing), got))
+		assert.Equal(t, []string{"rollouts.kruise.io/finalizer"}, got.GetFinalizers())
+		assert.Equal(t, "preserve", got.GetAnnotations()["rollouts.kruise.io/controller-state"])
+		phase, _, _ := unstructured.NestedString(got.Object, "status", "phase")
+		assert.Equal(t, "Progressing", phase)
+		steps, _, _ := unstructured.NestedSlice(got.Object, "spec", "strategy", "canary", "steps")
+		assert.Equal(t, weight, steps[0].(map[string]interface{})["replicas"])
+	}
+	assert.Equal(t, 2, cli.updates)
 }

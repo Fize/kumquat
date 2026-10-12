@@ -1,8 +1,10 @@
 # API Dockerfile
-FROM golang:1.24-bullseye AS builder
+FROM golang:1.25-bookworm AS builder
 
 # Install build dependencies for SQLite (requires CGO)
-RUN apt-get update && apt-get install -y gcc libsqlite3-dev && rm -rf /var/lib/apt/lists/*
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends gcc libsqlite3-dev \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace
 
@@ -13,11 +15,8 @@ COPY engine/cmd/ ./engine/cmd/
 COPY engine/internal/ ./engine/internal/
 COPY engine/config/ ./engine/config/
 
-# Copy apiserver module files and fix the replace path
+# Preserve the sibling module layout used by replace ../engine.
 COPY apiserver/go.mod apiserver/go.sum ./apiserver/
-
-# Fix replace directive path from ../engine to ./engine
-RUN sed -i 's|replace github.com/fize/kumquat/engine => ../engine|replace github.com/fize/kumquat/engine => ./engine|' apiserver/go.mod
 
 RUN cd /workspace/apiserver && GOTOOLCHAIN=auto go mod download
 
@@ -27,11 +26,14 @@ COPY apiserver/config/ ./apiserver/config/
 COPY apiserver/openapi/ ./apiserver/openapi/
 
 # Build with CGO enabled for SQLite support (use host arch for CGO compatibility)
-RUN cd /workspace/apiserver && GOTOOLCHAIN=auto CGO_ENABLED=1 GOOS=linux go build -a -o api cmd/server/main.go
+RUN cd /workspace/apiserver && GOTOOLCHAIN=auto CGO_ENABLED=1 GOOS=linux go build -a -o api ./cmd/server
 
-FROM debian:bullseye-slim
-# Install SQLite runtime libraries
-RUN apt-get update && apt-get install -y ca-certificates libsqlite3-0 && rm -rf /var/lib/apt/lists/*
+FROM debian:bookworm-slim
+# Bootstrap HTTPS apt trust, then install SQLite runtime libraries.
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends ca-certificates libsqlite3-0 \
+    && rm -rf /var/lib/apt/lists/*
 # Create non-root user and group for running the application
 RUN addgroup --system --gid 65532 nonroot && adduser --system --uid 65532 --gid 65532 nonroot
 WORKDIR /app

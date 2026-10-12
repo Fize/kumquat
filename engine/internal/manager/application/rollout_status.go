@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"strconv"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,7 +52,7 @@ func (a *RolloutStatusAggregator) AggregateRolloutStatus(ctx context.Context, ap
 
 func (a *RolloutStatusAggregator) getRolloutStatus(ctx context.Context, cli client.Client, app *appsv1alpha1.Application) (*appsv1alpha1.RolloutStatus, error) {
 	rollout := &unstructured.Unstructured{}
-	rollout.SetAPIVersion("rollouts.kruise.io/v1alpha1")
+	rollout.SetAPIVersion(rolloutAPIVersion(app))
 	rollout.SetKind("Rollout")
 	rollout.SetName(app.Name)
 	rollout.SetNamespace(app.Namespace)
@@ -66,7 +68,12 @@ func (a *RolloutStatusAggregator) extractRolloutStatus(rollout *unstructured.Uns
 	status := &appsv1alpha1.RolloutStatus{}
 
 	if phase, found, _ := unstructured.NestedString(rollout.Object, "status", "phase"); found {
-		status.Phase = appsv1alpha1.RolloutStatusPhase(phase)
+		if phase == "Healthy" {
+			// Kruise 0.6.2 uses Healthy for a completed rollout.
+			status.Phase = appsv1alpha1.RolloutPhaseSucceeded
+		} else {
+			status.Phase = appsv1alpha1.RolloutStatusPhase(phase)
+		}
 	}
 
 	if message, found, _ := unstructured.NestedString(rollout.Object, "status", "message"); found {
@@ -95,6 +102,50 @@ func (a *RolloutStatusAggregator) extractRolloutStatus(rollout *unstructured.Uns
 
 	if readyReplicas, found, _ := unstructured.NestedInt64(rollout.Object, "status", "readyReplicas"); found {
 		status.ReadyReplicas = int32(readyReplicas)
+	}
+
+	// Kruise publishes strategy-specific observations under nested status.
+	branch := "canaryStatus"
+	strategy := "canary"
+	if _, found, _ := unstructured.NestedMap(rollout.Object, "status", "blueGreenStatus"); found {
+		branch = "blueGreenStatus"
+		strategy = "blueGreen"
+	}
+	if nested, found, _ := unstructured.NestedMap(rollout.Object, "status", branch); found {
+		if current, ok := nested["currentStepIndex"].(int64); ok {
+			if current > 0 {
+				status.CurrentStep = int32(current - 1)
+			}
+			steps, _, _ := unstructured.NestedSlice(rollout.Object, "spec", "strategy", strategy, "steps")
+			if current > 0 && int(current) <= len(steps) {
+				step, _ := steps[current-1].(map[string]interface{})
+				if replicas, ok := step["replicas"].(string); ok && strings.HasSuffix(replicas, "%") {
+					weight, err := strconv.ParseInt(strings.TrimSuffix(replicas, "%"), 10, 32)
+					if err == nil {
+						status.CurrentStepWeight = int32(weight)
+					}
+				}
+			}
+		}
+		if message, ok := nested["message"].(string); ok && message != "" {
+			status.Message = message
+		}
+		if branch == "blueGreenStatus" {
+			if count, ok := nested["updatedReplicas"].(int64); ok {
+				status.UpdatedReplicas = int32(count)
+			}
+			if count, ok := nested["updatedReadyReplicas"].(int64); ok {
+				status.ReadyReplicas = int32(count)
+			}
+		} else {
+			if count, ok := nested["canaryReplicas"].(int64); ok {
+				status.CanaryReplicas = int32(count)
+				status.UpdatedReplicas = int32(count)
+			}
+			if count, ok := nested["canaryReadyReplicas"].(int64); ok {
+				status.ReadyReplicas = int32(count)
+			}
+		}
 	}
 
 	return status

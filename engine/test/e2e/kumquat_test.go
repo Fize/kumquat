@@ -6,18 +6,20 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/fize/kumquat/engine/internal/addon"
+	"github.com/fize/kumquat/engine/internal/addon/mcs"
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	workspacev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/workspace/v1alpha1"
-	"github.com/fize/kumquat/engine/internal/addon/mcs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	helmcli "helm.sh/helm/v3/pkg/cli"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -34,6 +36,9 @@ import (
 func TestMain(m *testing.M) {
 	// Run tests
 	code := m.Run()
+	if testEnv != nil {
+		testEnv.Cleanup()
+	}
 	os.Exit(code)
 }
 
@@ -41,7 +46,6 @@ func TestMain(m *testing.M) {
 func TestKumquatE2E(t *testing.T) {
 	// Setup shared test environment
 	env := SetupTestEnvironment(t)
-	defer env.Cleanup()
 
 	// Run all test suites
 	t.Run("ClusterManagement", func(t *testing.T) {
@@ -2109,10 +2113,7 @@ func testCredentialsManagement(t *testing.T, env *TestEnvironment) {
 			},
 		}
 		_ = c.Delete(ctx, mc)
-		require.NoError(t, c.Create(ctx, mc))
-		defer env.DeleteCluster(clusterName)
-
-		env.WaitForClusterState(t, clusterName, clusterv1alpha1.ClusterRejected, 30*time.Second)
+		require.True(t, errors.IsInvalid(c.Create(ctx, mc)), "Admission must reject Hub without SecretRef")
 	})
 
 	t.Run("HubSecretRefDedup", func(t *testing.T) {
@@ -2390,7 +2391,7 @@ func testWorkspace(t *testing.T, env *TestEnvironment) {
 		defer env.DeleteCluster(clusterB)
 
 		ws := &workspacev1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: wsName},
+			ObjectMeta: metav1.ObjectMeta{Name: wsName, Labels: map[string]string{"kumquat.io/workspace-id": "e2e-" + wsName}},
 			Spec: workspacev1alpha1.WorkspaceSpec{
 				Name:            wsName,
 				ClusterSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"team": "alpha"}},
@@ -2510,8 +2511,12 @@ func testAddonHelmInstall(t *testing.T, env *TestEnvironment) {
 		})
 		require.NoError(t, err, "Addon config should be populated from broker info")
 
-		// Run agent controller to install submariner via Helm
-		agent := &mcs.AgentController{}
+		// Use the production factory so the operator receives its CRD RBAC.
+		// Host Helm uses its kubeconfig namespace; match that identity explicitly.
+		operatorNamespace := helmcli.New().Namespace()
+		t.Setenv("NAMESPACE", operatorNamespace)
+		agent, err := (&mcs.MCSAddon{}).AgentController(env.Manager)
+		require.NoError(t, err)
 		require.NoError(t, agent.Reconcile(ctx, addon.AddonConfig{
 			ClusterName: mc.Name,
 			Config:      addonConfig,
@@ -2527,6 +2532,17 @@ func testAddonHelmInstall(t *testing.T, env *TestEnvironment) {
 			return true, nil
 		})
 		require.NoError(t, err, "Submariner operator namespace should exist after agent install")
+		err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
+			var operator appsv1.Deployment
+			if err := c.Get(ctx, types.NamespacedName{Name: "submariner-submariner-operator", Namespace: operatorNamespace}, &operator); err != nil {
+				if errors.IsNotFound(err) {
+					return false, nil
+				}
+				return false, err
+			}
+			return operator.Status.ReadyReplicas > 0, nil
+		})
+		require.NoError(t, err, "Actual Submariner operator should be Ready in the host Helm namespace")
 	})
 }
 

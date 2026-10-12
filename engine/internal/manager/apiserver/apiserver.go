@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 
+	apirequest "k8s.io/apiserver/pkg/endpoints/request"
+
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/fize/kumquat/engine/internal/manager/apiserver/handler"
@@ -99,16 +101,8 @@ func (s *APIServer) Start(ctx context.Context) error {
 		}
 	}
 
-	serverConfig.Config.BuildHandlerChainFunc = func(apiHandler http.Handler, c *genericapiserver.Config) http.Handler {
-		handler := genericapiserver.DefaultBuildHandlerChain(apiHandler, c)
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/connect" || strings.HasPrefix(r.URL.Path, "/proxy/") || r.URL.Path == "/internal/check" {
-				apiHandler.ServeHTTP(w, r)
-				return
-			}
-			handler.ServeHTTP(w, r)
-		})
-	}
+	serverConfig.RequestInfoResolver = &tunnelRequestInfoResolver{delegate: genericapiserver.NewRequestInfoResolver(&serverConfig.Config)}
+	serverConfig.Config.BuildHandlerChainFunc = buildHandlerChain
 
 	completedConfig := serverConfig.Complete()
 
@@ -136,4 +130,50 @@ func (s *APIServer) installAPIResources(server *genericapiserver.GenericAPIServe
 	apiGroupInfo.PrioritizedVersions = []schema.GroupVersion{clusterv1alpha1.GroupVersion}
 
 	return server.InstallAPIGroup(&apiGroupInfo)
+}
+
+// Tunnel routes use the same named cluster proxy permission as the aggregated API.
+// /connect independently authenticates the cluster-bound bootstrap token.
+type tunnelRequestInfoResolver struct {
+	delegate apirequest.RequestInfoResolver
+}
+
+func (r *tunnelRequestInfoResolver) NewRequestInfo(req *http.Request) (*apirequest.RequestInfo, error) {
+	info, err := r.delegate.NewRequestInfo(req)
+	if err != nil {
+		return nil, err
+	}
+	name := ""
+	if strings.HasPrefix(req.URL.Path, "/proxy/") {
+		name = strings.SplitN(strings.TrimPrefix(req.URL.Path, "/proxy/"), "/", 2)[0]
+	}
+	if req.URL.Path == "/internal/check" {
+		name = req.URL.Query().Get("cluster")
+	}
+	if strings.HasPrefix(req.URL.Path, "/proxy/") || req.URL.Path == "/internal/check" {
+		info.IsResourceRequest = true
+		info.APIGroup = clusterv1alpha1.GroupVersion.Group
+		info.APIVersion = clusterv1alpha1.GroupVersion.Version
+		info.Resource = "clusters"
+		info.Subresource = "proxy"
+		info.Name = name
+		info.Namespace = ""
+		info.Verb = map[string]string{"GET": "get", "HEAD": "get", "POST": "create", "PUT": "update", "PATCH": "patch", "DELETE": "delete"}[req.Method]
+	}
+	return info, nil
+}
+func buildHandlerChain(apiHandler http.Handler, c *genericapiserver.Config) http.Handler {
+	secured := genericapiserver.DefaultBuildHandlerChain(apiHandler, c)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/connect" {
+			apiHandler.ServeHTTP(w, r)
+			return
+		}
+		// Local development without delegated authentication must fail closed.
+		if (strings.HasPrefix(r.URL.Path, "/proxy/") || r.URL.Path == "/internal/check") && (c.Authentication.Authenticator == nil || c.Authorization.Authorizer == nil) {
+			http.Error(w, "authentication and authorization required", http.StatusUnauthorized)
+			return
+		}
+		secured.ServeHTTP(w, handler.WithPeerAuthorization(r))
+	})
 }

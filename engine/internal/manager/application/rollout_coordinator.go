@@ -3,6 +3,10 @@ package application
 import (
 	"context"
 	"fmt"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/util/retry"
+	"reflect"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -142,12 +146,49 @@ func (c *RolloutCoordinator) isRolloutComplete(ctx context.Context, app *appsv1a
 }
 
 func (c *RolloutCoordinator) applyRollout(ctx context.Context, cli client.Client, rollout client.Object) error {
-	if err := cli.Create(ctx, rollout); err != nil {
+	if err := cli.Create(ctx, rollout, &client.CreateOptions{Raw: &metav1.CreateOptions{FieldValidation: "Strict"}}); err != nil {
 		if errors.IsAlreadyExists(err) {
-			if err := cli.Update(ctx, rollout); err != nil {
-				return fmt.Errorf("failed to update rollout: %w", err)
+			desired, ok := rollout.(*unstructured.Unstructured)
+			if !ok {
+				return fmt.Errorf("rollout must be unstructured")
 			}
-			return nil
+			return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				live := &unstructured.Unstructured{}
+				live.SetGroupVersionKind(desired.GroupVersionKind())
+				if err := cli.Get(ctx, client.ObjectKeyFromObject(desired), live); err != nil {
+					return err
+				}
+				before := live.DeepCopy()
+				if spec, found, err := unstructured.NestedFieldCopy(desired.Object, "spec"); err != nil {
+					return err
+				} else if found {
+					live.Object["spec"] = spec
+				}
+				labels := live.GetLabels()
+				if labels == nil {
+					labels = map[string]string{}
+				}
+				for key, value := range desired.GetLabels() {
+					labels[key] = value
+				}
+				live.SetLabels(labels)
+				annotations := live.GetAnnotations()
+				if annotations == nil {
+					annotations = map[string]string{}
+				}
+				for key, value := range desired.GetAnnotations() {
+					annotations[key] = value
+				}
+				live.SetAnnotations(annotations)
+				if owners := desired.GetOwnerReferences(); len(owners) > 0 {
+					live.SetOwnerReferences(owners)
+				}
+				if reflect.DeepEqual(before.Object, live.Object) {
+					return nil
+				}
+				// Use live resourceVersion and retain finalizers/status/controller metadata.
+				return cli.Update(ctx, live, &client.UpdateOptions{Raw: &metav1.UpdateOptions{FieldValidation: "Strict"}})
+			})
 		}
 		return fmt.Errorf("failed to create rollout: %w", err)
 	}

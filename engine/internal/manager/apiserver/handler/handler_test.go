@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -270,5 +271,32 @@ func TestAuthorizer(t *testing.T) {
 	m.ServeHTTP(rr, req)
 	if rr.Code == http.StatusOK {
 		t.Error("expected error for non-existent cluster, got 200")
+	}
+}
+
+func TestProxyIdentityBoundaries(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/proxy/edge/api", nil)
+	req.Header.Set("Authorization", "Bearer original-caller")
+	req.Header.Set("Impersonate-User", "delegated-user")
+	req.Header.Set("Impersonate-Extra-Scope", "scope")
+	req.Header.Set("X-Remote-User", "attacker")
+	req.Header.Set("Forwarded", "attacker")
+	req.Header.Set("X-Forwarded-For", "attacker")
+	req = WithPeerAuthorization(req)
+	req.Header.Del("Authorization")
+	req.Header.Del("Impersonate-User")
+	peerHeaders := req.Header.Clone()
+	restorePeerIdentity(peerHeaders, req)
+	if peerHeaders.Get("Authorization") != "Bearer original-caller" || peerHeaders.Get("Impersonate-User") != "delegated-user" {
+		t.Fatal("peer lost original authenticated identity")
+	}
+	stripClientIdentityHeaders(peerHeaders)
+	for key := range peerHeaders {
+		if strings.HasPrefix(strings.ToLower(key), "impersonate-") || strings.HasPrefix(strings.ToLower(key), "x-remote-") || strings.EqualFold(key, "Forwarded") {
+			t.Fatalf("privileged upstream retained caller header %s", key)
+		}
+	}
+	if peerHeaders.Get("X-Forwarded-For") != "" {
+		t.Fatal("upstream retained forwarded identity")
 	}
 }

@@ -1,7 +1,13 @@
 package v1alpha1
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"strings"
 )
 
 // RolloutType defines the type of rollout strategy
@@ -128,22 +134,152 @@ type CanaryStep struct {
 	Pause *RolloutPause `json:"pause,omitempty"`
 }
 
-// BlueGreenStrategy defines the configuration for blue-green deployment
+// BlueGreenStrategy follows Kruise Rollouts v1beta1 BlueGreenStrategy.
+// +kubebuilder:validation:XValidation:rule="!has(self.activeService) && !has(self.previewService) && !has(self.autoPromotionEnabled) && !has(self.scaleDownDelaySeconds)",message="Legacy BlueGreen fields are unsupported; use native Kruise steps and trafficRoutings"
+// +kubebuilder:validation:XValidation:rule="has(self.steps) && size(self.steps) > 0",message="BlueGreen requires at least one native Kruise step"
 type BlueGreenStrategy struct {
-	// ActiveService specifies the service name for the active (blue) environment
-	ActiveService string `json:"activeService"`
-
-	// PreviewService specifies the service name for the preview (green) environment
+	Steps []BlueGreenStep `json:"steps"`
+	// +optional
+	TrafficRoutings []BlueGreenTrafficRouting `json:"trafficRoutings,omitempty"`
+	// +optional
+	TrafficRoutingRef string `json:"trafficRoutingRef,omitempty"`
+	// +optional
+	FailureThreshold *intstr.IntOrString `json:"failureThreshold,omitempty"`
+	// +optional
+	DisableGenerateCanaryService bool `json:"disableGenerateCanaryService,omitempty"`
+	// Legacy fields remain declared only to reject them before CRD pruning.
+	// +optional
+	ActiveService string `json:"activeService,omitempty"`
 	// +optional
 	PreviewService string `json:"previewService,omitempty"`
-
-	// AutoPromotionEnabled automatically promotes the preview environment to active
 	// +optional
 	AutoPromotionEnabled bool `json:"autoPromotionEnabled,omitempty"`
-
-	// ScaleDownDelaySeconds specifies the time to wait before scaling down the old environment
 	// +optional
 	ScaleDownDelaySeconds int32 `json:"scaleDownDelaySeconds,omitempty"`
+}
+
+type BlueGreenStep struct {
+	// +optional
+	Replicas *intstr.IntOrString `json:"replicas,omitempty"`
+	// +optional
+	Traffic *string `json:"traffic,omitempty"`
+	// +optional
+	Pause *RolloutPause `json:"pause,omitempty"`
+	// +optional
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Matches []runtime.RawExtension `json:"matches,omitempty"`
+	// +optional
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:pruning:PreserveUnknownFields
+	RequestHeaderModifier *runtime.RawExtension `json:"requestHeaderModifier,omitempty"`
+}
+
+type BlueGreenTrafficRouting struct {
+	Service string `json:"service"`
+	// +optional
+	GracePeriodSeconds *int32 `json:"gracePeriodSeconds,omitempty"`
+	// +optional
+	Ingress *BlueGreenIngress `json:"ingress,omitempty"`
+	// +optional
+	Gateway *BlueGreenGateway `json:"gateway,omitempty"`
+	// +optional
+	CustomNetworkRefs []BlueGreenObjectRef `json:"customNetworkRefs,omitempty"`
+}
+
+type BlueGreenIngress struct {
+	Name      string `json:"name"`
+	ClassType string `json:"classType,omitempty"`
+}
+type BlueGreenGateway struct {
+	HTTPRouteName *string `json:"httpRouteName,omitempty"`
+}
+type BlueGreenObjectRef struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+}
+
+func (b *BlueGreenStrategy) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, legacy := range []string{"activeService", "previewService", "autoPromotionEnabled", "scaleDownDelaySeconds"} {
+		for provided := range fields {
+			if strings.EqualFold(provided, legacy) {
+				return fmt.Errorf("blueGreen.%s is unsupported; use Kruise v1beta1 steps and trafficRoutings", provided)
+			}
+		}
+	}
+	type native BlueGreenStrategy
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*native)(b))
+}
+
+func (s *RolloutStrategy) Validate(workload WorkloadGVK) error {
+	if s == nil || s.Type != RolloutTypeBlueGreen {
+		return nil
+	}
+	b := s.BlueGreen
+	if b == nil {
+		return fmt.Errorf("BlueGreen requires blueGreen configuration")
+	}
+	if b.ActiveService != "" || b.PreviewService != "" || b.AutoPromotionEnabled || b.ScaleDownDelaySeconds != 0 {
+		return fmt.Errorf("legacy BlueGreen fields are unsupported; use Kruise v1beta1 steps and trafficRoutings")
+	}
+	if !(workload.Kind == "Deployment" && workload.APIVersion == "apps/v1") && !(workload.Kind == "CloneSet" && workload.APIVersion == "apps.kruise.io/v1alpha1") {
+		return fmt.Errorf("Kruise BlueGreen supports only apps/v1 Deployment or apps.kruise.io/v1alpha1 CloneSet")
+	}
+	if len(b.Steps) == 0 {
+		return fmt.Errorf("BlueGreen requires at least one native Kruise step")
+	}
+	for i, step := range b.Steps {
+		if step.Replicas == nil {
+			return fmt.Errorf("blueGreen.steps[%d].replicas is required", i)
+		}
+		replicas, err := intstr.GetScaledValueFromIntOrPercent(step.Replicas, 100, true)
+		if err != nil || replicas <= 0 || (step.Replicas.Type == intstr.String && replicas > 100) {
+			return fmt.Errorf("blueGreen.steps[%d].replicas must be positive or a percentage up to 100%%", i)
+		}
+		if step.Traffic != nil {
+			traffic := intstr.FromString(*step.Traffic)
+			percentage, err := intstr.GetScaledValueFromIntOrPercent(&traffic, 100, true)
+			if err != nil || percentage < 0 || percentage > 100 {
+				return fmt.Errorf("blueGreen.steps[%d].traffic must be a percentage from 0%% to 100%%", i)
+			}
+		}
+	}
+	for i := 1; i < len(b.Steps); i++ {
+		previous, current := b.Steps[i-1].Replicas, b.Steps[i].Replicas
+		if previous.Type != current.Type {
+			continue
+		}
+		before, _ := intstr.GetScaledValueFromIntOrPercent(previous, 100, true)
+		after, _ := intstr.GetScaledValueFromIntOrPercent(current, 100, true)
+		if after < before {
+			return fmt.Errorf("blueGreen.steps[%d].replicas must not decrease from the preceding comparable step", i)
+		}
+	}
+	if len(b.TrafficRoutings) > 1 {
+		return fmt.Errorf("Kruise supports at most one BlueGreen trafficRouting")
+	}
+	for _, routing := range b.TrafficRoutings {
+		if routing.Service == "" || (routing.Ingress == nil && routing.Gateway == nil && len(routing.CustomNetworkRefs) == 0) {
+			return fmt.Errorf("blueGreen.trafficRoutings requires service and ingress, gateway or customNetworkRefs")
+		}
+		if routing.GracePeriodSeconds != nil && *routing.GracePeriodSeconds < 0 {
+			return fmt.Errorf("blueGreen gracePeriodSeconds cannot be negative")
+		}
+		if routing.Ingress != nil && routing.Ingress.Name == "" {
+			return fmt.Errorf("blueGreen ingress name is required")
+		}
+		if routing.Gateway != nil && (routing.Gateway.HTTPRouteName == nil || *routing.Gateway.HTTPRouteName == "") {
+			return fmt.Errorf("blueGreen gateway httpRouteName is required")
+		}
+	}
+	return nil
 }
 
 // ABTestStrategy defines the configuration for A/B testing
