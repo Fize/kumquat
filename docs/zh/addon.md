@@ -1137,8 +1137,10 @@ spec:
     - name: victoriametrics
       enabled: true
       config:
-        victoriametricsURL: "http://victoria-metrics-victoria-metrics-single.victoriametrics.svc.cluster.local:8428"
+        victoriametricsURL: "http://victoria-metrics-victoria-metrics-single-server.victoriametrics.svc.cluster.local:8428/api/v1/write"
 ```
+
+请填写包含写入路径的完整目标 URL（VictoriaMetrics Single 为 `/api/v1/write`）。Agent 会原样传递该 URL；已有仅包含基础地址的配置需要补全写入路径。
 
 ### 配置选项
 
@@ -1149,7 +1151,7 @@ spec:
 | `vmStorageClass` | VictoriaMetrics 持久化存储类 | 无（不持久化） |
 | `vmStorageSize` | 持久化存储大小 | `16Gi` |
 | `vmValuesConfigMap` | 自定义 Helm values 的 ConfigMap 名称 | - |
-| `victoriametricsURL` | VictoriaMetrics URL（Hub 上自动填充） | 自动检测 |
+| `victoriametricsURL` | 完整的 vmagent remote-write URL，原样传递 | 未填写时自动生成 |
 
 ### 存储配置
 

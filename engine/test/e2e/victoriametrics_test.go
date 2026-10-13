@@ -402,7 +402,7 @@ func testVictoriaMetricsAddon(t *testing.T, env *TestEnvironment) {
 // This assertion observes real MCS controller status; the host fixture never synthesizes it.
 func waitForEdgeVMClustersetURL(t *testing.T, env *TestEnvironment, clusterName string) {
 	t.Helper()
-	expected := "http://" + victoriametrics.VictoriaMetricsServiceName + "." + victoriametrics.VictoriaMetricsNamespace + ".svc.clusterset.local:8428"
+	expected := "http://" + victoriametrics.VictoriaMetricsServiceName + "." + victoriametrics.VictoriaMetricsNamespace + ".svc.clusterset.local:8428/api/v1/write"
 	reader := env.Manager.GetAPIReader()
 	err := wait.PollUntilContextTimeout(env.Context(), 2*time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
 		cluster := &clusterv1alpha1.ManagedCluster{}

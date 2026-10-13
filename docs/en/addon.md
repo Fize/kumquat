@@ -1133,8 +1133,10 @@ spec:
     - name: victoriametrics
       enabled: true
       config:
-        victoriametricsURL: "http://victoria-metrics-victoria-metrics-single.victoriametrics.svc.cluster.local:8428"
+        victoriametricsURL: "http://victoria-metrics-victoria-metrics-single-server.victoriametrics.svc.cluster.local:8428/api/v1/write"
 ```
+
+Provide the complete destination URL, including its write path (for VictoriaMetrics Single, `/api/v1/write`). The agent passes this URL unchanged; existing base-URL configurations must be updated to include the write path.
 
 ### Configuration Options
 
@@ -1145,7 +1147,7 @@ spec:
 | `vmStorageClass` | Persistent storage class for VictoriaMetrics | None (no persistence) |
 | `vmStorageSize` | Persistent storage size | `16Gi` |
 | `vmValuesConfigMap` | ConfigMap name for custom Helm values | - |
-| `victoriametricsURL` | VictoriaMetrics URL (auto-populated on Hub) | Auto-detected |
+| `victoriametricsURL` | Complete vmagent remote-write URL, passed unchanged | Auto-generated when omitted |
 
 ### Storage Configuration
 

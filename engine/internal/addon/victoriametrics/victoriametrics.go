@@ -309,8 +309,8 @@ func (c *ManagerController) resolveVictoriaMetricsURL(ctx context.Context, confi
 	port := 8428 // Default VictoriaMetrics port
 
 	// Allow override from config
-	localURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", serviceName, namespace, port)
-	clustersetURL := fmt.Sprintf("http://%s.%s.svc.clusterset.local:%d", serviceName, namespace, port)
+	localURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/api/v1/write", serviceName, namespace, port)
+	clustersetURL := fmt.Sprintf("http://%s.%s.svc.clusterset.local:%d/api/v1/write", serviceName, namespace, port)
 	if url := config.Config[ConfigVictoriaMetricsURL]; url != "" && url != localURL && url != clustersetURL {
 		return url, nil
 	}
@@ -376,12 +376,12 @@ func (c *ManagerController) resolveVictoriaMetricsURL(ctx context.Context, confi
 			}
 		}
 		if valid && ready {
-			return fmt.Sprintf("http://%s.%s.svc.clusterset.local:%d", serviceName, namespace, port), nil
+			return fmt.Sprintf("http://%s.%s.svc.clusterset.local:%d/api/v1/write", serviceName, namespace, port), nil
 		}
 		return "", fmt.Errorf("%w: VictoriaMetrics ServiceExport requires Valid=True and Ready=True", addon.ErrPrerequisitesNotMet)
 	}
 	// Construct internal DNS name
-	vmURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", serviceName, namespace, port)
+	vmURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/api/v1/write", serviceName, namespace, port)
 	return vmURL, nil
 }
 
@@ -450,7 +450,7 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 	values := map[string]interface{}{
 		"remoteWrite": []interface{}{
 			map[string]interface{}{
-				"url": vmURL + "/api/v1/write",
+				"url": vmURL,
 			},
 		},
 		"service": map[string]interface{}{
@@ -481,6 +481,24 @@ func (c *AgentController) Reconcile(ctx context.Context, config addon.AddonConfi
 	if extraValues != nil {
 		values = mergeValues(values, extraValues)
 	}
+
+	// The configured endpoint owns the addon's single remote-write destination.
+	values["remoteWrite"] = []interface{}{map[string]interface{}{"url": vmURL}}
+
+	// Cluster identity is owned by the platform. Apply it after custom values
+	// are merged so every remotely written series remains attributable to the
+	// ManagedCluster that collected it.
+	extraArgs, ok := values["extraArgs"].(map[string]interface{})
+	if values["extraArgs"] != nil && !ok {
+		return fmt.Errorf("vmagent extraArgs must be a map")
+	}
+	if extraArgs == nil {
+		extraArgs = make(map[string]interface{})
+		values["extraArgs"] = extraArgs
+	}
+	// The chart merges extraArgs last, so this key must not replace the configured endpoint.
+	delete(extraArgs, "remoteWrite.url")
+	extraArgs["remoteWrite.label"] = "cluster_id=" + config.ClusterName
 
 	_, err = helmClient.InstallOrUpgrade("vm-agent", chartURL, values)
 	if err != nil {

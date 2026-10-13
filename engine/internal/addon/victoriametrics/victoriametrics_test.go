@@ -12,6 +12,8 @@ import (
 	"github.com/fize/kumquat/engine/pkg/helm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/engine"
 	"helm.sh/helm/v3/pkg/release"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/yaml"
 )
 
 // mockHelmClient implements helm.HelmClient for testing
@@ -267,7 +270,7 @@ func TestManagerController_Reconcile_FirstInstall(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Contains(t, updatedCluster.Spec.Addons[0].Config, ConfigVictoriaMetricsURL)
-	expectedURL := "http://victoria-metrics-victoria-metrics-single-server.victoriametrics.svc.cluster.local:8428"
+	expectedURL := "http://victoria-metrics-victoria-metrics-single-server.victoriametrics.svc.cluster.local:8428/api/v1/write"
 	assert.Equal(t, expectedURL, updatedCluster.Spec.Addons[0].Config[ConfigVictoriaMetricsURL])
 }
 
@@ -351,7 +354,7 @@ func TestAgentController_Reconcile_FirstInstall(t *testing.T) {
 	controller := &AgentController{}
 	controller.SetHelmClient(mockHelm)
 
-	vmURL := "http://victoria-metrics-victoria-metrics-single-server.victoriametrics.svc.cluster.local:8428"
+	vmURL := "https://metrics.example.test/prometheus/write?tenant=edge%2Fa"
 	config := addon.AddonConfig{
 		ClusterName: "test-cluster",
 		Config: map[string]string{
@@ -374,7 +377,68 @@ func TestAgentController_Reconcile_FirstInstall(t *testing.T) {
 	require.Len(t, remoteWriteList, 1)
 	remoteWrite, ok := remoteWriteList[0].(map[string]interface{})
 	require.True(t, ok)
-	assert.Equal(t, vmURL+"/api/v1/write", remoteWrite["url"])
+	assert.Equal(t, vmURL, remoteWrite["url"])
+	extraArgs, ok := values["extraArgs"].(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "cluster_id=test-cluster", extraArgs["remoteWrite.label"])
+}
+
+func TestAgentController_Reconcile_EnforcesClusterIdentityAfterCustomValues(t *testing.T) {
+	s := runtime.NewScheme()
+	require.NoError(t, storagev1alpha1.AddToScheme(s))
+	require.NoError(t, corev1.AddToScheme(s))
+
+	values := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "vmagent-values", Namespace: VmAgentNamespace},
+		Data: map[string]string{"values.yaml": `
+remoteWrite:
+  - url: https://override.example.test/different/write
+extraArgs:
+  remoteWrite.url: https://extra-args.example.test/override
+  remoteWrite.label: cluster_id=spoofed
+  promscrape.maxScrapeSize: 32MB
+`},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(values).Build()
+	mockHelm := &mockHelmClient{}
+	controller := &AgentController{}
+	controller.SetHelmClient(mockHelm)
+	config := addon.AddonConfig{
+		ClusterName: "edge-a",
+		Config: map[string]string{
+			ConfigVictoriaMetricsURL:     "http://vm.example.test:8428/api/v1/write",
+			ConfigVmAgentValuesConfigMap: values.Name,
+			ConfigVmAgentValuesNamespace: values.Namespace,
+		},
+		Client: c,
+	}
+
+	require.NoError(t, controller.Reconcile(context.Background(), config))
+	require.Len(t, mockHelm.installOrUpgradeCalls, 1)
+	destinations, ok := mockHelm.installOrUpgradeCalls[0].values["remoteWrite"].([]interface{})
+	require.True(t, ok)
+	require.Len(t, destinations, 1)
+	destination, ok := destinations[0].(map[string]interface{})
+	require.True(t, ok)
+	require.Equal(t, config.Config[ConfigVictoriaMetricsURL], destination["url"])
+
+	extraArgs, ok := mockHelm.installOrUpgradeCalls[0].values["extraArgs"].(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "cluster_id=edge-a", extraArgs["remoteWrite.label"])
+	assert.Equal(t, "32MB", extraArgs["promscrape.maxScrapeSize"])
+	assert.NotContains(t, extraArgs, "remoteWrite.url")
+	// The pinned 0.36.0 chart merges extraArgs after deriving remoteWrite arguments.
+	contract := &chart.Chart{Metadata: &chart.Metadata{Name: "vmagent-contract", Version: "0.36.0"}, Templates: []*chart.File{{Name: "templates/args.yaml", Data: []byte(`{{- $args := dict "remoteWrite.url" (list (index .Values.remoteWrite 0).url) -}}
+{{- $args = mergeOverwrite $args .Values.extraArgs -}}
+{{- toYaml $args -}}`)}}}
+	rendered, err := engine.Render(contract, map[string]interface{}{"Values": mockHelm.installOrUpgradeCalls[0].values})
+	require.NoError(t, err)
+	var args map[string]interface{}
+	require.NoError(t, yaml.Unmarshal([]byte(rendered["vmagent-contract/templates/args.yaml"]), &args))
+	assert.Equal(t, []interface{}{config.Config[ConfigVictoriaMetricsURL]}, args["remoteWrite.url"])
+	assert.Equal(t, "cluster_id=edge-a", args["remoteWrite.label"])
+	assert.Equal(t, "32MB", args["promscrape.maxScrapeSize"])
+
 }
 
 func TestAgentController_Reconcile_NoURL(t *testing.T) {
@@ -493,7 +557,7 @@ func TestAgentController_Reconcile_WithStorage(t *testing.T) {
 	controller := &AgentController{}
 	controller.SetHelmClient(mockHelm)
 
-	vmURL := "http://victoria-metrics-victoria-metrics-single-server.victoriametrics.svc.cluster.local:8428"
+	vmURL := "http://victoria-metrics-victoria-metrics-single-server.victoriametrics.svc.cluster.local:8428/api/v1/write"
 	config := addon.AddonConfig{
 		ClusterName: "test-cluster",
 		Config: map[string]string{
@@ -740,7 +804,7 @@ func TestVMEdgeReadyExportPublishesClustersetURL(t *testing.T) {
 	require.NoError(t, c.Reconcile(context.Background(), cfg))
 	cluster := &storagev1alpha1.ManagedCluster{}
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: cfg.ClusterName}, cluster))
-	require.Equal(t, "http://"+VictoriaMetricsServiceName+"."+VictoriaMetricsNamespace+".svc.clusterset.local:8428", cluster.Spec.Addons[0].Config[ConfigVictoriaMetricsURL])
+	require.Equal(t, "http://"+VictoriaMetricsServiceName+"."+VictoriaMetricsNamespace+".svc.clusterset.local:8428/api/v1/write", cluster.Spec.Addons[0].Config[ConfigVictoriaMetricsURL])
 }
 
 func TestVMEdgeMissingExportCRDIsPending(t *testing.T) {
@@ -773,7 +837,7 @@ func TestVMEdgeRecognizesPreviouslyPublishedAutoURLs(t *testing.T) {
 	for _, domain := range []string{"cluster.local", "clusterset.local"} {
 		t.Run(domain, func(t *testing.T) {
 			cli, cfg := vmURLFixture(t, "Edge", false)
-			cfg.Config[ConfigVictoriaMetricsURL] = "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc." + domain + ":8428"
+			cfg.Config[ConfigVictoriaMetricsURL] = "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc." + domain + ":8428/api/v1/write"
 			persistVMFixtureConfig(t, cli, cfg)
 			_, err := (&ManagerController{mgrClient: cli}).getVictoriaMetricsURL(context.Background(), cfg)
 			require.ErrorIs(t, err, addon.ErrPrerequisitesNotMet)
@@ -784,7 +848,7 @@ func TestVMURLHubAndExplicitEdgeBypassExport(t *testing.T) {
 	for _, mode := range []string{"Hub", "Edge"} {
 		t.Run(mode, func(t *testing.T) {
 			cli, cfg := vmURLFixture(t, mode, false)
-			expected := "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.cluster.local:8428"
+			expected := "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.cluster.local:8428/api/v1/write"
 			if mode == "Edge" {
 				expected = "https://metrics.example.test/write"
 				cfg.Config[ConfigVictoriaMetricsURL] = expected
@@ -848,9 +912,9 @@ func TestVMEdgeExportPermissionAndTransportErrorsPropagate(t *testing.T) {
 		}
 	}
 }
-func TestVMEdgeLegacyLocalURLMigratesAfterReady(t *testing.T) {
+func TestVMEdgeLocalEndpointMigratesAfterReady(t *testing.T) {
 	cli, cfg := vmURLFixture(t, "Edge", true)
-	cfg.Config[ConfigVictoriaMetricsURL] = "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.cluster.local:8428"
+	cfg.Config[ConfigVictoriaMetricsURL] = "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.cluster.local:8428/api/v1/write"
 	cluster := &storagev1alpha1.ManagedCluster{}
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Name: cfg.ClusterName}, cluster))
 	cluster.Spec.Addons[0].Config = cfg.Config
@@ -862,7 +926,7 @@ func TestVMEdgeLegacyLocalURLMigratesAfterReady(t *testing.T) {
 	c.SetHelmClient(&mockHelmClient{})
 	require.NoError(t, c.Reconcile(context.Background(), cfg))
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(cluster), cluster))
-	require.Equal(t, "http://"+VictoriaMetricsServiceName+"."+VictoriaMetricsNamespace+".svc.clusterset.local:8428", cluster.Spec.Addons[0].Config[ConfigVictoriaMetricsURL])
+	require.Equal(t, "http://"+VictoriaMetricsServiceName+"."+VictoriaMetricsNamespace+".svc.clusterset.local:8428/api/v1/write", cluster.Spec.Addons[0].Config[ConfigVictoriaMetricsURL])
 }
 func TestVMEdgeUsesCurrentAuthoritativeMCSEnablement(t *testing.T) {
 	cli, cfg := vmURLFixture(t, "Edge", true)
@@ -899,7 +963,7 @@ func TestVMReconcileUsesAuthoritativeExplicitConfig(t *testing.T) {
 	expected := map[string]string{ConfigVictoriaMetricsURL: "https://current.example.test/write", ConfigVMChartVersion: "0.99.0", "retained": "current"}
 	cluster.Spec.Addons[0].Config = expected
 	require.NoError(t, cli.Update(context.Background(), cluster))
-	cfg.Config = map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.cluster.local:8428", ConfigVMChartVersion: "old"}
+	cfg.Config = map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.cluster.local:8428/api/v1/write", ConfigVMChartVersion: "old"}
 	hc := &mockHelmClient{}
 	c := &ManagerController{mgrClient: cli}
 	c.SetHelmClient(hc)
@@ -982,7 +1046,7 @@ func TestVMURLPublicationPreservesAuthoritativeFields(t *testing.T) {
 	c.SetHelmClient(&mockHelmClient{})
 	require.NoError(t, c.Reconcile(ctx, cfg))
 	require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))
-	require.Equal(t, map[string]string{"retained": "current", ConfigVMStorageSize: "23Gi", ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428"}, cluster.Spec.Addons[0].Config)
+	require.Equal(t, map[string]string{"retained": "current", ConfigVMStorageSize: "23Gi", ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428/api/v1/write"}, cluster.Spec.Addons[0].Config)
 	require.Equal(t, map[string]string{"broker": "kept"}, cluster.Spec.Addons[1].Config)
 }
 func TestVMReconcileNilWriterHasNoSideEffects(t *testing.T) {
@@ -1040,7 +1104,7 @@ func TestAgentCreatesImportNamespaceBeforeClustersetInstall(t *testing.T) {
 		return &release.Release{}, nil
 	}
 	c := &AgentController{helmClient: hc}
-	require.NoError(t, c.Reconcile(ctx, addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428"}}))
+	require.NoError(t, c.Reconcile(ctx, addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428/api/v1/write"}}))
 	require.Len(t, hc.InstallOrUpgradeCalls, 1)
 }
 
@@ -1086,7 +1150,7 @@ func TestAgentPreservesExistingImportNamespaces(t *testing.T) {
 				return c.Delete(ctx, obj, opts...)
 			}})
 			c := &AgentController{helmClient: &mockHelmClient{}}
-			cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428"}}
+			cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428/api/v1/write"}}
 			require.NoError(t, c.Reconcile(ctx, cfg))
 			require.NoError(t, c.Cleanup(ctx, cfg))
 			got := &corev1.Namespace{}
@@ -1097,7 +1161,7 @@ func TestAgentPreservesExistingImportNamespaces(t *testing.T) {
 }
 
 func TestAgentDirectURLDoesNotCreateImportNamespace(t *testing.T) {
-	for _, endpoint := range []string{"https://external.example:8428", "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.cluster.local:8428"} {
+	for _, endpoint := range []string{"https://external.example:8428/api/v1/write", "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.cluster.local:8428/api/v1/write"} {
 		t.Run(endpoint, func(t *testing.T) {
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
@@ -1227,7 +1291,7 @@ func TestAgentRecoversRecordBindingFailure(t *testing.T) {
 		},
 	})
 	hc := &mockHelmClient{}
-	cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428"}}
+	cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428/api/v1/write"}}
 	c := &AgentController{helmClient: hc}
 	require.ErrorContains(t, c.Reconcile(ctx, cfg), "UID recording unavailable")
 	require.Empty(t, hc.installOrUpgradeCalls)
@@ -1264,7 +1328,7 @@ func TestAgentDoesNotAdoptImportNamespaceWithoutCreationProof(t *testing.T) {
 				},
 			})
 			c := &AgentController{helmClient: &mockHelmClient{}}
-			cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428"}}
+			cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428/api/v1/write"}}
 			require.NoError(t, c.Reconcile(ctx, cfg))
 			require.NoError(t, c.Cleanup(ctx, cfg))
 			got := &corev1.Namespace{}
@@ -1528,7 +1592,7 @@ func TestFirstTargetUIDWriteFailureRemainsFailClosed(t *testing.T) {
 	})
 	hc := &mockHelmClient{}
 	c := &AgentController{helmClient: hc}
-	cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428"}}
+	cfg := addon.AddonConfig{Client: cli, APIReader: cli, Config: map[string]string{ConfigVictoriaMetricsURL: "http://" + VictoriaMetricsServiceName + "." + VictoriaMetricsNamespace + ".svc.clusterset.local:8428/api/v1/write"}}
 	require.ErrorContains(t, c.Reconcile(ctx, cfg), "first target UID write failed")
 	c = &AgentController{helmClient: hc}
 	require.ErrorContains(t, c.Reconcile(ctx, cfg), "pending")
