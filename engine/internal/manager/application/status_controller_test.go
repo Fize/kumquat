@@ -59,7 +59,7 @@ func TestMergeClusterStatus(t *testing.T) {
 
 	existing := []appsv1alpha1.ClusterStatus{
 		{ClusterName: "c1", Phase: appsv1alpha1.ClusterPhaseHealthy},
-		{ClusterName: "c2", Phase: appsv1alpha1.ClusterPhaseProgressing},
+		{ClusterName: "c2", Phase: appsv1alpha1.ClusterPhaseProgressing, Rollout: &appsv1alpha1.RolloutStatus{Phase: appsv1alpha1.RolloutPhasePaused}},
 	}
 
 	new := []appsv1alpha1.ClusterStatus{
@@ -78,5 +78,8 @@ func TestMergeClusterStatus(t *testing.T) {
 
 	assert.Equal(t, appsv1alpha1.ClusterPhaseHealthy, m["c1"].Phase)
 	assert.Equal(t, appsv1alpha1.ClusterPhaseHealthy, m["c2"].Phase)
+	assert.NotNil(t, m["c2"].Rollout)
+	assert.Equal(t, appsv1alpha1.RolloutPhasePaused, m["c2"].Rollout.Phase)
 	assert.Equal(t, appsv1alpha1.ClusterPhaseUnknown, m["c3"].Phase)
+	assert.Equal(t, []string{"c1", "c2", "c3"}, []string{merged[0].ClusterName, merged[1].ClusterName, merged[2].ClusterName})
 }

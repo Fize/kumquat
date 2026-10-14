@@ -2,7 +2,6 @@ package service
 
 import (
 	"encoding/json"
-	"reflect"
 	"testing"
 
 	"github.com/fize/kumquat/apiserver/pkg/dto"
@@ -58,9 +57,8 @@ func TestApplicationAdapterRejectsUnsupportedTemplateAndInlineOverride(t *testin
 	}
 }
 
-func TestNativeBlueGreenValidationAndRoundTrip(t *testing.T) {
-	native := json.RawMessage(`{"type":"BlueGreen","blueGreen":{"steps":[{"replicas":"100%","pause":{"duration":0}}],"disableGenerateCanaryService":true,"failureThreshold":"10%","trafficRoutingRef":"existing-routing"}}`)
-	in := dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"}, RolloutStrategy: native}
+func TestProviderNeutralRolloutAdapterStrictRoundTrip(t *testing.T) {
+	in := dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"}, Template: dto.PodTemplate{Containers: []dto.Container{{Name: "app", Image: "nginx"}}}, RolloutStrategy: json.RawMessage(`{"provider":"Kruise","type":"Canary","canary":{"steps":[{"replicas":"20%","pause":{"manual":true}},{"replicas":"100%"}]},"control":{"approvedStep":1},"providerConfig":{"kruise":{"patches":[{"op":"add","path":"/spec/strategy/canary/failureThreshold","value":"20%"}]}}}`)}
 	spec, err := applicationSpec(in)
 	if err != nil {
 		t.Fatal(err)
@@ -69,21 +67,19 @@ func TestNativeBlueGreenValidationAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var original, recovered interface{}
-	_ = json.Unmarshal(native, &original)
-	_ = json.Unmarshal(out.RolloutStrategy, &recovered)
-	if !reflect.DeepEqual(original, recovered) {
-		t.Fatalf("native fields changed: %s", out.RolloutStrategy)
+	again, err := applicationSpec(out)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, legacy := range []string{`"activeService":"old"`, `"previewService":"old"`, `"autoPromotionEnabled":false`, `"scaleDownDelaySeconds":0`} {
-		in.RolloutStrategy = json.RawMessage(`{"type":"BlueGreen","blueGreen":{"steps":[{"replicas":"100%"}],` + legacy + `}}`)
-		if _, err := applicationSpec(in); err == nil {
-			t.Fatalf("legacy field accepted: %s", legacy)
+	a, _ := json.Marshal(spec.RolloutStrategy)
+	b, _ := json.Marshal(again.RolloutStrategy)
+	if string(a) != string(b) {
+		t.Fatalf("roundtrip differs: %s / %s", a, b)
+	}
+	for _, invalid := range []string{`{"type":"Canary","canary":{"steps":[{"replicas":1}]}}`, `{"provider":"Kumquat","type":"ABTest"}`, `{"provider":"Kruise","type":"Canary","canary":{"steps":[{"weight":20}]}}`, `{"provider":"Kruise","type":"BlueGreen","blueGreen":{"activeService":"active","promotionPolicy":"Automatic","scaleDownDelaySeconds":0}}`, `{"provider":"Kruise","type":"Canary","canary":{"steps":[{"replicas":1}]},"providerConfig":{"kruise":{"patches":[{"op":"replace","path":"/metadata/name","value":"other"}]}}}`} {
+		in.RolloutStrategy = json.RawMessage(invalid)
+		if _, err = applicationSpec(in); err == nil {
+			t.Fatalf("invalid accepted: %s", invalid)
 		}
-	}
-	in.RolloutStrategy = native
-	in.Workload.Kind = "StatefulSet"
-	if _, err := applicationSpec(in); err == nil {
-		t.Fatal("unsupported StatefulSet BlueGreen accepted")
 	}
 }

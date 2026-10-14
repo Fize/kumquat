@@ -15,6 +15,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	_ "github.com/fize/kumquat/engine/internal/addon/kruiserollout"
+	kruise "github.com/fize/kumquat/engine/internal/addon/kruiserollout/adapter"
 	_ "github.com/fize/kumquat/engine/internal/addon/mcs"
 	_ "github.com/fize/kumquat/engine/internal/addon/victoriametrics"
 	addoncontroller "github.com/fize/kumquat/engine/internal/manager/addon"
@@ -22,12 +23,15 @@ import (
 	"github.com/fize/kumquat/engine/internal/manager/apiserver/handler"
 	"github.com/fize/kumquat/engine/internal/manager/application"
 	"github.com/fize/kumquat/engine/internal/manager/cluster"
+	rollout "github.com/fize/kumquat/engine/internal/manager/rollout"
+	kumquat "github.com/fize/kumquat/engine/internal/manager/rollout/kumquat"
 	"github.com/fize/kumquat/engine/internal/manager/scheduler"
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/cache"
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/framework"
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/queue"
 	"github.com/fize/kumquat/engine/internal/manager/sharding"
 	"github.com/fize/kumquat/engine/internal/manager/workspace"
+	apps "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	"github.com/fize/kumquat/engine/pkg/observability"
 	"github.com/fize/kumquat/engine/pkg/scheme"
 )
@@ -120,10 +124,15 @@ func main() {
 	}
 
 	if isControllerEnabled("Application") {
+		adapters := map[apps.RolloutProvider]rollout.Adapter{
+			apps.RolloutProviderKumquat: &kumquat.KumquatAdapter{},
+			apps.RolloutProviderKruise:  &kruise.KruiseAdapter{Claims: &kruise.RoutingClaimStore{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}},
+		}
 		if err = (&application.ApplicationReconciler{
-			Client:        mgr.GetClient(),
-			Scheme:        mgr.GetScheme(),
-			ClientManager: clientManager,
+			RolloutCoordinator: application.NewRolloutCoordinator(clientManager, adapters),
+			Client:             mgr.GetClient(),
+			Scheme:             mgr.GetScheme(),
+			ClientManager:      clientManager,
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "Application")
 			os.Exit(1)

@@ -19,6 +19,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -30,11 +31,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/tools/record"
 
+	appsv1 "k8s.io/api/apps/v1"
 	policyv1 "k8s.io/api/policy/v1"
 
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -43,6 +45,7 @@ import (
 	"github.com/fize/kumquat/engine/internal/manager/application/overrides"
 	"github.com/fize/kumquat/engine/internal/manager/cluster"
 	managermetrics "github.com/fize/kumquat/engine/internal/manager/metrics"
+	rollout "github.com/fize/kumquat/engine/internal/manager/rollout"
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	"github.com/fize/kumquat/engine/pkg/observability"
@@ -54,6 +57,7 @@ import (
 
 type ApplicationReconciler struct {
 	client.Client
+	APIReader          client.Reader
 	Scheme             *runtime.Scheme
 	ClientManager      *cluster.ClientManager
 	Recorder           record.EventRecorder
@@ -96,8 +100,10 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	if !controllerutil.ContainsFinalizer(&app, ApplicationFinalizer) {
-		controllerutil.AddFinalizer(&app, ApplicationFinalizer)
-		if err := r.Update(ctx, &app); err != nil {
+		if err := r.patchApplicationControl(ctx, &app, func(fresh *appsv1alpha1.Application) error {
+			controllerutil.AddFinalizer(fresh, ApplicationFinalizer)
+			return nil
+		}); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
@@ -119,6 +125,10 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, nil
 	}
 
+	if err := r.reconcileRolloutTransition(ctx, &app); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	currentClusters := make(map[string]bool)
 	cumulativeReplicas := int32(0)
 
@@ -128,13 +138,47 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return topologyList[i].Name < topologyList[j].Name
 	})
 
+	if app.Spec.RolloutStrategy != nil {
+		// Persist cleanup intent before the first target write; a later failure must not orphan earlier targets.
+		cleanupCoverageChanged := false
+		for _, t := range app.Status.Placement.Topology {
+			present := false
+			for _, name := range app.Status.AppliedClusters {
+				if name == t.Name {
+					present = true
+					break
+				}
+			}
+			if !present {
+				app.Status.AppliedClusters = append(app.Status.AppliedClusters, t.Name)
+				cleanupCoverageChanged = true
+			}
+		}
+		if cleanupCoverageChanged {
+			sort.Strings(app.Status.AppliedClusters)
+			if err := r.Status().Update(ctx, &app); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		if r.RolloutCoordinator == nil {
+			return ctrl.Result{}, fmt.Errorf("rollout coordinator is not initialized")
+		}
+		rolloutErr := r.RolloutCoordinator.ReconcileRollout(ctx, &app, app.Status.Placement.Topology)
+		if err := r.persistRolloutStatus(ctx, &app); err != nil {
+			return ctrl.Result{}, stderrors.Join(rolloutErr, err)
+		}
+		if rolloutErr != nil {
+			return ctrl.Result{}, rolloutErr
+		}
+	}
+
 	for i, topology := range topologyList {
 		currentClusters[topology.Name] = true
 		startTime := time.Now()
 
 		// Sequential Rollout Check for StatefulSet
 		// We check if the previous cluster in the topology is healthy before proceeding to the current one.
-		if app.Spec.Workload.Kind == "StatefulSet" && i > 0 {
+		if app.Spec.RolloutStrategy == nil && app.Spec.Workload.Kind == "StatefulSet" && i > 0 {
 			prevClusterName := topologyList[i-1].Name
 			// Find status for previous cluster
 			prevHealthy := false
@@ -186,11 +230,13 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			cumulativeReplicas += topology.Replicas
 		}
 
-		if err := r.reconcileWorkload(ctx, targetClient, &app, &clusterObj, ordinalStart); err != nil {
-			logger.Error(err, "Failed to reconcile workload on cluster", "cluster", topology.Name)
-			managermetrics.RecordWorkloadDeploy(app.Name, topology.Name, app.Spec.Workload.Kind, "error", time.Since(startTime))
-			observability.SpanError(ctx, err)
-			return ctrl.Result{}, err
+		if app.Spec.RolloutStrategy == nil {
+			if err := r.reconcileWorkload(ctx, targetClient, &app, &clusterObj, ordinalStart); err != nil {
+				logger.Error(err, "Failed to reconcile workload on cluster", "cluster", topology.Name)
+				managermetrics.RecordWorkloadDeploy(app.Name, topology.Name, app.Spec.Workload.Kind, "error", time.Since(startTime))
+				observability.SpanError(ctx, err)
+				return ctrl.Result{}, err
+			}
 		}
 		managermetrics.RecordWorkloadDeploy(app.Name, topology.Name, app.Spec.Workload.Kind, "success", time.Since(startTime))
 
@@ -199,12 +245,6 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			return ctrl.Result{}, err
 		}
 
-		if app.Spec.RolloutStrategy != nil {
-			if err := r.RolloutCoordinator.ReconcileRollout(ctx, &app, app.Status.Placement.Topology); err != nil {
-				logger.Error(err, "Failed to reconcile rollout", "cluster", topology.Name)
-				return ctrl.Result{}, err
-			}
-		}
 	}
 
 	for _, oldCluster := range app.Status.AppliedClusters {
@@ -220,6 +260,13 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 				}
 
 				logger.Error(err, "Failed to get client for cluster during cleanup", "cluster", oldCluster)
+				return ctrl.Result{}, err
+			}
+
+			if r.RolloutCoordinator == nil {
+				return ctrl.Result{}, fmt.Errorf("rollout coordinator is not initialized")
+			}
+			if err := r.RolloutCoordinator.DeleteRollout(ctx, &app, []string{oldCluster}); err != nil {
 				return ctrl.Result{}, err
 			}
 
@@ -254,6 +301,17 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			Phase:       appsv1alpha1.ClusterPhaseUnknown,
 		}
 
+		for _, previous := range app.Status.ClustersStatus {
+			if previous.ClusterName == clusterName {
+				cs.Rollout = previous.Rollout
+				break
+			}
+		}
+		if cs.Rollout != nil && cs.Rollout.Phase == appsv1alpha1.RolloutPhasePending {
+			cs.Phase = appsv1alpha1.ClusterPhaseProgressing
+			clusterStatuses = append(clusterStatuses, cs)
+			continue
+		}
 		targetClient, err := r.ClientManager.GetClient(ctx, clusterName)
 		if err != nil {
 			cs.Message = fmt.Sprintf("Failed to get client: %v", err)
@@ -326,22 +384,24 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	app.Status.GlobalReplicas = totalDesired
 	app.Status.ClustersStatus = clusterStatuses
 
-	if app.Spec.RolloutStrategy != nil {
-		if err := r.RolloutStatusAggr.AggregateRolloutStatus(ctx, &app, newAppliedClusters); err != nil {
-			logger.Error(err, "Failed to aggregate rollout status")
-		}
-	}
+	// RolloutCoordinator already observed every started target; Pending targets have no workload yet.
 
 	if err := r.Status().Patch(ctx, &app, patch); err != nil {
 		return ctrl.Result{}, err
 	}
 
+	if app.Spec.RolloutStrategy != nil {
+		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
 func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1alpha1.Application) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 	var errs []error
+	if r.RolloutCoordinator == nil {
+		errs = append(errs, fmt.Errorf("rollout coordinator is not initialized"))
+	}
 
 	// 1. Iterate over AppliedClusters - these are the clusters where we actually deployed something
 	// Using AppliedClusters instead of Topology ensures we don't leave orphans if the user
@@ -349,11 +409,6 @@ func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1
 	for _, clusterName := range app.Status.AppliedClusters {
 		targetClient, err := r.ClientManager.GetClient(ctx, clusterName)
 		if err != nil {
-			if errors.IsNotFound(err) || (err != nil && strings.Contains(err.Error(), "not found")) {
-				logger.Info("Cluster object not found during deletion, skipping cleanup", "cluster", clusterName)
-				continue
-			}
-
 			logger.Error(err, "Failed to get client for cluster during deletion", "cluster", clusterName)
 			errs = append(errs, err)
 			continue
@@ -365,13 +420,28 @@ func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1
 		u.SetName(app.Name)
 		u.SetNamespace(app.Namespace)
 
-		if err := targetClient.Delete(ctx, u); err != nil {
-			if !errors.IsNotFound(err) {
-				logger.Error(err, "Failed to delete workload on cluster", "cluster", clusterName)
+		retainRecovery := r.RolloutCoordinator == nil
+		if r.RolloutCoordinator != nil {
+			cleanupErr := r.RolloutCoordinator.DeleteRollout(ctx, app, []string{clusterName})
+			if cleanupErr != nil {
+				errs = append(errs, cleanupErr)
+			}
+			retainRecovery = stderrors.Is(cleanupErr, rollout.ErrRecoveryRequired)
+		}
+		if !retainRecovery {
+			if err := targetClient.Delete(ctx, u); err != nil {
+				if !errors.IsNotFound(err) {
+					logger.Error(err, "Failed to delete workload on cluster", "cluster", clusterName)
+					errs = append(errs, err)
+				}
+			}
+
+			if err := targetClient.Get(ctx, client.ObjectKeyFromObject(u), u); err == nil {
+				errs = append(errs, fmt.Errorf("workload cleanup pending on %s", clusterName))
+			} else if !errors.IsNotFound(err) {
 				errs = append(errs, err)
 			}
 		}
-
 		if app.Spec.Resiliency != nil {
 			pdb := &unstructured.Unstructured{}
 			pdb.SetAPIVersion("policy/v1")
@@ -385,19 +455,26 @@ func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1
 					errs = append(errs, err)
 				}
 			}
+			if err := targetClient.Get(ctx, client.ObjectKeyFromObject(pdb), pdb); err == nil {
+				errs = append(errs, fmt.Errorf("PDB cleanup pending on %s", clusterName))
+			} else if !errors.IsNotFound(err) {
+				errs = append(errs, err)
+			}
 		}
 	}
 
-	if err := r.RolloutCoordinator.DeleteRollout(ctx, app, app.Status.AppliedClusters); err != nil {
-		errs = append(errs, err)
-	}
 	// 2. If any errors occurred, do NOT remove the finalizer to ensure retry.
 	if len(errs) > 0 {
-		return ctrl.Result{}, fmt.Errorf("failed to clean up application resources: %w", utilerrors.NewAggregate(errs))
+		return ctrl.Result{}, stderrors.Join(errs...)
 	}
 
-	controllerutil.RemoveFinalizer(app, ApplicationFinalizer)
-	if err := r.Update(ctx, app); err != nil {
+	if err := r.patchApplicationControl(ctx, app, func(fresh *appsv1alpha1.Application) error {
+		if !reflect.DeepEqual(fresh.Status.AppliedClusters, app.Status.AppliedClusters) || len(fresh.Status.RoutingClaims) != 0 {
+			return fmt.Errorf("application cleanup coverage changed; retry deletion")
+		}
+		controllerutil.RemoveFinalizer(fresh, ApplicationFinalizer)
+		return nil
+	}); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -406,6 +483,39 @@ func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1
 }
 
 func (r *ApplicationReconciler) reconcileWorkload(ctx context.Context, cli client.Client, app *appsv1alpha1.Application, cluster *clusterv1alpha1.ManagedCluster, ordinalStart int32) error {
+	if app.Spec.RolloutStrategy != nil {
+		if r.RolloutCoordinator == nil || r.RolloutCoordinator.Adapters[app.Spec.RolloutStrategy.Provider] == nil {
+			return fmt.Errorf("rollout adapter is not initialized")
+		}
+		if r.RolloutCoordinator.Adapters[app.Spec.RolloutStrategy.Provider].OwnsCanonicalWorkload() {
+			return nil
+		}
+	}
+	if app.Spec.RolloutStrategy == nil && app.Spec.Workload.APIVersion == "apps/v1" && app.Spec.Workload.Kind == "Deployment" {
+		if r.RolloutCoordinator == nil {
+			return fmt.Errorf("rollout adapters are not initialized")
+		}
+		var cleanupErrs []error
+		// Every provider owns its state query; Application never interprets provider markers.
+		for _, provider := range registeredRolloutProviders(r.RolloutCoordinator.Adapters) {
+			adapter := r.RolloutCoordinator.Adapters[provider]
+			if adapter == nil {
+				cleanupErrs = append(cleanupErrs, fmt.Errorf("missing rollout adapter %s", provider))
+				continue
+			}
+			pending, err := adapter.OwnedState(ctx, app, RolloutTarget{Client: cli, Cluster: cluster.Name})
+			if err != nil {
+				cleanupErrs = append(cleanupErrs, err)
+			}
+			if pending {
+				cleanupErrs = append(cleanupErrs, fmt.Errorf("native rollout cleanup required before removing rolloutStrategy; restore strategy or delete the Application"))
+			}
+		}
+		if len(cleanupErrs) > 0 {
+			return stderrors.Join(cleanupErrs...)
+		}
+	}
+
 	log := log.FromContext(ctx)
 	u := &unstructured.Unstructured{}
 	u.SetAPIVersion(app.Spec.Workload.APIVersion)
@@ -576,7 +686,7 @@ func (r *ApplicationReconciler) configureWorkload(u *unstructured.Unstructured, 
 			selector := map[string]interface{}{
 				"matchLabels": matchLabels,
 			}
-			if len(matchLabels) > 0 && (kind == "Deployment" || kind == "StatefulSet" || kind == "DaemonSet" || kind == "ReplicaSet") {
+			if len(matchLabels) > 0 && (kind == "Deployment" || kind == "StatefulSet" || kind == "DaemonSet" || kind == "ReplicaSet" || kind == "CloneSet") {
 				if err := unstructured.SetNestedField(u.Object, selector, "spec", "selector"); err != nil {
 					return err
 				}
@@ -680,7 +790,7 @@ func configureImmutablePodIdentity(u *unstructured.Unstructured, identity map[st
 	if err := unstructured.SetNestedStringMap(u.Object, current, append(templatePath, "metadata", "labels")...); err != nil {
 		return err
 	}
-	if u.GetKind() == "Deployment" || u.GetKind() == "StatefulSet" || u.GetKind() == "DaemonSet" || u.GetKind() == "ReplicaSet" {
+	if u.GetKind() == "Deployment" || u.GetKind() == "StatefulSet" || u.GetKind() == "DaemonSet" || u.GetKind() == "ReplicaSet" || u.GetKind() == "CloneSet" {
 		selector, found, err := unstructured.NestedMap(u.Object, "spec", "selector")
 		if err != nil {
 			return err
@@ -834,10 +944,101 @@ func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	r.Recorder = mgr.GetEventRecorderFor("application-controller")
 
 	// Initialize RolloutCoordinator and StatusAggregator
-	r.RolloutCoordinator = NewRolloutCoordinator(r.ClientManager)
-	r.RolloutStatusAggr = NewRolloutStatusAggregator(r.ClientManager)
+	r.APIReader = mgr.GetAPIReader()
+	if r.RolloutCoordinator == nil {
+		return fmt.Errorf("rollout providers must be injected by the Manager")
+	}
+	if len(r.RolloutCoordinator.Adapters) == 0 {
+		return fmt.Errorf("no rollout adapters registered")
+	}
+	for _, provider := range registeredRolloutProviders(r.RolloutCoordinator.Adapters) {
+		if r.RolloutCoordinator.Adapters[provider] == nil {
+			return fmt.Errorf("missing rollout provider %s", provider)
+		}
+	}
+	r.RolloutCoordinator.ApplyWorkload = func(ctx context.Context, app *appsv1alpha1.Application, target RolloutTarget) error {
+		var clusterObj clusterv1alpha1.ManagedCluster
+		if err := r.Get(ctx, client.ObjectKey{Name: target.Cluster}, &clusterObj); err != nil {
+			return err
+		}
+		copy := app.DeepCopy()
+		ordinal := int32(0)
+		ordered := append([]appsv1alpha1.ClusterTopology(nil), app.Status.Placement.Topology...)
+		sort.Slice(ordered, func(i, j int) bool { return ordered[i].Name < ordered[j].Name })
+		for _, t := range ordered {
+			if t.Name == target.Cluster {
+				copy.Spec.Replicas = &t.Replicas
+				break
+			}
+			ordinal += t.Replicas
+		}
+		return r.reconcileWorkload(ctx, target.Client, copy, &clusterObj, ordinal)
+	}
+	r.RolloutCoordinator.Desired = func(ctx context.Context, app *appsv1alpha1.Application, topology appsv1alpha1.ClusterTopology, cli client.Client) (*appsv1.Deployment, error) {
+		d, err := buildDesiredDeployment(ctx, app, topology, cli)
+		if err != nil {
+			return nil, err
+		}
+		var clusterObj clusterv1alpha1.ManagedCluster
+		if err = r.Get(ctx, client.ObjectKey{Name: topology.Name}, &clusterObj); err != nil {
+			return nil, err
+		}
+		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(d)
+		if err != nil {
+			return nil, err
+		}
+		u := &unstructured.Unstructured{Object: m}
+		if err = overrides.ApplyOverrides(u, app, clusterObj.Labels); err != nil {
+			return nil, err
+		}
+		if err = runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, d); err != nil {
+			return nil, err
+		}
+		return d, nil
+	}
+	r.RolloutStatusAggr = NewRolloutStatusAggregator(r.ClientManager, r.RolloutCoordinator.Adapters)
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&appsv1alpha1.Application{}).
 		Complete(r)
+}
+
+// persistRolloutStatus merges only rollout observations. Journal writes may have
+// advanced resourceVersion while the scheduler changed Placement/SchedulingPhase.
+func (r *ApplicationReconciler) persistRolloutStatus(ctx context.Context, app *appsv1alpha1.Application) error {
+	observations := app.DeepCopy().Status.ClustersStatus
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		fresh := &appsv1alpha1.Application{}
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(app), fresh); err != nil {
+			return err
+		}
+		if err := unchangedApplicationPlan(fresh, app); err != nil {
+			return err
+		}
+		for _, observed := range observations {
+			if observed.Rollout == nil {
+				continue
+			}
+			found := false
+			for i := range fresh.Status.ClustersStatus {
+				if fresh.Status.ClustersStatus[i].ClusterName == observed.ClusterName {
+					fresh.Status.ClustersStatus[i].Rollout = observed.Rollout.DeepCopy()
+					found = true
+					break
+				}
+			}
+			if !found {
+				fresh.Status.ClustersStatus = append(fresh.Status.ClustersStatus, appsv1alpha1.ClusterStatus{ClusterName: observed.ClusterName, Rollout: observed.Rollout.DeepCopy()})
+			}
+		}
+		if err := r.Status().Update(ctx, fresh); err != nil {
+			return err
+		}
+		*app = *fresh.DeepCopy()
+		return nil
+	})
 }

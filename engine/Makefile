@@ -92,9 +92,12 @@ build-all: fmt vet ## Build all binaries.
 ##@ Code Generation
 
 .PHONY: generate
+CONTROLLER_GEN ?= $(if $(wildcard ./bin/controller-gen),./bin/controller-gen,controller-gen)
+
 generate: ## Generate CRDs and deepcopy code using controller-gen
-	./bin/controller-gen object:headerFile="hack/boilerplate.go.txt" paths="./pkg/apis/..."
-	./bin/controller-gen crd paths="./pkg/apis/apps/...;./pkg/apis/storage/...;./pkg/apis/cluster/..." output:crd:artifacts:config=config/crd/bases
+	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./pkg/apis/..."
+	$(CONTROLLER_GEN) crd paths="./pkg/apis/apps/...;./pkg/apis/storage/...;./pkg/apis/cluster/..." output:crd:artifacts:config=config/crd/bases
+	python3 hack/rollout-crd-postprocess.py
 
 ##@ Install controller-gen
 

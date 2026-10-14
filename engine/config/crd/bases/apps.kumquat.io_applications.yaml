@@ -594,541 +594,139 @@ spec:
               rolloutStrategy:
                 description: |-
                   RolloutStrategy defines the rollout strategy for the application
-                  When specified, kruise-rollout will be used to manage the deployment
+                  The selected adapter owns single-cluster release execution.
                 properties:
-                  abTest:
-                    description: ABTest defines the A/B testing configuration
+                  blueGreen:
                     properties:
-                      baselineCluster:
-                        description: BaselineCluster specifies the cluster that serves
-                          the baseline version
+                      activeService:
+                        minLength: 1
                         type: string
-                      candidateClusters:
-                        description: CandidateClusters specifies the clusters that
-                          serve the candidate version
-                        items:
-                          type: string
-                        type: array
-                      trafficSplit:
-                        description: TrafficSplit specifies the percentage of traffic
-                          to route to candidate clusters
+                      previewService:
+                        type: string
+                      promotionPolicy:
+                        enum:
+                        - Automatic
+                        - Manual
+                        type: string
+                      scaleDownDelaySeconds:
                         format: int32
-                        maximum: 100
                         minimum: 0
                         type: integer
                     required:
-                    - baselineCluster
-                    - candidateClusters
-                    - trafficSplit
+                    - activeService
+                    - promotionPolicy
                     type: object
-                  blueGreen:
-                    description: BlueGreenStrategy defines parameters for Blue Green Release
+                  canary:
                     properties:
-                      disableGenerateCanaryService:
-                        description: canary service will not be generated if DisableGenerateCanaryService is true
-                        type: boolean
-                      failureThreshold:
-                        anyOf:
-                        - type: integer
-                        - type: string
-                        description: FailureThreshold indicates how many failed pods can be tolerated in all upgraded
-                          pods. Only when FailureThreshold are satisfied, Rollout can enter ready state. If FailureThreshold
-                          is nil, Rollout will use the MaxUnavailable of workload as its FailureThreshold. Defaults
-                          to nil.
-                        x-kubernetes-int-or-string: true
                       steps:
-                        description: Steps define the order of phases to execute release in batches(20%, 40%,
-                          60%, 80%, 100%)
                         items:
-                          description: CanaryStep defines a step of a canary workload.
                           properties:
-                            matches:
-                              description: "Matches define conditions used for matching incoming HTTP requests\
-                                \ to the canary service. Each match is independent, i.e. this rule will be matched\
-                                \ as long as **any** one of the matches is satisfied. \n It cannot support Traffic\
-                                \ (weight-based routing) and Matches simultaneously, if both are configured. In\
-                                \ such cases, Matches takes precedence."
-                              items:
-                                properties:
-                                  headers:
-                                    description: Headers specifies HTTP request header matchers. Multiple match
-                                      values are ANDed together, meaning, a request must match all the specified
-                                      headers to select the route.
-                                    items:
-                                      description: HTTPHeaderMatch describes how to select a HTTP route by matching
-                                        HTTP request headers.
-                                      properties:
-                                        name:
-                                          description: "Name is the name of the HTTP Header to be matched. Name\
-                                            \ matching MUST be case insensitive. (See https://tools.ietf.org/html/rfc7230#section-3.2).\
-                                            \ \n If multiple entries specify equivalent header names, only the\
-                                            \ first entry with an equivalent name MUST be considered for a match.\
-                                            \ Subsequent entries with an equivalent header name MUST be ignored.\
-                                            \ Due to the case-insensitivity of header names, \"foo\" and \"Foo\"\
-                                            \ are considered equivalent. \n When a header is repeated in an HTTP\
-                                            \ request, it is implementation-specific behavior as to how this is\
-                                            \ represented. Generally, proxies should follow the guidance from\
-                                            \ the RFC: https://www.rfc-editor.org/rfc/rfc7230.html#section-3.2.2\
-                                            \ regarding processing a repeated header, with special handling for\
-                                            \ \"Set-Cookie\"."
-                                          maxLength: 256
-                                          minLength: 1
-                                          pattern: ^[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$
-                                          type: string
-                                        type:
-                                          default: Exact
-                                          description: "Type specifies how to match against the value of the header.\
-                                            \ \n Support: Core (Exact) \n Support: Implementation-specific (RegularExpression)\
-                                            \ \n Since RegularExpression HeaderMatchType has implementation-specific\
-                                            \ conformance, implementations can support POSIX, PCRE or any other\
-                                            \ dialects of regular expressions. Please read the implementation's\
-                                            \ documentation to determine the supported dialect."
-                                          enum:
-                                          - Exact
-                                          - RegularExpression
-                                          type: string
-                                        value:
-                                          description: Value is the value of HTTP Header to be matched.
-                                          maxLength: 4096
-                                          minLength: 1
-                                          type: string
-                                      required:
-                                      - name
-                                      - value
-                                      type: object
-                                    maxItems: 16
-                                    type: array
-                                    x-kubernetes-list-map-keys:
-                                    - name
-                                    x-kubernetes-list-type: map
-                                  path:
-                                    description: 'Path specifies a HTTP request path matcher. Supported list:
-                                      - Istio: https://istio.io/latest/docs/reference/config/networking/virtual-service/#HTTPMatchRequest
-                                      - GatewayAPI: If path is defined, the whole HttpRouteMatch will be used
-                                      as a standalone matcher'
-                                    properties:
-                                      type:
-                                        default: PathPrefix
-                                        description: "Type specifies how to match against the path Value. \n Support:\
-                                          \ Core (Exact, PathPrefix) \n Support: Implementation-specific (RegularExpression)"
-                                        enum:
-                                        - Exact
-                                        - PathPrefix
-                                        - RegularExpression
-                                        type: string
-                                      value:
-                                        default: /
-                                        description: Value of the HTTP path to match against.
-                                        maxLength: 1024
-                                        type: string
-                                    type: object
-                                  queryParams:
-                                    description: 'QueryParams specifies HTTP query parameter matchers. Multiple
-                                      match values are ANDed together, meaning, a request must match all the specified
-                                      query parameters to select the route. Supported list: - Istio: https://istio.io/latest/docs/reference/config/networking/virtual-service/#HTTPMatchRequest
-                                      - MSE Ingress: https://help.aliyun.com/zh/ack/ack-managed-and-ack-dedicated/user-guide/annotations-supported-by-mse-ingress-gateways-1
-                                      Header/Cookie > QueryParams - Gateway API'
-                                    items:
-                                      description: HTTPQueryParamMatch describes how to select a HTTP route by
-                                        matching HTTP query parameters.
-                                      properties:
-                                        name:
-                                          description: "Name is the name of the HTTP query param to be matched.\
-                                            \ This must be an exact string match. (See https://tools.ietf.org/html/rfc7230#section-2.7.3).\
-                                            \ \n If multiple entries specify equivalent query param names, only\
-                                            \ the first entry with an equivalent name MUST be considered for a\
-                                            \ match. Subsequent entries with an equivalent query param name MUST\
-                                            \ be ignored. \n If a query param is repeated in an HTTP request,\
-                                            \ the behavior is purposely left undefined, since different data planes\
-                                            \ have different capabilities. However, it is *recommended* that implementations\
-                                            \ should match against the first value of the param if the data plane\
-                                            \ supports it, as this behavior is expected in other load balancing\
-                                            \ contexts outside of the Gateway API. \n Users SHOULD NOT route traffic\
-                                            \ based on repeated query params to guard themselves against potential\
-                                            \ differences in the implementations."
-                                          maxLength: 256
-                                          minLength: 1
-                                          pattern: ^[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$
-                                          type: string
-                                        type:
-                                          default: Exact
-                                          description: "Type specifies how to match against the value of the query\
-                                            \ parameter. \n Support: Extended (Exact) \n Support: Implementation-specific\
-                                            \ (RegularExpression) \n Since RegularExpression QueryParamMatchType\
-                                            \ has Implementation-specific conformance, implementations can support\
-                                            \ POSIX, PCRE or any other dialects of regular expressions. Please\
-                                            \ read the implementation's documentation to determine the supported\
-                                            \ dialect."
-                                          enum:
-                                          - Exact
-                                          - RegularExpression
-                                          type: string
-                                        value:
-                                          description: Value is the value of HTTP query param to be matched.
-                                          maxLength: 1024
-                                          minLength: 1
-                                          type: string
-                                      required:
-                                      - name
-                                      - value
-                                      type: object
-                                    maxItems: 16
-                                    type: array
-                                    x-kubernetes-list-map-keys:
-                                    - name
-                                    x-kubernetes-list-type: map
-                                type: object
-                              type: array
                             pause:
-                              description: Pause defines a pause stage for a rollout, manual or auto
+                              oneOf:
+                              - required: [manual]
+                              - required: [durationSeconds]
                               properties:
-                                duration:
-                                  description: Duration the amount of time to wait before moving to the next step.
+                                durationSeconds:
                                   format: int32
+                                  minimum: 0
                                   type: integer
+                                manual:
+                                  enum:
+                                  - true
+                                  type: boolean
                               type: object
                             replicas:
+                              minimum: 1
                               anyOf:
                               - type: integer
                               - type: string
-                              description: 'Replicas is the number of expected canary pods in this batch it can
-                                be an absolute number (ex: 5) or a percentage of total pods.'
+                              pattern: ^([1-9][0-9]?|100)%$
                               x-kubernetes-int-or-string: true
-                            requestHeaderModifier:
-                              description: "Set overwrites the request with the given header (name, value) before\
-                                \ the action. \n Input: GET /foo HTTP/1.1 my-header: foo \n requestHeaderModifier:\
-                                \ set: - name: \"my-header\" value: \"bar\" \n Output: GET /foo HTTP/1.1 my-header:\
-                                \ bar"
-                              properties:
-                                add:
-                                  description: "Add adds the given header(s) (name, value) to the request before\
-                                    \ the action. It appends to any existing values associated with the header\
-                                    \ name. \n Input: GET /foo HTTP/1.1 my-header: foo \n Config: add: - name:\
-                                    \ \"my-header\" value: \"bar,baz\" \n Output: GET /foo HTTP/1.1 my-header:\
-                                    \ foo,bar,baz"
-                                  items:
-                                    description: HTTPHeader represents an HTTP Header name and value as defined
-                                      by RFC 7230.
-                                    properties:
-                                      name:
-                                        description: "Name is the name of the HTTP Header to be matched. Name\
-                                          \ matching MUST be case insensitive. (See https://tools.ietf.org/html/rfc7230#section-3.2).\
-                                          \ \n If multiple entries specify equivalent header names, the first\
-                                          \ entry with an equivalent name MUST be considered for a match. Subsequent\
-                                          \ entries with an equivalent header name MUST be ignored. Due to the\
-                                          \ case-insensitivity of header names, \"foo\" and \"Foo\" are considered\
-                                          \ equivalent."
-                                        maxLength: 256
-                                        minLength: 1
-                                        pattern: ^[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$
-                                        type: string
-                                      value:
-                                        description: Value is the value of HTTP Header to be matched.
-                                        maxLength: 4096
-                                        minLength: 1
-                                        type: string
-                                    required:
-                                    - name
-                                    - value
-                                    type: object
-                                  maxItems: 16
-                                  type: array
-                                  x-kubernetes-list-map-keys:
-                                  - name
-                                  x-kubernetes-list-type: map
-                                remove:
-                                  description: "Remove the given header(s) from the HTTP request before the action.\
-                                    \ The value of Remove is a list of HTTP header names. Note that the header\
-                                    \ names are case-insensitive (see https://datatracker.ietf.org/doc/html/rfc2616#section-4.2).\
-                                    \ \n Input: GET /foo HTTP/1.1 my-header1: foo my-header2: bar my-header3:\
-                                    \ baz \n Config: remove: [\"my-header1\", \"my-header3\"] \n Output: GET /foo\
-                                    \ HTTP/1.1 my-header2: bar"
-                                  items:
-                                    type: string
-                                  maxItems: 16
-                                  type: array
-                                set:
-                                  description: "Set overwrites the request with the given header (name, value)\
-                                    \ before the action. \n Input: GET /foo HTTP/1.1 my-header: foo \n Config:\
-                                    \ set: - name: \"my-header\" value: \"bar\" \n Output: GET /foo HTTP/1.1 my-header:\
-                                    \ bar"
-                                  items:
-                                    description: HTTPHeader represents an HTTP Header name and value as defined
-                                      by RFC 7230.
-                                    properties:
-                                      name:
-                                        description: "Name is the name of the HTTP Header to be matched. Name\
-                                          \ matching MUST be case insensitive. (See https://tools.ietf.org/html/rfc7230#section-3.2).\
-                                          \ \n If multiple entries specify equivalent header names, the first\
-                                          \ entry with an equivalent name MUST be considered for a match. Subsequent\
-                                          \ entries with an equivalent header name MUST be ignored. Due to the\
-                                          \ case-insensitivity of header names, \"foo\" and \"Foo\" are considered\
-                                          \ equivalent."
-                                        maxLength: 256
-                                        minLength: 1
-                                        pattern: ^[A-Za-z0-9!#$%&'*+\-.^_\x60|~]+$
-                                        type: string
-                                      value:
-                                        description: Value is the value of HTTP Header to be matched.
-                                        maxLength: 4096
-                                        minLength: 1
-                                        type: string
-                                    required:
-                                    - name
-                                    - value
-                                    type: object
-                                  maxItems: 16
-                                  type: array
-                                  x-kubernetes-list-map-keys:
-                                  - name
-                                  x-kubernetes-list-type: map
-                              type: object
-                            traffic:
-                              description: Traffic indicate how many percentage of traffic the canary pods should
-                                receive Value is of string type and is a percentage, e.g. 5%.
-                              type: string
-                          type: object
-                        type: array
-                      trafficRoutingRef:
-                        description: TrafficRoutingRef is TrafficRouting's Name
-                        type: string
-                      trafficRoutings:
-                        description: TrafficRoutings support ingress, gateway api and custom network resource(e.g.
-                          istio, apisix) to enable more fine-grained traffic routing and current only support
-                          one TrafficRouting
-                        items:
-                          description: TrafficRoutingRef hosts all the different configuration for supported service
-                            meshes to enable more fine-grained traffic routing
-                          properties:
-                            customNetworkRefs:
-                              description: CustomNetworkRefs hold a list of custom providers to route traffic
-                              items:
-                                description: ObjectRef holds a references to the Kubernetes object
-                                properties:
-                                  apiVersion:
-                                    description: API Version of the referent
-                                    type: string
-                                  kind:
-                                    description: Kind of the referent
-                                    type: string
-                                  name:
-                                    description: Name of the referent
-                                    type: string
-                                required:
-                                - apiVersion
-                                - kind
-                                - name
-                                type: object
-                              type: array
-                            gateway:
-                              description: Gateway holds Gateway specific configuration to route traffic Gateway
-                                configuration only supports >= v0.4.0 (v1alpha2).
-                              properties:
-                                httpRouteName:
-                                  description: HTTPRouteName refers to the name of an `HTTPRoute` resource in
-                                    the same namespace as the `Rollout`
-                                  type: string
-                              type: object
-                            gracePeriodSeconds:
-                              default: 3
-                              description: Optional duration in seconds the traffic provider(e.g. nginx ingress
-                                controller) consumes the service, ingress configuration changes gracefully.
-                              format: int32
-                              type: integer
-                            ingress:
-                              description: Ingress holds Ingress specific configuration to route traffic, e.g.
-                                Nginx, Alb.
-                              properties:
-                                classType:
-                                  description: ClassType refers to the type of `Ingress`. current support nginx,
-                                    aliyun-alb. default is nginx.
-                                  type: string
-                                name:
-                                  description: Name refers to the name of an `Ingress` resource in the same namespace
-                                    as the `Rollout`
-                                  type: string
-                              required:
-                              - name
-                              type: object
-                            service:
-                              description: Service holds the name of a service which selects pods with stable
-                                version and don't select any pods with canary version.
-                              type: string
                           required:
-                          - service
+                          - replicas
                           type: object
+                        minItems: 1
                         type: array
-                      activeService:
-                        description: ActiveService specifies the service name for the active (blue) environment
-                        type: string
-                      autoPromotionEnabled:
-                        description: AutoPromotionEnabled automatically promotes the preview environment to active
-                        type: boolean
-                      previewService:
-                        description: PreviewService specifies the service name for the preview (green) environment
-                        type: string
-                      scaleDownDelaySeconds:
-                        description: ScaleDownDelaySeconds specifies the time to wait before scaling down the
-                          old environment
-                        format: int32
-                        type: integer
-                    type: object
-                    x-kubernetes-validations:
-                    - rule: '!has(self.activeService) && !has(self.previewService) && !has(self.autoPromotionEnabled)
-                        && !has(self.scaleDownDelaySeconds)'
-                      message: Legacy BlueGreen fields are unsupported; use native Kruise steps and trafficRoutings
-                    - rule: has(self.steps) && size(self.steps) > 0
-                      message: BlueGreen requires at least one native Kruise step
-                  canary:
-                    description: Canary defines the canary deployment configuration
-                    properties:
-                      globalReplicaDistribution:
-                        description: |-
-                          GlobalReplicaDistribution controls how canary pods are distributed across clusters
-                          When enabled, the platform calculates pod counts per cluster instead of applying
-                          the same percentage to all clusters
-                        properties:
-                          clusterWeights:
-                            description: |-
-                              ClusterWeights specifies the weight for each cluster when mode is Weighted
-                              The weight determines what percentage of canary pods go to each cluster
-                            items:
-                              description: ClusterReplicaWeight defines the weight
-                                for a cluster in replica distribution
-                              properties:
-                                clusterName:
-                                  description: ClusterName is the name of the cluster
-                                  type: string
-                                weight:
-                                  description: Weight is the relative weight for this
-                                    cluster (e.g., 30 means 30%)
-                                  format: int32
-                                  maximum: 100
-                                  minimum: 1
-                                  type: integer
-                              required:
-                              - clusterName
-                              - weight
-                              type: object
-                            type: array
-                          maxUnavailable:
-                            description: |-
-                              MaxUnavailable is the maximum number of pods that can be unavailable during the update
-                              This is a global constraint across all clusters
-                            format: int32
-                            type: integer
-                          mode:
-                            description: |-
-                              Mode specifies the distribution mode
-                              - Equal: Distribute pods equally across all clusters
-                              - Weighted: Distribute pods based on cluster weights
-                              - Sequential: Update one cluster at a time (requires ClusterOrder)
-                            enum:
-                            - Equal
-                            - Weighted
-                            - Sequential
-                            type: string
-                        required:
-                        - mode
-                        type: object
-                      steps:
-                        description: |-
-                          Steps define the sequence of steps for the canary deployment
-                          Each step specifies the percentage of pods to update
-                        items:
-                          description: CanaryStep defines a single step in the canary
-                            deployment
-                          properties:
-                            pause:
-                              description: Pause specifies how long to pause at this
-                                step
-                              properties:
-                                duration:
-                                  description: Duration specifies the duration of
-                                    the pause in seconds
-                                  format: int32
-                                  type: integer
-                              type: object
-                            weight:
-                              description: Weight is the percentage of traffic to
-                                route to canary pods
-                              format: int32
-                              maximum: 100
-                              minimum: 0
-                              type: integer
-                          required:
-                          - weight
-                          type: object
-                        type: array
-                      trafficRouting:
-                        description: TrafficRouting specifies how to route traffic
-                          to canary pods
-                        properties:
-                          istio:
-                            description: Istio specifies Istio traffic routing configuration
-                            properties:
-                              destinationRule:
-                                description: DestinationRule specifies the DestinationRule
-                                  name
-                                type: string
-                              virtualService:
-                                description: VirtualService specifies the VirtualService
-                                  name
-                                type: string
-                            required:
-                            - virtualService
-                            type: object
-                          nginx:
-                            description: Nginx specifies NGINX Ingress traffic routing
-                              configuration
-                            properties:
-                              annotationPrefix:
-                                description: AnnotationPrefix specifies the NGINX
-                                  annotation prefix
-                                type: string
-                              ingress:
-                                description: Ingress specifies the Ingress resource
-                                  name
-                                type: string
-                            required:
-                            - ingress
-                            type: object
-                        type: object
                     required:
                     - steps
                     type: object
                   clusterOrder:
-                    description: ClusterOrder defines how clusters are ordered during
-                      rollout
                     properties:
                       clusters:
-                        description: |-
-                          Clusters specifies the explicit order of clusters for sequential rollout
-                          Only used when Type is Sequential
                         items:
                           type: string
                         type: array
-                      type:
-                        description: Type specifies the ordering type (Sequential
-                          or Parallel)
+                      mode:
+                        enum:
+                        - Sequential
+                        - Parallel
                         type: string
                     required:
-                    - type
+                    - mode
                     type: object
-                  paused:
-                    description: Paused indicates if the rollout is paused
-                    type: boolean
-                  rollback:
-                    description: Rollback indicates if we should rollback to the previous
-                      version
-                    type: boolean
+                    x-kubernetes-validations:
+                    - message: Sequential requires clusters; Parallel forbids an order
+                      rule: 'self.mode == ''Sequential'' ? has(self.clusters) && size(self.clusters)
+                        > 0 : !has(self.clusters) || size(self.clusters) == 0'
+                  control:
+                    properties:
+                      approvedStep:
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      paused:
+                        type: boolean
+                    type: object
+                  provider:
+                    enum:
+                    - Kumquat
+                    - Kruise
+                    type: string
+                  providerConfig:
+                    properties:
+                      kruise:
+                        properties:
+                          patches:
+                            items:
+                              properties:
+                                op:
+                                  enum:
+                                  - add
+                                  - remove
+                                  - replace
+                                  - test
+                                  type: string
+                                path:
+                                  type: string
+                                value:
+                                  nullable: true
+                                  x-kubernetes-preserve-unknown-fields: true
+                              required:
+                              - op
+                              - path
+                              type: object
+                            type: array
+                        type: object
+                    type: object
                   type:
-                    description: Type specifies the rollout type (Canary, BlueGreen,
-                      ABTest)
+                    enum:
+                    - Canary
+                    - BlueGreen
                     type: string
                 required:
+                - provider
                 - type
                 type: object
+                x-kubernetes-validations:
+                - message: Exactly the selected strategy must be provided
+                  rule: 'self.type == ''Canary'' ? has(self.canary) && !has(self.blueGreen)
+                    : has(self.blueGreen) && !has(self.canary)'
+                - message: providerConfig must match Kruise
+                  rule: '!has(self.providerConfig) || (self.provider == ''Kruise''
+                    && has(self.providerConfig.kruise))'
+                - message: kruise cannot map previewService or scaleDownDelaySeconds
+                  rule: self.provider != 'Kruise' || !has(self.blueGreen) || (!has(self.blueGreen.previewService)
+                    && !has(self.blueGreen.scaleDownDelaySeconds))
               schedule:
                 description: Schedule allows specifying a cron schedule. Only applicable
                   for CronJob workload.
@@ -1203,12 +801,8 @@ spec:
                 type: object
             required:
             - workload
-            x-kubernetes-validations:
-            - rule: "!has(self.rolloutStrategy) || self.rolloutStrategy.type != 'BlueGreen' || (has(self.rolloutStrategy.blueGreen) && ((self.workload.kind == 'Deployment' && self.workload.apiVersion == 'apps/v1') || (self.workload.kind == 'CloneSet' && self.workload.apiVersion == 'apps.kruise.io/v1alpha1')))"
-              message: "Kruise BlueGreen requires native blueGreen configuration and supports only Deployment or CloneSet"
             type: object
           status:
-            description: ApplicationStatus defines the observed state of Application
             properties:
               appliedClusters:
                 description: |-
@@ -1249,41 +843,26 @@ spec:
                     rollout:
                       description: Rollout contains the rollout status for this cluster
                       properties:
-                        canaryReplicas:
-                          description: CanaryReplicas is the number of canary replicas
+                        candidateReplicas:
                           format: int32
                           type: integer
                         currentStep:
-                          description: CurrentStep is the current step index (0-indexed)
-                          format: int32
-                          type: integer
-                        currentStepWeight:
-                          description: CurrentStepWeight is the weight percentage
-                            of the current step
                           format: int32
                           type: integer
                         lastUpdateTime:
-                          description: LastUpdateTime is the last time the status
-                            was updated
                           format: date-time
                           type: string
                         message:
-                          description: Message provides details about the current
-                            state
                           type: string
                         phase:
-                          description: Phase is the current phase of the rollout
                           type: string
                         readyReplicas:
-                          description: ReadyReplicas is the number of ready replicas
                           format: int32
                           type: integer
                         stableReplicas:
-                          description: StableReplicas is the number of stable replicas
                           format: int32
                           type: integer
                         updatedReplicas:
-                          description: UpdatedReplicas is the number of updated replicas
                           format: int32
                           type: integer
                       required:
@@ -1401,6 +980,67 @@ spec:
                       type: object
                     type: array
                 type: object
+              routingClaims:
+                description: RoutingClaims is never accepted from target-cluster ConfigMaps
+                  or the spec.
+                items:
+                  description: |-
+                    ApplicationStatus defines the observed state of Application
+                    RoutingClaim is controller-authoritative cleanup state held on the Hub status subresource.
+                  properties:
+                    apiVersion:
+                      minLength: 1
+                      type: string
+                    applicationUID:
+                      minLength: 1
+                      type: string
+                    cluster:
+                      minLength: 1
+                      type: string
+                    kind:
+                      minLength: 1
+                      type: string
+                    name:
+                      minLength: 1
+                      type: string
+                    namespace:
+                      minLength: 1
+                      type: string
+                    originalServiceSelector:
+                      additionalProperties:
+                        type: string
+                      description: |-
+                        OriginalServiceSelector is the Service selector captured before the
+                        provider receives routing ownership. It is restored during cleanup.
+                      type: object
+                    plan:
+                      pattern: ^[a-f0-9]{64}$
+                      type: string
+                    state:
+                      enum:
+                      - Prepared
+                      - Active
+                      - Releasing
+                      type: string
+                    token:
+                      pattern: ^[a-f0-9]{64}$
+                      type: string
+                    uid:
+                      minLength: 1
+                      type: string
+                  required:
+                  - apiVersion
+                  - applicationUID
+                  - cluster
+                  - kind
+                  - name
+                  - namespace
+                  - plan
+                  - state
+                  - token
+                  - uid
+                  type: object
+                type: array
               schedulingPhase:
                 description: SchedulingPhase is the current scheduling lifecycle phase
                   of the application

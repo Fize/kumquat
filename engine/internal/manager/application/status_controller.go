@@ -3,6 +3,8 @@ package application
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -26,6 +29,7 @@ import (
 
 type StatusReconciler struct {
 	client.Client
+	APIReader     client.Reader
 	Scheme        *runtime.Scheme
 	ClientManager *cluster.ClientManager
 	ShardManager  *sharding.ShardManager
@@ -63,22 +67,37 @@ func (r *StatusReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 	}
 
-	newStatus, err := r.aggregateStatus(ctx, app)
-	if err != nil {
-		return ctrl.Result{}, err
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
 	}
-
-	for _, cs := range newStatus.ClustersStatus {
-		if strings.Contains(cs.Message, "not connected via tunnel") {
-			needsRequeue = true
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		fresh := &appsv1alpha1.Application{}
+		if err := reader.Get(ctx, req.NamespacedName, fresh); err != nil {
+			return err
 		}
-	}
-
-	patch := client.MergeFrom(app.DeepCopy())
-	app.Status.ClustersStatus = r.mergeClusterStatus(app.Status.ClustersStatus, newStatus.ClustersStatus)
-	app.Status.HealthPhase = r.calculatePhase(app.Status.ClustersStatus)
-
-	if err := r.Status().Patch(ctx, app, patch); err != nil {
+		if !fresh.DeletionTimestamp.IsZero() {
+			return nil
+		}
+		newStatus, err := r.aggregateStatus(ctx, fresh)
+		if err != nil {
+			return err
+		}
+		for _, cs := range newStatus.ClustersStatus {
+			if strings.Contains(cs.Message, "not connected via tunnel") {
+				needsRequeue = true
+			}
+		}
+		merged := r.mergeClusterStatus(fresh.Status.ClustersStatus, newStatus.ClustersStatus)
+		phase := r.calculatePhase(merged)
+		if reflect.DeepEqual(fresh.Status.ClustersStatus, merged) && fresh.Status.HealthPhase == phase {
+			return nil
+		}
+		fresh.Status.ClustersStatus = merged
+		fresh.Status.HealthPhase = phase
+		return r.Status().Update(ctx, fresh)
+	})
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -103,6 +122,9 @@ func (r *StatusReconciler) mergeClusterStatus(existing, new []appsv1alpha1.Clust
 	}
 
 	for _, s := range new {
+		if previous, found := statusMap[s.ClusterName]; found && s.Rollout == nil {
+			s.Rollout = previous.Rollout.DeepCopy()
+		}
 		statusMap[s.ClusterName] = s
 	}
 
@@ -110,6 +132,7 @@ func (r *StatusReconciler) mergeClusterStatus(existing, new []appsv1alpha1.Clust
 	for _, s := range statusMap {
 		result = append(result, s)
 	}
+	sort.Slice(result, func(i, j int) bool { return result[i].ClusterName < result[j].ClusterName })
 	return result
 }
 
@@ -279,6 +302,7 @@ func (r *StatusReconciler) aggregateStatus(ctx context.Context, app *appsv1alpha
 }
 
 func (r *StatusReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.APIReader = mgr.GetAPIReader()
 	c, err := controller.New("application-status-controller", mgr, controller.Options{
 		Reconciler: r,
 	})

@@ -26,6 +26,7 @@ import (
 
 	"github.com/fize/kumquat/engine/internal/addon"
 	_ "github.com/fize/kumquat/engine/internal/addon/kruiserollout"
+	kruiseadapter "github.com/fize/kumquat/engine/internal/addon/kruiserollout/adapter"
 	_ "github.com/fize/kumquat/engine/internal/addon/mcs"
 	_ "github.com/fize/kumquat/engine/internal/addon/victoriametrics"
 	"github.com/fize/kumquat/engine/internal/agent/cluster"
@@ -33,6 +34,8 @@ import (
 	"github.com/fize/kumquat/engine/internal/manager/apiserver/handler"
 	"github.com/fize/kumquat/engine/internal/manager/application"
 	managercluster "github.com/fize/kumquat/engine/internal/manager/cluster"
+	rolloutcontract "github.com/fize/kumquat/engine/internal/manager/rollout"
+	kumquatrollout "github.com/fize/kumquat/engine/internal/manager/rollout/kumquat"
 	"github.com/fize/kumquat/engine/internal/manager/scheduler"
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/cache"
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/framework"
@@ -77,17 +80,20 @@ const (
 
 // TestEnvironment holds the shared test environment
 type TestEnvironment struct {
-	Config        *rest.Config
-	EdgeConfig    *rest.Config
-	EdgeClient    client.Client
-	Client        client.Client
-	Manager       ctrl.Manager
-	TunnelServer  *remotedialer.Server
-	ClientManager *managercluster.ClientManager
-	SchedCache    cache.Cache
-	SchedQueue    queue.SchedulingQueue
-	Scheduler     *scheduler.Scheduler
-	ShardManager  *sharding.ShardManager
+	Config          *rest.Config
+	EdgeConfig      *rest.Config
+	EdgeClient      client.Client
+	EdgeConfigs     map[string]*rest.Config
+	EdgeClients     map[string]client.Client
+	EdgeKubeconfigs map[string]string
+	Client          client.Client
+	Manager         ctrl.Manager
+	TunnelServer    *remotedialer.Server
+	ClientManager   *managercluster.ClientManager
+	SchedCache      cache.Cache
+	SchedQueue      queue.SchedulingQueue
+	Scheduler       *scheduler.Scheduler
+	ShardManager    *sharding.ShardManager
 
 	// Mock tunnel server for agent connections
 	MockTunnelServer *httptest.Server
@@ -144,33 +150,54 @@ func setupTestEnvironmentInternal(t *testing.T) (*TestEnvironment, error) {
 		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 
-	var edgeConfig *rest.Config
-	var edgeClient client.Client
-	if file := os.Getenv("KUMQUAT_E2E_EDGE_KUBECONFIG"); file != "" {
-		edgeConfig, err = clientcmd.BuildConfigFromFlags("", file)
-		if err != nil {
-			cancel()
-			return nil, fmt.Errorf("load Edge kubeconfig: %w", err)
+	edgeConfigs := map[string]*rest.Config{}
+	edgeClients := map[string]client.Client{}
+	edgeKubeconfigs := map[string]string{}
+	edgeFiles := map[string]string{
+		"edge-1": os.Getenv("KUMQUAT_E2E_EDGE_1_KUBECONFIG"),
+		"edge-2": os.Getenv("KUMQUAT_E2E_EDGE_2_KUBECONFIG"),
+	}
+	if edgeFiles["edge-1"] == "" {
+		edgeFiles["edge-1"] = os.Getenv("KUMQUAT_E2E_EDGE_KUBECONFIG")
+	}
+	seenHosts := map[string]string{cfg.Host: "hub"}
+	for _, edgeName := range []string{"edge-1", "edge-2"} {
+		file := edgeFiles[edgeName]
+		if file == "" {
+			continue
 		}
-		if edgeConfig.Host == cfg.Host {
+		edgeConfig, loadErr := clientcmd.BuildConfigFromFlags("", file)
+		if loadErr != nil {
 			cancel()
-			return nil, fmt.Errorf("Edge kubeconfig must target a distinct physical cluster")
+			return nil, fmt.Errorf("load %s kubeconfig: %w", edgeName, loadErr)
 		}
+		if other, duplicate := seenHosts[edgeConfig.Host]; duplicate {
+			cancel()
+			return nil, fmt.Errorf("%s kubeconfig must target a distinct physical cluster; API server is already used by %s", edgeName, other)
+		}
+		seenHosts[edgeConfig.Host] = edgeName
 		if err := loadCredentialData(edgeConfig); err != nil {
 			cancel()
 			return nil, err
 		}
-		// Obtain genuine projected-style credentials instead of pretending the
-		// kubeconfig client certificate is a service account token.
 		if err := configureEdgeServiceAccount(ctx, edgeConfig); err != nil {
 			cancel()
 			return nil, err
 		}
-		edgeClient, err = client.New(edgeConfig, client.Options{Scheme: scheme})
-		if err != nil {
+		edgeClient, clientErr := client.New(edgeConfig, client.Options{Scheme: scheme})
+		if clientErr != nil {
 			cancel()
-			return nil, err
+			return nil, clientErr
 		}
+		edgeConfigs[edgeName] = edgeConfig
+		edgeClients[edgeName] = edgeClient
+		edgeKubeconfigs[edgeName] = file
+	}
+	var edgeConfig *rest.Config
+	var edgeClient client.Client
+	if configured, ok := edgeConfigs["edge-1"]; ok {
+		edgeConfig = configured
+		edgeClient = edgeClients["edge-1"]
 	}
 
 	// Create namespace
@@ -194,6 +221,10 @@ func setupTestEnvironmentInternal(t *testing.T) (*TestEnvironment, error) {
 
 	// Setup controllers
 	if err := (&application.ApplicationReconciler{
+		RolloutCoordinator: application.NewRolloutCoordinator(clientManager, map[appsv1alpha1.RolloutProvider]rolloutcontract.Adapter{
+			appsv1alpha1.RolloutProviderKumquat: &kumquatrollout.KumquatAdapter{},
+			appsv1alpha1.RolloutProviderKruise:  &kruiseadapter.KruiseAdapter{Claims: &kruiseadapter.RoutingClaimStore{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}},
+		}),
 		Client:        mgr.GetClient(),
 		Scheme:        mgr.GetScheme(),
 		ClientManager: clientManager,
@@ -326,6 +357,9 @@ func setupTestEnvironmentInternal(t *testing.T) (*TestEnvironment, error) {
 		Config:            cfg,
 		EdgeConfig:        edgeConfig,
 		EdgeClient:        edgeClient,
+		EdgeConfigs:       edgeConfigs,
+		EdgeClients:       edgeClients,
+		EdgeKubeconfigs:   edgeKubeconfigs,
 		Client:            c,
 		Manager:           mgr,
 		TunnelServer:      tunnelServer,
@@ -343,9 +377,9 @@ func setupTestEnvironmentInternal(t *testing.T) (*TestEnvironment, error) {
 
 // Cleanup cleans up the test environment
 func (e *TestEnvironment) Cleanup() {
-	if e.EdgeClient != nil {
-		_ = e.EdgeClient.Delete(context.Background(), &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "kumquat-e2e-edge-agent"}})
-		_ = e.EdgeClient.Delete(context.Background(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "kumquat-e2e-edge-agent", Namespace: TestNamespace}})
+	for _, edgeClient := range e.EdgeClients {
+		_ = edgeClient.Delete(context.Background(), &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "kumquat-e2e-edge-agent"}})
+		_ = edgeClient.Delete(context.Background(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "kumquat-e2e-edge-agent", Namespace: TestNamespace}})
 	}
 	if e.MockTunnelServer != nil {
 		e.MockTunnelServer.Close()
@@ -434,9 +468,16 @@ func (e *TestEnvironment) CreateHubCluster(t *testing.T, name string, labels map
 
 // CreateEdgeCluster creates an Edge-mode ManagedCluster with an agent for testing
 func (e *TestEnvironment) CreateEdgeCluster(t *testing.T, name string, labels map[string]string) (*clusterv1alpha1.ManagedCluster, *cluster.Agent) {
+	return e.CreateEdgeClusterOn(t, name, labels, "edge-1")
+}
+
+// CreateEdgeClusterOn maps one ManagedCluster to one physical Edge API server.
+func (e *TestEnvironment) CreateEdgeClusterOn(t *testing.T, name string, labels map[string]string, edgeName string) (*clusterv1alpha1.ManagedCluster, *cluster.Agent) {
 	ctx := e.Context()
-	if e.EdgeConfig == nil || e.EdgeClient == nil {
-		t.Fatal("KUMQUAT_E2E_EDGE_KUBECONFIG must identify an independent Edge cluster")
+	edgeConfig := e.EdgeConfigs[edgeName]
+	edgeClient := e.EdgeClients[edgeName]
+	if edgeConfig == nil || edgeClient == nil {
+		t.Fatalf("%s kubeconfig must identify an independent Edge cluster", edgeName)
 	}
 	mc := &clusterv1alpha1.ManagedCluster{
 		ObjectMeta: metav1.ObjectMeta{
@@ -445,7 +486,7 @@ func (e *TestEnvironment) CreateEdgeCluster(t *testing.T, name string, labels ma
 		},
 		Spec: clusterv1alpha1.ManagedClusterSpec{
 			ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge,
-			APIServer:      e.EdgeConfig.Host,
+			APIServer:      edgeConfig.Host,
 		},
 	}
 
@@ -496,20 +537,20 @@ func (e *TestEnvironment) CreateEdgeCluster(t *testing.T, name string, labels ma
 			got.Annotations = make(map[string]string)
 		}
 		// Set credentials annotations (base64 encoded where needed)
-		if e.EdgeConfig.BearerToken != "" {
-			got.Annotations[constants.AnnotationCredentialsToken] = e.EdgeConfig.BearerToken
+		if edgeConfig.BearerToken != "" {
+			got.Annotations[constants.AnnotationCredentialsToken] = edgeConfig.BearerToken
 		}
-		if len(e.EdgeConfig.CAData) > 0 {
-			got.Annotations[constants.AnnotationCredentialsCA] = base64.StdEncoding.EncodeToString(e.EdgeConfig.CAData)
+		if len(edgeConfig.CAData) > 0 {
+			got.Annotations[constants.AnnotationCredentialsCA] = base64.StdEncoding.EncodeToString(edgeConfig.CAData)
 		}
-		if len(e.EdgeConfig.CertData) > 0 {
-			got.Annotations["cluster.kumquat.io/credentials-cert"] = base64.StdEncoding.EncodeToString(e.EdgeConfig.CertData)
+		if len(edgeConfig.CertData) > 0 {
+			got.Annotations["cluster.kumquat.io/credentials-cert"] = base64.StdEncoding.EncodeToString(edgeConfig.CertData)
 		}
-		if len(e.EdgeConfig.KeyData) > 0 {
-			got.Annotations["cluster.kumquat.io/credentials-key"] = base64.StdEncoding.EncodeToString(e.EdgeConfig.KeyData)
+		if len(edgeConfig.KeyData) > 0 {
+			got.Annotations["cluster.kumquat.io/credentials-key"] = base64.StdEncoding.EncodeToString(edgeConfig.KeyData)
 		}
-		got.Annotations[constants.AnnotationAPIServerURL] = e.EdgeConfig.Host
-		got.Spec.APIServer = e.EdgeConfig.Host
+		got.Annotations[constants.AnnotationAPIServerURL] = edgeConfig.Host
+		got.Spec.APIServer = edgeConfig.Host
 		got.Annotations[constants.AnnotationCredentialsHash] = fixtureCredentialsHash(got.Annotations)
 		return e.Client.Update(ctx, &got) == nil, nil
 	})

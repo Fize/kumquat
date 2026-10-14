@@ -138,9 +138,9 @@ func applicationSpec(in dto.ApplicationDesired) (appsv1alpha1.ApplicationSpec, e
 		if err := json.Unmarshal(in.RolloutStrategy, spec.RolloutStrategy); err != nil {
 			return appsv1alpha1.ApplicationSpec{}, fmt.Errorf("rolloutStrategy: %w", err)
 		}
-	}
-	if err := spec.RolloutStrategy.Validate(spec.Workload); err != nil {
-		return appsv1alpha1.ApplicationSpec{}, fmt.Errorf("rolloutStrategy: %w", err)
+		if err := spec.RolloutStrategy.Validate(spec.Workload); err != nil {
+			return appsv1alpha1.ApplicationSpec{}, fmt.Errorf("rolloutStrategy: %w", err)
+		}
 	}
 	return spec, nil
 }

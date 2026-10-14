@@ -111,7 +111,6 @@ type WorkloadGVK struct {
 }
 
 // ApplicationSpec defines the desired state of Application
-// +kubebuilder:validation:XValidation:rule="!has(self.rolloutStrategy) || self.rolloutStrategy.type != 'BlueGreen' || (has(self.rolloutStrategy.blueGreen) && ((self.workload.kind == 'Deployment' && self.workload.apiVersion == 'apps/v1') || (self.workload.kind == 'CloneSet' && self.workload.apiVersion == 'apps.kruise.io/v1alpha1')))",message="Kruise BlueGreen requires native blueGreen configuration and supports only Deployment or CloneSet"
 type ApplicationSpec struct {
 	// Workload specifies the GVK of the workload to create
 	Workload WorkloadGVK `json:"workload"`
@@ -159,7 +158,7 @@ type ApplicationSpec struct {
 	Resiliency *ResiliencyPolicy `json:"resiliency,omitempty"`
 
 	// RolloutStrategy defines the rollout strategy for the application
-	// When specified, kruise-rollout will be used to manage the deployment
+	// The selected adapter owns single-cluster release execution.
 	// +optional
 	RolloutStrategy *RolloutStrategy `json:"rolloutStrategy,omitempty"`
 }
@@ -219,7 +218,39 @@ type PlacementStatus struct {
 }
 
 // ApplicationStatus defines the observed state of Application
+// RoutingClaim is controller-authoritative cleanup state held on the Hub status subresource.
+type RoutingClaim struct {
+	// +kubebuilder:validation:MinLength=1
+	ApplicationUID string `json:"applicationUID"`
+	// +kubebuilder:validation:MinLength=1
+	Cluster string `json:"cluster"`
+	// +kubebuilder:validation:MinLength=1
+	APIVersion string `json:"apiVersion"`
+	// +kubebuilder:validation:MinLength=1
+	Kind string `json:"kind"`
+	// +kubebuilder:validation:MinLength=1
+	Namespace string `json:"namespace"`
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// +kubebuilder:validation:MinLength=1
+	UID string `json:"uid"`
+	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
+	Token string `json:"token"`
+	// +kubebuilder:validation:Enum=Prepared;Active;Releasing
+	State string `json:"state"`
+	// +kubebuilder:validation:Pattern=`^[a-f0-9]{64}$`
+	Plan string `json:"plan"`
+	// OriginalServiceSelector is the Service selector captured before the
+	// provider receives routing ownership. It is restored during cleanup.
+	// +optional
+	OriginalServiceSelector map[string]string `json:"originalServiceSelector,omitempty"`
+}
+
 type ApplicationStatus struct {
+	// RoutingClaims is never accepted from target-cluster ConfigMaps or the spec.
+	// +optional
+	RoutingClaims []RoutingClaim `json:"routingClaims,omitempty"`
+
 	// SchedulingPhase is the current scheduling lifecycle phase of the application
 	SchedulingPhase SchedulingPhase `json:"schedulingPhase,omitempty"`
 

@@ -4,397 +4,340 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	validation "k8s.io/apimachinery/pkg/util/validation"
+	"strconv"
 	"strings"
 )
 
-// RolloutType defines the type of rollout strategy
+type RolloutProvider string
+
+const (
+	RolloutProviderKumquat RolloutProvider = "Kumquat"
+	RolloutProviderKruise  RolloutProvider = "Kruise"
+)
+
 type RolloutType string
 
 const (
-	// RolloutTypeCanary represents a canary deployment strategy
-	RolloutTypeCanary RolloutType = "Canary"
-	// RolloutTypeBlueGreen represents a blue-green deployment strategy
+	RolloutTypeCanary    RolloutType = "Canary"
 	RolloutTypeBlueGreen RolloutType = "BlueGreen"
-	// RolloutTypeABTest represents an A/B testing deployment strategy
-	RolloutTypeABTest RolloutType = "ABTest"
 )
 
-// ClusterOrderType defines how clusters are ordered for rollout
 type ClusterOrderType string
 
 const (
-	// ClusterOrderSequential means clusters are updated one after another
 	ClusterOrderSequential ClusterOrderType = "Sequential"
-	// ClusterOrderParallel means all clusters are updated simultaneously
-	ClusterOrderParallel ClusterOrderType = "Parallel"
+	ClusterOrderParallel   ClusterOrderType = "Parallel"
 )
 
-// RolloutStrategy defines the rollout strategy for an application
-type RolloutStrategy struct {
-	// Type specifies the rollout type (Canary, BlueGreen, ABTest)
-	Type RolloutType `json:"type"`
-
-	// Canary defines the canary deployment configuration
-	// +optional
-	Canary *CanaryStrategy `json:"canary,omitempty"`
-
-	// BlueGreen defines the blue-green deployment configuration
-	// +optional
-	BlueGreen *BlueGreenStrategy `json:"blueGreen,omitempty"`
-
-	// ABTest defines the A/B testing configuration
-	// +optional
-	ABTest *ABTestStrategy `json:"abTest,omitempty"`
-
-	// ClusterOrder defines how clusters are ordered during rollout
-	// +optional
-	ClusterOrder *ClusterOrder `json:"clusterOrder,omitempty"`
-
-	// Paused indicates if the rollout is paused
-	// +optional
-	Paused bool `json:"paused,omitempty"`
-
-	// Rollback indicates if we should rollback to the previous version
-	// +optional
-	Rollback bool `json:"rollback,omitempty"`
-}
-
-// CanaryStrategy defines the configuration for canary deployment
-type CanaryStrategy struct {
-	// Steps define the sequence of steps for the canary deployment
-	// Each step specifies the percentage of pods to update
-	Steps []CanaryStep `json:"steps"`
-
-	// TrafficRouting specifies how to route traffic to canary pods
-	// +optional
-	TrafficRouting *TrafficRouting `json:"trafficRouting,omitempty"`
-
-	// GlobalReplicaDistribution controls how canary pods are distributed across clusters
-	// When enabled, the platform calculates pod counts per cluster instead of applying
-	// the same percentage to all clusters
-	// +optional
-	GlobalReplicaDistribution *GlobalReplicaDistribution `json:"globalReplicaDistribution,omitempty"`
-}
-
-// GlobalReplicaDistribution defines how canary pods are distributed globally across clusters
-type GlobalReplicaDistribution struct {
-	// Mode specifies the distribution mode
-	// - Equal: Distribute pods equally across all clusters
-	// - Weighted: Distribute pods based on cluster weights
-	// - Sequential: Update one cluster at a time (requires ClusterOrder)
-	// +kubebuilder:validation:Enum=Equal;Weighted;Sequential
-	Mode DistributionMode `json:"mode"`
-
-	// ClusterWeights specifies the weight for each cluster when mode is Weighted
-	// The weight determines what percentage of canary pods go to each cluster
-	// +optional
-	ClusterWeights []ClusterReplicaWeight `json:"clusterWeights,omitempty"`
-
-	// MaxUnavailable is the maximum number of pods that can be unavailable during the update
-	// This is a global constraint across all clusters
-	// +optional
-	MaxUnavailable *int32 `json:"maxUnavailable,omitempty"`
-}
-
-// DistributionMode defines how pods are distributed across clusters
-type DistributionMode string
+type PromotionPolicy string
 
 const (
-	// DistributionModeEqual distributes pods equally across all clusters
-	DistributionModeEqual DistributionMode = "Equal"
-	// DistributionModeWeighted distributes pods based on cluster weights
-	DistributionModeWeighted DistributionMode = "Weighted"
-	// DistributionModeSequential updates one cluster at a time
-	DistributionModeSequential DistributionMode = "Sequential"
+	PromotionAutomatic PromotionPolicy = "Automatic"
+	PromotionManual    PromotionPolicy = "Manual"
 )
 
-// ClusterReplicaWeight defines the weight for a cluster in replica distribution
-type ClusterReplicaWeight struct {
-	// ClusterName is the name of the cluster
-	ClusterName string `json:"clusterName"`
-
-	// Weight is the relative weight for this cluster (e.g., 30 means 30%)
-	// +kubebuilder:validation:Minimum=1
-	// +kubebuilder:validation:Maximum=100
-	Weight int32 `json:"weight"`
+// RolloutStrategy is the provider-neutral rollout plan.
+// +kubebuilder:validation:XValidation:rule="self.type == 'Canary' ? has(self.canary) && !has(self.blueGreen) : has(self.blueGreen) && !has(self.canary)",message="Exactly the selected strategy must be provided"
+// +kubebuilder:validation:XValidation:rule="!has(self.providerConfig) || (self.provider == 'Kruise' && has(self.providerConfig.kruise))",message="providerConfig must match Kruise"
+// +kubebuilder:validation:XValidation:rule="self.provider != 'Kruise' || !has(self.blueGreen) || (!has(self.blueGreen.previewService) && !has(self.blueGreen.scaleDownDelaySeconds))",message="kruise cannot map previewService or scaleDownDelaySeconds"
+type RolloutStrategy struct {
+	// +kubebuilder:validation:Enum=Kumquat;Kruise
+	Provider RolloutProvider `json:"provider"`
+	// +kubebuilder:validation:Enum=Canary;BlueGreen
+	Type RolloutType `json:"type"`
+	// +optional
+	Canary *CanaryStrategy `json:"canary,omitempty"`
+	// +optional
+	BlueGreen *BlueGreenStrategy `json:"blueGreen,omitempty"`
+	// +optional
+	ClusterOrder *ClusterOrder `json:"clusterOrder,omitempty"`
+	// +optional
+	Control *RolloutControl `json:"control,omitempty"`
+	// +optional
+	ProviderConfig *RolloutProviderConfig `json:"providerConfig,omitempty"`
 }
-
-// CanaryStep defines a single step in the canary deployment
+type CanaryStrategy struct {
+	// +kubebuilder:validation:MinItems=1
+	Steps []CanaryStep `json:"steps"`
+}
 type CanaryStep struct {
-	// Weight is the percentage of traffic to route to canary pods
-	// +kubebuilder:validation:Minimum=0
-	// +kubebuilder:validation:Maximum=100
-	Weight int32 `json:"weight"`
-
-	// Pause specifies how long to pause at this step
+	// +kubebuilder:validation:XIntOrString
+	// +kubebuilder:validation:Pattern=`^([1-9][0-9]?|100)%$`
+	Replicas intstr.IntOrString `json:"replicas"`
 	// +optional
 	Pause *RolloutPause `json:"pause,omitempty"`
 }
 
-// BlueGreenStrategy follows Kruise Rollouts v1beta1 BlueGreenStrategy.
-// +kubebuilder:validation:XValidation:rule="!has(self.activeService) && !has(self.previewService) && !has(self.autoPromotionEnabled) && !has(self.scaleDownDelaySeconds)",message="Legacy BlueGreen fields are unsupported; use native Kruise steps and trafficRoutings"
-// +kubebuilder:validation:XValidation:rule="has(self.steps) && size(self.steps) > 0",message="BlueGreen requires at least one native Kruise step"
+type RolloutPause struct {
+	// +optional
+	// +kubebuilder:validation:Enum=true
+	Manual *bool `json:"manual,omitempty"`
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	DurationSeconds *int32 `json:"durationSeconds,omitempty"`
+}
 type BlueGreenStrategy struct {
-	Steps []BlueGreenStep `json:"steps"`
-	// +optional
-	TrafficRoutings []BlueGreenTrafficRouting `json:"trafficRoutings,omitempty"`
-	// +optional
-	TrafficRoutingRef string `json:"trafficRoutingRef,omitempty"`
-	// +optional
-	FailureThreshold *intstr.IntOrString `json:"failureThreshold,omitempty"`
-	// +optional
-	DisableGenerateCanaryService bool `json:"disableGenerateCanaryService,omitempty"`
-	// Legacy fields remain declared only to reject them before CRD pruning.
-	// +optional
-	ActiveService string `json:"activeService,omitempty"`
+	// +kubebuilder:validation:MinLength=1
+	ActiveService string `json:"activeService"`
 	// +optional
 	PreviewService string `json:"previewService,omitempty"`
+	// +kubebuilder:validation:Enum=Automatic;Manual
+	PromotionPolicy PromotionPolicy `json:"promotionPolicy"`
 	// +optional
-	AutoPromotionEnabled bool `json:"autoPromotionEnabled,omitempty"`
-	// +optional
-	ScaleDownDelaySeconds int32 `json:"scaleDownDelaySeconds,omitempty"`
+	// +kubebuilder:validation:Minimum=0
+	ScaleDownDelaySeconds *int32 `json:"scaleDownDelaySeconds,omitempty"`
 }
 
-type BlueGreenStep struct {
+// +kubebuilder:validation:XValidation:rule="self.mode == 'Sequential' ? has(self.clusters) && size(self.clusters) > 0 : !has(self.clusters) || size(self.clusters) == 0",message="Sequential requires clusters; Parallel forbids an order"
+type ClusterOrder struct {
+	// +kubebuilder:validation:Enum=Sequential;Parallel
+	Mode ClusterOrderType `json:"mode"`
 	// +optional
-	Replicas *intstr.IntOrString `json:"replicas,omitempty"`
+	Clusters []string `json:"clusters,omitempty"`
+}
+type RolloutControl struct {
 	// +optional
-	Traffic *string `json:"traffic,omitempty"`
+	Paused bool `json:"paused,omitempty"`
 	// +optional
-	Pause *RolloutPause `json:"pause,omitempty"`
+	// +kubebuilder:validation:Minimum=1
+	ApprovedStep *int32 `json:"approvedStep,omitempty"`
+}
+type RolloutProviderConfig struct {
 	// +optional
+	Kruise *KruiseProviderConfig `json:"kruise,omitempty"`
+}
+type KruiseProviderConfig struct {
+	// +optional
+	Patches []RolloutPatch `json:"patches,omitempty"`
+}
+type RolloutPatch struct {
+	// +kubebuilder:validation:Enum=add;remove;replace;test
+	Op   string `json:"op"`
+	Path string `json:"path"`
+	// +optional
+	// +nullable
 	// +kubebuilder:validation:Schemaless
 	// +kubebuilder:pruning:PreserveUnknownFields
-	Matches []runtime.RawExtension `json:"matches,omitempty"`
-	// +optional
-	// +kubebuilder:validation:Schemaless
-	// +kubebuilder:pruning:PreserveUnknownFields
-	RequestHeaderModifier *runtime.RawExtension `json:"requestHeaderModifier,omitempty"`
+	Value *apiextensionsv1.JSON `json:"value,omitempty"`
 }
 
-type BlueGreenTrafficRouting struct {
-	Service string `json:"service"`
-	// +optional
-	GracePeriodSeconds *int32 `json:"gracePeriodSeconds,omitempty"`
-	// +optional
-	Ingress *BlueGreenIngress `json:"ingress,omitempty"`
-	// +optional
-	Gateway *BlueGreenGateway `json:"gateway,omitempty"`
-	// +optional
-	CustomNetworkRefs []BlueGreenObjectRef `json:"customNetworkRefs,omitempty"`
-}
-
-type BlueGreenIngress struct {
-	Name      string `json:"name"`
-	ClassType string `json:"classType,omitempty"`
-}
-type BlueGreenGateway struct {
-	HTTPRouteName *string `json:"httpRouteName,omitempty"`
-}
-type BlueGreenObjectRef struct {
-	APIVersion string `json:"apiVersion"`
-	Kind       string `json:"kind"`
-	Name       string `json:"name"`
-}
-
-func (b *BlueGreenStrategy) UnmarshalJSON(data []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
+// UnmarshalJSON preserves an explicit RFC6902 null value and rejects unknown members.
+func (p *RolloutPatch) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Op    string          `json:"op"`
+		Path  string          `json:"path"`
+		Value json.RawMessage `json:"value"`
 	}
-	for _, legacy := range []string{"activeService", "previewService", "autoPromotionEnabled", "scaleDownDelaySeconds"} {
-		for provided := range fields {
-			if strings.EqualFold(provided, legacy) {
-				return fmt.Errorf("blueGreen.%s is unsupported; use Kruise v1beta1 steps and trafficRoutings", provided)
-			}
-		}
-	}
-	type native BlueGreenStrategy
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	return decoder.Decode((*native)(b))
+	if err := decoder.Decode(&raw); err != nil {
+		return err
+	}
+	p.Op = raw.Op
+	p.Path = raw.Path
+	p.Value = nil
+	if raw.Value != nil {
+		p.Value = &apiextensionsv1.JSON{Raw: append([]byte(nil), raw.Value...)}
+	}
+	return nil
 }
 
-func (s *RolloutStrategy) Validate(workload WorkloadGVK) error {
-	if s == nil || s.Type != RolloutTypeBlueGreen {
+// UnmarshalJSON rejects unknown platform fields instead of silently losing intent.
+func (s *RolloutStrategy) UnmarshalJSON(data []byte) error {
+	type plain RolloutStrategy
+	var out plain
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&out); err != nil {
+		return err
+	}
+	if err := d.Decode(new(interface{})); err != io.EOF {
+		return fmt.Errorf("rolloutStrategy must contain exactly one JSON object")
+	}
+	*s = RolloutStrategy(out)
+	return nil
+}
+func ReplicaValue(r intstr.IntOrString) (int32, error) {
+	if r.Type == intstr.Int {
+		if r.IntVal > 0 {
+			return r.IntVal, nil
+		}
+		return 0, fmt.Errorf("replicas must be positive")
+	}
+	if r.Type != intstr.String || !strings.HasSuffix(r.StrVal, "%") {
+		return 0, fmt.Errorf("replicas must be an integer or 1%%-100%%")
+	}
+	n, e := strconv.Atoi(strings.TrimSuffix(r.StrVal, "%"))
+	if e != nil || n < 1 || n > 100 || strconv.Itoa(n)+"%" != r.StrVal {
+		return 0, fmt.Errorf("replicas percentage must be 1%%-100%%")
+	}
+	return int32(n), nil
+}
+func (s *RolloutStrategy) Validate(w WorkloadGVK) error {
+	if s == nil {
 		return nil
 	}
-	b := s.BlueGreen
-	if b == nil {
-		return fmt.Errorf("BlueGreen requires blueGreen configuration")
+	if s.Provider != RolloutProviderKumquat && s.Provider != RolloutProviderKruise {
+		return fmt.Errorf("provider must be Kumquat or Kruise")
 	}
-	if b.ActiveService != "" || b.PreviewService != "" || b.AutoPromotionEnabled || b.ScaleDownDelaySeconds != 0 {
-		return fmt.Errorf("legacy BlueGreen fields are unsupported; use Kruise v1beta1 steps and trafficRoutings")
+	deployment := w.APIVersion == "apps/v1" && w.Kind == "Deployment"
+	clone := w.APIVersion == "apps.kruise.io/v1alpha1" && w.Kind == "CloneSet"
+	stateful := (w.APIVersion == "apps/v1" || w.APIVersion == "apps.kruise.io/v1beta1") && w.Kind == "StatefulSet"
+	if s.Provider == RolloutProviderKumquat && (!deployment || s.ProviderConfig != nil) {
+		return fmt.Errorf("kumquat supports only apps/v1 Deployment and no providerConfig")
 	}
-	if !(workload.Kind == "Deployment" && workload.APIVersion == "apps/v1") && !(workload.Kind == "CloneSet" && workload.APIVersion == "apps.kruise.io/v1alpha1") {
-		return fmt.Errorf("Kruise BlueGreen supports only apps/v1 Deployment or apps.kruise.io/v1alpha1 CloneSet")
+	if s.Provider == RolloutProviderKruise && (!deployment && !clone && !(stateful && s.Type == RolloutTypeCanary)) {
+		return fmt.Errorf("kruise does not support %s %s for %s", w.APIVersion, w.Kind, s.Type)
 	}
-	if len(b.Steps) == 0 {
-		return fmt.Errorf("BlueGreen requires at least one native Kruise step")
+	if s.Control != nil && s.Control.ApprovedStep != nil && *s.Control.ApprovedStep < 1 {
+		return fmt.Errorf("approvedStep must be 1-based")
 	}
-	for i, step := range b.Steps {
-		if step.Replicas == nil {
-			return fmt.Errorf("blueGreen.steps[%d].replicas is required", i)
+	if s.ClusterOrder != nil {
+		o := s.ClusterOrder
+		if o.Mode != ClusterOrderSequential && o.Mode != ClusterOrderParallel {
+			return fmt.Errorf("clusterOrder.mode must be Sequential or Parallel")
 		}
-		replicas, err := intstr.GetScaledValueFromIntOrPercent(step.Replicas, 100, true)
-		if err != nil || replicas <= 0 || (step.Replicas.Type == intstr.String && replicas > 100) {
-			return fmt.Errorf("blueGreen.steps[%d].replicas must be positive or a percentage up to 100%%", i)
+		if o.Mode == ClusterOrderParallel && len(o.Clusters) > 0 {
+			return fmt.Errorf("parallel cannot specify clusters")
 		}
-		if step.Traffic != nil {
-			traffic := intstr.FromString(*step.Traffic)
-			percentage, err := intstr.GetScaledValueFromIntOrPercent(&traffic, 100, true)
-			if err != nil || percentage < 0 || percentage > 100 {
-				return fmt.Errorf("blueGreen.steps[%d].traffic must be a percentage from 0%% to 100%%", i)
+		if o.Mode == ClusterOrderSequential && len(o.Clusters) == 0 {
+			return fmt.Errorf("sequential requires explicit clusters")
+		}
+		seen := map[string]bool{}
+		for _, c := range o.Clusters {
+			if c == "" || seen[c] {
+				return fmt.Errorf("clusterOrder has empty or duplicate cluster %q", c)
+			}
+			seen[c] = true
+		}
+	}
+	switch s.Type {
+	case RolloutTypeCanary:
+		if s.Canary == nil || s.BlueGreen != nil || len(s.Canary.Steps) == 0 {
+			return fmt.Errorf("canary requires only canary.steps")
+		}
+		for i, step := range s.Canary.Steps {
+			n, e := ReplicaValue(step.Replicas)
+			if e != nil {
+				return fmt.Errorf("step %d: %w", i+1, e)
+			}
+			if i > 0 && step.Replicas.Type == s.Canary.Steps[i-1].Replicas.Type {
+				prev, _ := ReplicaValue(s.Canary.Steps[i-1].Replicas)
+				if n < prev {
+					return fmt.Errorf("comparable adjacent replica steps must not decrease")
+				}
+			}
+			if p := step.Pause; p != nil {
+				if (p.Manual != nil) == (p.DurationSeconds != nil) || (p.Manual != nil && !*p.Manual) || (p.DurationSeconds != nil && *p.DurationSeconds < 0) {
+					return fmt.Errorf("pause requires exactly manual:true or non-negative durationSeconds")
+				}
+			}
+		}
+	case RolloutTypeBlueGreen:
+		b := s.BlueGreen
+		if b == nil || s.Canary != nil {
+			return fmt.Errorf("blueGreen requires only blueGreen")
+		}
+		if len(b.ActiveService) == 0 || len(validation.IsDNS1035Label(b.ActiveService)) > 0 || (b.PreviewService != "" && (len(validation.IsDNS1035Label(b.PreviewService)) > 0 || b.PreviewService == b.ActiveService)) {
+			return fmt.Errorf("blueGreen requires valid, distinct service names")
+		}
+		if b.PromotionPolicy != PromotionAutomatic && b.PromotionPolicy != PromotionManual {
+			return fmt.Errorf("promotionPolicy must be Automatic or Manual")
+		}
+		if b.ScaleDownDelaySeconds != nil && *b.ScaleDownDelaySeconds < 0 {
+			return fmt.Errorf("scaleDownDelaySeconds must be non-negative")
+		}
+		if s.Provider == RolloutProviderKruise && (b.PreviewService != "" || b.ScaleDownDelaySeconds != nil) {
+			return fmt.Errorf("kruise cannot map previewService or scaleDownDelaySeconds; omit them or use Kumquat")
+		}
+	default:
+		return fmt.Errorf("type must be Canary or BlueGreen")
+	}
+	if p := s.ProviderConfig; p != nil {
+		if s.Provider != RolloutProviderKruise || p.Kruise == nil {
+			return fmt.Errorf("providerConfig requires matching kruise configuration")
+		}
+		branch := "canary"
+		if s.Type == RolloutTypeBlueGreen {
+			branch = "blueGreen"
+		}
+		prefix := "/spec/strategy/" + branch + "/"
+		for _, patch := range p.Kruise.Patches {
+			if !strings.HasPrefix(patch.Path, prefix) {
+				return fmt.Errorf("patch path must be under %s", prefix)
+			}
+			part := strings.Split(strings.TrimPrefix(patch.Path, prefix), "/")[0]
+			if part == "" || part == "steps" || part == "paused" {
+				return fmt.Errorf("patch may not change adapter-managed steps or paused")
+			}
+			switch patch.Op {
+			case "add", "replace", "test":
+				if patch.Value == nil || !json.Valid(patch.Value.Raw) {
+					return fmt.Errorf("%s patch requires valid value", patch.Op)
+				}
+			case "remove":
+				if patch.Value != nil {
+					return fmt.Errorf("remove patch has no value")
+				}
+			default:
+				return fmt.Errorf("unsupported patch operation %q", patch.Op)
 			}
 		}
 	}
-	for i := 1; i < len(b.Steps); i++ {
-		previous, current := b.Steps[i-1].Replicas, b.Steps[i].Replicas
-		if previous.Type != current.Type {
-			continue
-		}
-		before, _ := intstr.GetScaledValueFromIntOrPercent(previous, 100, true)
-		after, _ := intstr.GetScaledValueFromIntOrPercent(current, 100, true)
-		if after < before {
-			return fmt.Errorf("blueGreen.steps[%d].replicas must not decrease from the preceding comparable step", i)
-		}
+	return nil
+}
+func (s *RolloutStrategy) ValidateTargets(topology []ClusterTopology) error {
+	if s == nil || s.ClusterOrder == nil || s.ClusterOrder.Mode != ClusterOrderSequential {
+		return nil
 	}
-	if len(b.TrafficRoutings) > 1 {
-		return fmt.Errorf("Kruise supports at most one BlueGreen trafficRouting")
+	seen := map[string]bool{}
+	for _, t := range topology {
+		if seen[t.Name] {
+			return fmt.Errorf("duplicate Placement target %s", t.Name)
+		}
+		seen[t.Name] = true
 	}
-	for _, routing := range b.TrafficRoutings {
-		if routing.Service == "" || (routing.Ingress == nil && routing.Gateway == nil && len(routing.CustomNetworkRefs) == 0) {
-			return fmt.Errorf("blueGreen.trafficRoutings requires service and ingress, gateway or customNetworkRefs")
-		}
-		if routing.GracePeriodSeconds != nil && *routing.GracePeriodSeconds < 0 {
-			return fmt.Errorf("blueGreen gracePeriodSeconds cannot be negative")
-		}
-		if routing.Ingress != nil && routing.Ingress.Name == "" {
-			return fmt.Errorf("blueGreen ingress name is required")
-		}
-		if routing.Gateway != nil && (routing.Gateway.HTTPRouteName == nil || *routing.Gateway.HTTPRouteName == "") {
-			return fmt.Errorf("blueGreen gateway httpRouteName is required")
+	if len(seen) != len(s.ClusterOrder.Clusters) {
+		return fmt.Errorf("sequential clusters must contain every Placement target exactly once")
+	}
+	for _, c := range s.ClusterOrder.Clusters {
+		if !seen[c] {
+			return fmt.Errorf("unknown Sequential target %s", c)
 		}
 	}
 	return nil
 }
 
-// ABTestStrategy defines the configuration for A/B testing
-type ABTestStrategy struct {
-	// BaselineCluster specifies the cluster that serves the baseline version
-	BaselineCluster string `json:"baselineCluster"`
-
-	// CandidateClusters specifies the clusters that serve the candidate version
-	CandidateClusters []string `json:"candidateClusters"`
-
-	// TrafficSplit specifies the percentage of traffic to route to candidate clusters
-	// +kubebuilder:validation:Minimum=0
-	// +kubebuilder:validation:Maximum=100
-	TrafficSplit int32 `json:"trafficSplit"`
-}
-
-// ClusterOrder defines the order of cluster updates during rollout
-type ClusterOrder struct {
-	// Type specifies the ordering type (Sequential or Parallel)
-	Type ClusterOrderType `json:"type"`
-
-	// Clusters specifies the explicit order of clusters for sequential rollout
-	// Only used when Type is Sequential
-	// +optional
-	Clusters []string `json:"clusters,omitempty"`
-}
-
-// TrafficRouting defines how traffic is routed to different versions
-type TrafficRouting struct {
-	// Istio specifies Istio traffic routing configuration
-	// +optional
-	Istio *IstioTrafficRouting `json:"istio,omitempty"`
-
-	// Nginx specifies NGINX Ingress traffic routing configuration
-	// +optional
-	Nginx *NginxTrafficRouting `json:"nginx,omitempty"`
-}
-
-// IstioTrafficRouting defines Istio traffic routing configuration
-type IstioTrafficRouting struct {
-	// VirtualService specifies the VirtualService name
-	VirtualService string `json:"virtualService"`
-
-	// DestinationRule specifies the DestinationRule name
-	// +optional
-	DestinationRule string `json:"destinationRule,omitempty"`
-}
-
-// NginxTrafficRouting defines NGINX Ingress traffic routing configuration
-type NginxTrafficRouting struct {
-	// AnnotationPrefix specifies the NGINX annotation prefix
-	// +optional
-	AnnotationPrefix string `json:"annotationPrefix,omitempty"`
-
-	// Ingress specifies the Ingress resource name
-	Ingress string `json:"ingress"`
-}
-
-// RolloutPause defines how to pause a rollout
-type RolloutPause struct {
-	// Duration specifies the duration of the pause in seconds
-	// +optional
-	Duration *int32 `json:"duration,omitempty"`
-}
-
-// RolloutStatusPhase defines the phase of a rollout
 type RolloutStatusPhase string
 
 const (
-	// RolloutPhaseInitial indicates the rollout is in initial state
-	RolloutPhaseInitial RolloutStatusPhase = "Initial"
-	// RolloutPhaseProgressing indicates the rollout is in progress
+	RolloutPhasePending     RolloutStatusPhase = "Pending"
+	RolloutPhaseInitial     RolloutStatusPhase = "Initial"
 	RolloutPhaseProgressing RolloutStatusPhase = "Progressing"
-	// RolloutPhasePaused indicates the rollout is paused
-	RolloutPhasePaused RolloutStatusPhase = "Paused"
-	// RolloutPhaseSucceeded indicates the rollout has succeeded
-	RolloutPhaseSucceeded RolloutStatusPhase = "Succeeded"
-	// RolloutPhaseFailed indicates the rollout has failed
-	RolloutPhaseFailed RolloutStatusPhase = "Failed"
+	RolloutPhasePaused      RolloutStatusPhase = "Paused"
+	RolloutPhaseSucceeded   RolloutStatusPhase = "Succeeded"
+	RolloutPhaseFailed      RolloutStatusPhase = "Failed"
 )
 
-// RolloutStatus describes the status of a rollout in a cluster
 type RolloutStatus struct {
-	// Phase is the current phase of the rollout
 	Phase RolloutStatusPhase `json:"phase"`
-
-	// CurrentStep is the current step index (0-indexed)
 	// +optional
 	CurrentStep int32 `json:"currentStep,omitempty"`
-
-	// CurrentStepWeight is the weight percentage of the current step
 	// +optional
-	CurrentStepWeight int32 `json:"currentStepWeight,omitempty"`
-
-	// StableReplicas is the number of stable replicas
+	CandidateReplicas int32 `json:"candidateReplicas,omitempty"`
 	// +optional
 	StableReplicas int32 `json:"stableReplicas,omitempty"`
-
-	// CanaryReplicas is the number of canary replicas
-	// +optional
-	CanaryReplicas int32 `json:"canaryReplicas,omitempty"`
-
-	// UpdatedReplicas is the number of updated replicas
 	// +optional
 	UpdatedReplicas int32 `json:"updatedReplicas,omitempty"`
-
-	// ReadyReplicas is the number of ready replicas
 	// +optional
 	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
-
-	// Message provides details about the current state
 	// +optional
 	Message string `json:"message,omitempty"`
-
-	// LastUpdateTime is the last time the status was updated
 	// +optional
 	LastUpdateTime metav1.Time `json:"lastUpdateTime,omitempty"`
 }

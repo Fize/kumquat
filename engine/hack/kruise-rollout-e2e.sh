@@ -19,6 +19,13 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 HUB_CLUSTER=kumquat-hub
 EDGE_CLUSTER_1=kumquat-edge-1
 EDGE_CLUSTER_2=kumquat-edge-2
+CONFIG_DIRECTORY="${KUMQUAT_KRUISE_E2E_CONFIG_DIR:-/tmp/kumquat-kruise-rollout-e2e}"
+HUB_KUBECONFIG="${CONFIG_DIRECTORY}/hub.yaml"
+EDGE_1_KUBECONFIG="${CONFIG_DIRECTORY}/edge-1.yaml"
+EDGE_2_KUBECONFIG="${CONFIG_DIRECTORY}/edge-2.yaml"
+OPENKRUISE_VERSION="${KUMQUAT_E2E_OPENKRUISE_VERSION:-1.9.1}"
+HELM_REPOSITORY_CACHE="${CONFIG_DIRECTORY}/helm-cache"
+HELM_REPOSITORY_CONFIG="${CONFIG_DIRECTORY}/helm-repositories.yaml"
 
 # Colors for output
 RED='\033[0;31m'
@@ -60,8 +67,62 @@ check_prerequisites() {
         log_error "go is not installed. Please install it: https://golang.org/doc/install"
         exit 1
     fi
+
+    if ! command -v helm &> /dev/null; then
+        log_error "helm is not installed. It is required to exercise the real Kruise addon flow."
+        exit 1
+    fi
     
     log_info "All prerequisites are met."
+}
+
+export_kubeconfigs() {
+    mkdir -p "${CONFIG_DIRECTORY}"
+    kind export kubeconfig --name "${HUB_CLUSTER}" --kubeconfig "${HUB_KUBECONFIG}"
+    kind export kubeconfig --name "${EDGE_CLUSTER_1}" --kubeconfig "${EDGE_1_KUBECONFIG}"
+    kind export kubeconfig --name "${EDGE_CLUSTER_2}" --kubeconfig "${EDGE_2_KUBECONFIG}"
+}
+
+install_openkruise() {
+    mkdir -p "${HELM_REPOSITORY_CACHE}"
+    helm repo add openkruise https://openkruise.github.io/charts --force-update \
+        --repository-cache "${HELM_REPOSITORY_CACHE}" \
+        --repository-config "${HELM_REPOSITORY_CONFIG}"
+    for kubeconfig in "${EDGE_1_KUBECONFIG}" "${EDGE_2_KUBECONFIG}"; do
+        # A previously interrupted uninstall can leave admission webhooks behind
+        # after their backing Service has disappeared. Those webhooks reject the
+        # controller Pods needed to repair the installation, so remove only the
+        # stale OpenKruise core admission objects before retrying Helm.
+        if ! kubectl --kubeconfig "${kubeconfig}" -n kruise-system get endpoints kruise-webhook-service \
+                -o jsonpath='{.subsets[0].addresses[0].ip}' 2>/dev/null | grep -q .; then
+            helm uninstall kruise \
+                --namespace kruise-system \
+                --no-hooks --timeout 30s \
+                --kubeconfig "${kubeconfig}" >/dev/null 2>&1 || true
+            if kubectl --kubeconfig "${kubeconfig}" get namespace kruise-daemon-config >/dev/null 2>&1; then
+                kubectl --kubeconfig "${kubeconfig}" wait --for=delete \
+                    namespace/kruise-daemon-config --timeout=60s
+            fi
+            kubectl --kubeconfig "${kubeconfig}" delete \
+                mutatingwebhookconfiguration kruise-mutating-webhook-configuration \
+                validatingwebhookconfiguration kruise-validating-webhook-configuration \
+                --ignore-not-found
+        fi
+        kubectl --kubeconfig "${kubeconfig}" create namespace kruise-system --dry-run=client -o yaml | \
+            kubectl --kubeconfig "${kubeconfig}" apply -f -
+        kubectl --kubeconfig "${kubeconfig}" label namespace kruise-system \
+            control-plane=openkruise --overwrite
+        helm upgrade --install kruise openkruise/kruise \
+                --version "${OPENKRUISE_VERSION}" \
+                --namespace kruise-system \
+                --set installation.createNamespace=false \
+                --repository-cache "${HELM_REPOSITORY_CACHE}" \
+                --repository-config "${HELM_REPOSITORY_CONFIG}" \
+                --kubeconfig "${kubeconfig}" \
+                --wait --timeout 5m
+        kubectl --kubeconfig "${kubeconfig}" wait --for=condition=Established \
+            crd/clonesets.apps.kruise.io crd/statefulsets.apps.kruise.io --timeout=120s
+    done
 }
 
 create_hub_config() {
@@ -117,11 +178,16 @@ create() {
         kind create cluster --config /tmp/${EDGE_CLUSTER_2}-kind.yaml
     fi
     
+    export_kubeconfigs
+
     # Wait for all clusters to be ready
     log_info "Waiting for all clusters to be ready..."
     for cluster in ${HUB_CLUSTER} ${EDGE_CLUSTER_1} ${EDGE_CLUSTER_2}; do
         kubectl --context "kind-${cluster}" wait --for=condition=Ready nodes --all --timeout=120s
     done
+
+    log_step "Installing OpenKruise ${OPENKRUISE_VERSION} workload controllers on Edge clusters..."
+    install_openkruise
     
     # Apply CRDs to Hub cluster
     log_step "Applying CRDs to Hub cluster..."
@@ -131,22 +197,12 @@ create() {
     log_info "Waiting for CRDs to be established..."
     kubectl --context "kind-${HUB_CLUSTER}" wait --for=condition=Established crd/applications.apps.kumquat.io --timeout=60s || true
     kubectl --context "kind-${HUB_CLUSTER}" wait --for=condition=Established crd/managedclusters.storage.kumquat.io --timeout=60s || true
-    kubectl --context "kind-${HUB_CLUSTER}" wait --for=condition=Established crd/rollouts.rollouts.kruise.io --timeout=60s || true
     
     # Create kumquat-system namespace on all clusters
     log_info "Creating kumquat-system namespace on all clusters..."
     for cluster in ${HUB_CLUSTER} ${EDGE_CLUSTER_1} ${EDGE_CLUSTER_2}; do
         kubectl --context "kind-${cluster}" create namespace kumquat-system --dry-run=client -o yaml | \
             kubectl --context "kind-${cluster}" apply -f -
-    done
-    
-    # Install kruise-rollout CRDs on Edge clusters (for testing without full helm install)
-    log_step "Installing kruise-rollout CRDs on Edge clusters..."
-    for cluster in ${EDGE_CLUSTER_1} ${EDGE_CLUSTER_2}; do
-        # Install OpenKruise CRDs (simplified for e2e testing)
-        log_info "Installing kruise-rollout CRDs on ${cluster}..."
-        kubectl --context "kind-${cluster}" apply -f https://raw.githubusercontent.com/openkruise/kruise-rollout/master/config/crd/bases/rollouts.kruise.io_rollouts.yaml 2>/dev/null || \
-            log_warn "Failed to install kruise-rollout CRDs on ${cluster} (may already exist)"
     done
     
     log_info ""
@@ -158,8 +214,9 @@ create() {
     log_info "Edge Cluster 2: kind-${EDGE_CLUSTER_2}"
     log_info ""
     log_info "To run tests:"
-    log_info "  export KUBECONFIG=\"${HOME}/.kube/config\""
-    log_info "  kubectl config use-context kind-${HUB_CLUSTER}"
+    log_info "  export KUBECONFIG=\"${HUB_KUBECONFIG}\""
+    log_info "  export KUMQUAT_E2E_EDGE_1_KUBECONFIG=\"${EDGE_1_KUBECONFIG}\""
+    log_info "  export KUMQUAT_E2E_EDGE_2_KUBECONFIG=\"${EDGE_2_KUBECONFIG}\""
     log_info "  go test -v -tags=e2e ./test/e2e/... -run TestKruiseRolloutE2E -timeout=30m"
     log_info ""
 }
@@ -175,6 +232,8 @@ delete() {
             log_warn "Cluster ${cluster} does not exist."
         fi
     done
+
+    rm -rf "${CONFIG_DIRECTORY}"
     
     log_info "All clusters deleted."
 }
@@ -182,16 +241,17 @@ delete() {
 test_run() {
     log_step "Running kruise-rollout E2E tests..."
     
-    # Ensure we're using the hub cluster context
-    kubectl config use-context "kind-${HUB_CLUSTER}" 2>/dev/null || {
-        log_error "Failed to switch to kind-${HUB_CLUSTER} context. Did you run 'create' first?"
-        exit 1
-    }
+    export_kubeconfigs
+
+    log_step "Ensuring OpenKruise ${OPENKRUISE_VERSION} workload controllers are ready..."
+    install_openkruise
     
     cd "${PROJECT_ROOT}"
     
     # Export KUBECONFIG for the tests
-    export KUBECONFIG="${HOME}/.kube/config"
+    export KUBECONFIG="${HUB_KUBECONFIG}"
+    export KUMQUAT_E2E_EDGE_1_KUBECONFIG="${EDGE_1_KUBECONFIG}"
+    export KUMQUAT_E2E_EDGE_2_KUBECONFIG="${EDGE_2_KUBECONFIG}"
     
     # Run kruise-rollout specific tests
     log_info "Running kruise-rollout E2E tests..."
@@ -203,14 +263,12 @@ test_run() {
 quick_test() {
     log_step "Running quick kruise-rollout verification..."
     
-    # Ensure we're using the hub cluster context
-    kubectl config use-context "kind-${HUB_CLUSTER}" 2>/dev/null || {
-        log_error "Failed to switch to kind-${HUB_CLUSTER} context. Did you run 'create' first?"
-        exit 1
-    }
+    export_kubeconfigs
     
     cd "${PROJECT_ROOT}"
-    export KUBECONFIG="${HOME}/.kube/config"
+    export KUBECONFIG="${HUB_KUBECONFIG}"
+    export KUMQUAT_E2E_EDGE_1_KUBECONFIG="${EDGE_1_KUBECONFIG}"
+    export KUMQUAT_E2E_EDGE_2_KUBECONFIG="${EDGE_2_KUBECONFIG}"
     
     # Run a single quick test
     log_info "Running quick kruise-rollout addon install test..."

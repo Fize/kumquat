@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/fize/kumquat/engine/internal/addon"
+	storage "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	"github.com/fize/kumquat/engine/pkg/helm"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -33,6 +34,36 @@ func (c *ManagerController) getHelmClient(namespace string) (helm.HelmClient, er
 }
 
 func (c *ManagerController) Reconcile(ctx context.Context, config addon.AddonConfig) error {
+	if config.ClusterName != "" && config.Client != nil {
+		reader := config.APIReader
+		if reader == nil {
+			reader = config.Client
+		}
+		var cluster storage.ManagedCluster
+		if err := reader.Get(ctx, client.ObjectKey{Name: config.ClusterName}, &cluster); err != nil {
+			return err
+		}
+		if cluster.Spec.ConnectionMode == storage.ClusterConnectionModeEdge {
+			// Only Hub-mode consumers own the manager release. Inspect current
+			// cluster state and namespace ownership on every retry, not memory.
+			var clusters storage.ManagedClusterList
+			if err := reader.List(ctx, &clusters); err != nil {
+				return fmt.Errorf("list Hub provider consumers: %w", err)
+			}
+			for _, other := range clusters.Items {
+				if other.Spec.ConnectionMode != storage.ClusterConnectionModeHub {
+					continue
+				}
+				for _, a := range other.Spec.Addons {
+					if a.Name == AddonName && a.Enabled {
+						return nil
+					}
+				}
+			}
+			return c.Cleanup(ctx, config)
+		}
+	}
+
 	if err := addon.EnsureOwnedNamespace(ctx, config, DefaultReleaseName, DefaultNamespace); err != nil {
 		return err
 	}

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/fize/kumquat/engine/internal/addon"
+	storage "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	"github.com/fize/kumquat/engine/pkg/helm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -182,10 +183,8 @@ func TestManagerController_Reconcile(t *testing.T) {
 	controller := &ManagerController{}
 	controller.SetHelmClient(mockClient)
 
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
 	config := addon.AddonConfig{
-		Client:      fake.NewClientBuilder().WithScheme(scheme).Build(),
+		Client:      testAddonClient(t),
 		ClusterName: "test-cluster",
 		Config:      map[string]string{},
 	}
@@ -200,10 +199,8 @@ func TestAgentController_Reconcile(t *testing.T) {
 	controller := &AgentController{}
 	controller.SetHelmClient(mockClient)
 
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
 	config := addon.AddonConfig{
-		Client:      fake.NewClientBuilder().WithScheme(scheme).Build(),
+		Client:      testAddonClient(t),
 		ClusterName: "test-cluster",
 		Config: map[string]string{
 			ConfigChartRepoURL: "https://github.com/openkruise/charts/releases/download",
@@ -223,10 +220,8 @@ func TestAgentController_Reconcile_Defaults(t *testing.T) {
 	controller := &AgentController{}
 	controller.SetHelmClient(mockClient)
 
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
 	config := addon.AddonConfig{
-		Client:      fake.NewClientBuilder().WithScheme(scheme).Build(),
+		Client:      testAddonClient(t),
 		ClusterName: "test-cluster",
 		Config:      map[string]string{},
 	}
@@ -429,6 +424,65 @@ func TestMergeValues(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := mergeValues(tt.dst, tt.src)
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestManagerDoesNotInstallProviderForEdgeOnly(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, storage.AddToScheme(scheme))
+	cluster := &storage.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: storage.ManagedClusterSpec{ConnectionMode: storage.ClusterConnectionModeEdge}}
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
+	hc := &mockHelmClient{}
+	c := &ManagerController{}
+	c.SetHelmClient(hc)
+	require.NoError(t, c.Reconcile(context.Background(), addon.AddonConfig{ClusterName: "edge", Client: reader, APIReader: reader}))
+	require.False(t, hc.installOrUpgradeCalled, "Edge execution provider must not be installed on the management-only Hub")
+}
+
+func testAddonClient(t *testing.T) client.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, storage.AddToScheme(scheme))
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(&storage.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "test-cluster"}, Spec: storage.ManagedClusterSpec{ConnectionMode: storage.ClusterConnectionModeHub}}).Build()
+}
+
+func TestManagerHubToEdgeTransitionPreservesSharedOwnerAndRetries(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprint(shared), func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+			require.NoError(t, storage.AddToScheme(scheme))
+			edge := &storage.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "changed"}, Spec: storage.ManagedClusterSpec{ConnectionMode: storage.ClusterConnectionModeEdge}}
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: DefaultNamespace, Annotations: map[string]string{addon.OwnershipKey: DefaultReleaseName}, Finalizers: []string{"test/hold"}}}
+			objects := []client.Object{edge, ns}
+			if shared {
+				hub := &storage.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "other-hub"}, Spec: storage.ManagedClusterSpec{ConnectionMode: storage.ClusterConnectionModeHub, Addons: []storage.ClusterAddon{{Name: AddonName, Enabled: true}}}}
+				objects = append(objects, hub)
+			}
+			cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+			hc := &mockHelmClient{}
+			cfg := addon.AddonConfig{Client: cli, APIReader: cli, ClusterName: edge.Name}
+			manager := &ManagerController{}
+			manager.SetHelmClient(hc)
+			err := manager.Reconcile(context.Background(), cfg)
+			if shared {
+				require.NoError(t, err)
+				require.Empty(t, hc.uninstallCalls)
+				return
+			}
+			require.ErrorContains(t, err, "pending")
+			require.Equal(t, []string{DefaultReleaseName}, hc.uninstallCalls)
+			require.NoError(t, cli.Get(context.Background(), client.ObjectKeyFromObject(ns), ns))
+			ns.Finalizers = nil
+			require.NoError(t, cli.Update(context.Background(), ns))
+			fresh := &ManagerController{}
+			fresh.SetHelmClient(hc)
+			require.NoError(t, fresh.Reconcile(context.Background(), cfg))
+			require.False(t, hc.installOrUpgradeCalled)
+			require.True(t, apierrors.IsNotFound(cli.Get(context.Background(), client.ObjectKeyFromObject(ns), &corev1.Namespace{})))
 		})
 	}
 }

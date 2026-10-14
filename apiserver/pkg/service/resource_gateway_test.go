@@ -600,62 +600,6 @@ func requireNoError(t *testing.T, err error) {
 	}
 }
 
-func TestGatewayRejectsLegacyAndUnsupportedBlueGreenBeforePersistence(t *testing.T) {
-	desired := dto.DesiredState{Application: &dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"}}}
-	for _, raw := range []string{
-		`{"type":"BlueGreen","blueGreen":{"autoPromotionEnabled":false,"steps":[{"replicas":"100%"}]}}`,
-		`{"type":"BlueGreen","blueGreen":{"scaleDownDelaySeconds":0,"steps":[{"replicas":"100%"}]}}`,
-		`{"type":"BlueGreen","blueGreen":{"AutoPromotionEnabled":false,"steps":[{"replicas":"100%"}]}}`,
-		`{"type":"BlueGreen","blueGreen":{"ScaleDownDelaySeconds":0,"steps":[{"replicas":"100%"}]}}`,
-		`{"type":"BlueGreen","blueGreen":{"aUtOpRoMoTiOnEnAbLeD":false,"steps":[{"replicas":"100%"}]}}`,
-		`{"type":"BlueGreen","blueGreen":{"steps":[{"replicas":"80%"},{"replicas":"20%"}]}}`,
-		`{"type":"BlueGreen","blueGreen":{"steps":[{"replicas":8},{"replicas":2}]}}`,
-	} {
-		desired.Application.RolloutStrategy = json.RawMessage(raw)
-		if err := validateDesired(model.ResourceApplication, desired, false); err == nil {
-			t.Fatal("legacy input accepted")
-		}
-	}
-	desired.Application.RolloutStrategy = json.RawMessage(`{"type":"BlueGreen","blueGreen":{"steps":[{"replicas":"100%"}]}}`)
-	if err := validateDesired(model.ResourceApplication, desired, false); err != nil {
-		t.Fatal(err)
-	}
-	desired.Application.Workload.Kind = "StatefulSet"
-	if err := validateDesired(model.ResourceApplication, desired, false); err == nil {
-		t.Fatal("unsupported native StatefulSet accepted")
-	}
-}
-
-func TestGatewayLegacyBlueGreenCreatesNoDatabaseOrOutboxState(t *testing.T) {
-	db := resourceDB(t)
-	gateway := NewResourceGateway(db, nil)
-	for _, tc := range []struct{ fragment, expected string }{
-		{`"scaleDownDelaySeconds":0`, "scaleDownDelaySeconds"},
-		{`"ScaleDownDelaySeconds":0`, "ScaleDownDelaySeconds"},
-		{`"AutoPromotionEnabled":false`, "AutoPromotionEnabled"},
-		{`"aUtOpRoMoTiOnEnAbLeD":false`, "aUtOpRoMoTiOnEnAbLeD"},
-	} {
-		desired := dto.DesiredState{Application: &dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"}, RolloutStrategy: json.RawMessage(`{"type":"BlueGreen","blueGreen":{"steps":[{"replicas":"100%"}],` + tc.fragment + `}}`)}}
-		_, err := gateway.Create(context.Background(), model.ResourceApplication, ResourceInput{Name: "invalid-native-bg", Desired: desired}, "invalid-native-bg")
-		if err == nil || !strings.Contains(err.Error(), tc.expected) {
-			t.Fatalf("unexpected rejection: %v", err)
-		}
-	}
-	for _, steps := range []string{`[{"replicas":"80%"},{"replicas":"20%"}]`, `[{"replicas":8},{"replicas":2}]`, `[{"replicas":"80%"},{"replicas":8},{"replicas":"20%"},{"replicas":"80%"},{"replicas":"20%"}]`} {
-		desired := dto.DesiredState{Application: &dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"}, RolloutStrategy: json.RawMessage(`{"type":"BlueGreen","blueGreen":{"steps":` + steps + `}}`)}}
-		_, err := gateway.Create(context.Background(), model.ResourceApplication, ResourceInput{Name: "descending-native-bg", Desired: desired}, "descending-native-bg")
-		if err == nil || !strings.Contains(err.Error(), "must not decrease") {
-			t.Fatalf("unexpected ordering rejection: %v", err)
-		}
-	}
-	for _, table := range []interface{}{&model.ResourceRecord{}, &model.Operation{}, &model.OutboxEvent{}} {
-		var count int64
-		requireNoError(t, db.Model(table).Count(&count).Error)
-		if count != 0 {
-			t.Fatalf("invalid BlueGreen left %T rows: %d", table, count)
-		}
-	}
-}
 func TestResourceGatewayReadyDuringInitialSweep(t *testing.T) {
 	db := resourceDB(t)
 	scheme := runtime.NewScheme()
@@ -899,5 +843,16 @@ func TestResourceGatewayReadinessDependenciesRemainRequired(t *testing.T) {
 	}
 	if err := NewResourceGateway(db, nil).Ready(context.Background()); err == nil {
 		t.Fatal("missing Kubernetes client must remain unready")
+	}
+}
+
+func TestGatewayRejectsUnsupportedRolloutBeforePersistence(t *testing.T) {
+	// A nil DB deliberately proves this invalid input never reaches DB/outbox code.
+	g := NewResourceGateway(nil, nil)
+	for _, raw := range []string{`{"provider":"Kruise","type":"Canary","canary":{"steps":[{"weight":20}]}}`, `{"provider":"Kumquat","type":"Canary","canary":{"steps":[{"replicas":1}]}}`, `{"provider":"Kruise","type":"BlueGreen","blueGreen":{"activeService":"active","promotionPolicy":"Automatic","previewService":"preview"}}`} {
+		_, err := g.Create(context.Background(), model.ResourceApplication, ResourceInput{Name: "bad", Desired: dto.DesiredState{Application: &dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "StatefulSet"}, Template: dto.PodTemplate{Containers: []dto.Container{{Name: "app", Image: "nginx"}}}, RolloutStrategy: json.RawMessage(raw)}}}, "invalid-rollout")
+		if err == nil {
+			t.Fatalf("invalid rollout persisted: %s", raw)
+		}
 	}
 }

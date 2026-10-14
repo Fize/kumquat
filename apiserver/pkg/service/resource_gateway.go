@@ -1210,14 +1210,8 @@ func validateDesired(kind string, in dto.DesiredState, optional bool) error {
 		if in.Application == nil || in.Workspace != nil {
 			return errors.New("desired.application is required and must be the only desired state")
 		}
-		if len(in.Application.RolloutStrategy) > 0 {
-			var strategy appsv1alpha1.RolloutStrategy
-			if err := json.Unmarshal(in.Application.RolloutStrategy, &strategy); err != nil {
-				return fmt.Errorf("rolloutStrategy: %w", err)
-			}
-			if err := strategy.Validate(appsv1alpha1.WorkloadGVK{APIVersion: in.Application.Workload.APIVersion, Kind: in.Application.Workload.Kind}); err != nil {
-				return fmt.Errorf("rolloutStrategy: %w", err)
-			}
+		if _, err := applicationSpec(*in.Application); err != nil {
+			return err
 		}
 		for _, container := range in.Application.Template.Containers {
 			if err := validateEnvironment(container.Env); err != nil {

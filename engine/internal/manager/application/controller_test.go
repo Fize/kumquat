@@ -17,11 +17,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/rest"
@@ -47,7 +45,7 @@ func TestConfigureJobDefaultsRestartPolicy(t *testing.T) {
 	spec := appsv1alpha1.ApplicationSpec{Template: toRaw(&corev1.PodTemplateSpec{
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}},
 	})}
-	require.NoError(t, (&ApplicationReconciler{}).configureWorkload(u, spec, 0))
+	require.NoError(t, (&ApplicationReconciler{RolloutCoordinator: newTestCoordinator(nil)}).configureWorkload(u, spec, 0))
 	policy, found, err := unstructured.NestedString(u.Object, "spec", "template", "spec", "restartPolicy")
 	require.NoError(t, err)
 	require.True(t, found)
@@ -60,7 +58,7 @@ func TestConfigureCronJobDefaultsRestartPolicy(t *testing.T) {
 	spec := appsv1alpha1.ApplicationSpec{Template: toRaw(&corev1.PodTemplateSpec{
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}},
 	})}
-	require.NoError(t, (&ApplicationReconciler{}).configureWorkload(u, spec, 0))
+	require.NoError(t, (&ApplicationReconciler{RolloutCoordinator: newTestCoordinator(nil)}).configureWorkload(u, spec, 0))
 	policy, found, err := unstructured.NestedString(u.Object, "spec", "jobTemplate", "spec", "template", "spec", "restartPolicy")
 	require.NoError(t, err)
 	require.True(t, found)
@@ -84,7 +82,7 @@ func TestReconcileBatchRejectsAlwaysRestartPolicy(t *testing.T) {
 			cli := fake.NewClientBuilder().WithScheme(setupScheme()).Build()
 			hub := fake.NewClientBuilder().WithScheme(setupScheme()).WithObjects(app).
 				WithStatusSubresource(app).Build()
-			r := &ApplicationReconciler{Client: hub, Scheme: setupScheme()}
+			r := &ApplicationReconciler{Client: hub, Scheme: setupScheme(), RolloutCoordinator: newTestCoordinator(nil)}
 			err := r.reconcileWorkload(context.Background(), cli, app, &clusterv1alpha1.ManagedCluster{}, 0)
 			require.ErrorContains(t, err, kind+" pod template restartPolicy must be Never or OnFailure")
 			workload := &unstructured.Unstructured{}
@@ -102,7 +100,7 @@ func TestConfigureStatefulSetDefaultsServiceName(t *testing.T) {
 	spec := appsv1alpha1.ApplicationSpec{Template: toRaw(&corev1.PodTemplateSpec{
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}},
 	})}
-	require.NoError(t, (&ApplicationReconciler{}).configureWorkload(u, spec, 0))
+	require.NoError(t, (&ApplicationReconciler{RolloutCoordinator: newTestCoordinator(nil)}).configureWorkload(u, spec, 0))
 	serviceName, found, err := unstructured.NestedString(u.Object, "spec", "serviceName")
 	require.NoError(t, err)
 	require.True(t, found)
@@ -150,7 +148,7 @@ func TestReconcileStatefulSetPreservesLiveServiceName(t *testing.T) {
 			},
 		}).Build()
 	hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app).WithStatusSubresource(app).Build()
-	r := &ApplicationReconciler{Client: hub, Scheme: scheme}
+	r := &ApplicationReconciler{Client: hub, Scheme: scheme, RolloutCoordinator: newTestCoordinator(nil)}
 	require.NoError(t, r.reconcileWorkload(ctx, edge, app, &clusterv1alpha1.ManagedCluster{}, 0))
 	assert.Equal(t, 1, patches)
 	updated := &appsv1.StatefulSet{}
@@ -169,7 +167,7 @@ func TestConfigureWorkloadPreservesExplicitFields(t *testing.T) {
 				spec := appsv1alpha1.ApplicationSpec{Template: toRaw(&corev1.PodTemplateSpec{
 					Spec: corev1.PodSpec{RestartPolicy: policy, Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}},
 				})}
-				require.NoError(t, (&ApplicationReconciler{}).configureWorkload(u, spec, 0))
+				require.NoError(t, (&ApplicationReconciler{RolloutCoordinator: newTestCoordinator(nil)}).configureWorkload(u, spec, 0))
 				path := []string{"spec", "template", "spec", "restartPolicy"}
 				if kind == "CronJob" {
 					path = []string{"spec", "jobTemplate", "spec", "template", "spec", "restartPolicy"}
@@ -187,133 +185,18 @@ func TestConfigureWorkloadPreservesExplicitFields(t *testing.T) {
 		spec := appsv1alpha1.ApplicationSpec{Template: toRaw(&corev1.PodTemplateSpec{
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker", Image: "busybox"}}},
 		})}
-		require.NoError(t, (&ApplicationReconciler{}).configureWorkload(u, spec, 0))
+		require.NoError(t, (&ApplicationReconciler{RolloutCoordinator: newTestCoordinator(nil)}).configureWorkload(u, spec, 0))
 		actual, _, err := unstructured.NestedString(u.Object, "spec", "serviceName")
 		require.NoError(t, err)
 		assert.Equal(t, "explicit-headless", actual)
 	})
 }
 
-func TestApplicationDeletionWaitsForRolloutCleanup(t *testing.T) {
-	ctx := context.Background()
-	scheme := setupScheme()
-	app := &appsv1alpha1.Application{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "deleting-app", Namespace: "default", Finalizers: []string{ApplicationFinalizer},
-			DeletionTimestamp: &metav1.Time{Time: metav1.Now().Time},
-		},
-		Spec: appsv1alpha1.ApplicationSpec{
-			Workload:   appsv1alpha1.WorkloadGVK{APIVersion: "apps/v1", Kind: "Deployment"},
-			Resiliency: &appsv1alpha1.ResiliencyPolicy{},
-			// An older Rollout must be cleaned even without a current strategy.
-		},
-		Status: appsv1alpha1.ApplicationStatus{AppliedClusters: []string{"blocked", "allowed"}},
-	}
-	objects := []client.Object{app}
-	for _, name := range app.Status.AppliedClusters {
-		objects = append(objects, &clusterv1alpha1.ManagedCluster{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: clusterv1alpha1.ManagedClusterSpec{
-				ConnectionMode: clusterv1alpha1.ClusterConnectionModeHub,
-				APIServer:      "https://localhost:6443", SecretRef: &corev1.LocalObjectReference{Name: name},
-			},
-		}, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "kumquat-system"},
-			Data:       map[string][]byte{"token": []byte(name)},
-		})
-	}
-	hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(app).Build()
-	clients := map[string]client.Client{}
-	for _, name := range app.Status.AppliedClusters {
-		rollout := NewRolloutBuilder().BuildEmptyRollout(app)
-		if name == "blocked" {
-			rollout.SetFinalizers([]string{"rollouts.kruise.io/finalizer"})
-		}
-		clients[name] = fake.NewClientBuilder().WithScheme(scheme).WithObjects(rollout,
-			&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace}},
-			&policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace}},
-		).Build()
-	}
-	manager := cluster.NewClientManager(hub, nil, "kumquat-system")
-	manager.ClientCreator = func(config *rest.Config, _ client.Options) (client.Client, error) {
-		return clients[config.BearerToken], nil
-	}
-	r := &ApplicationReconciler{
-		Client: hub, Scheme: scheme, ClientManager: manager,
-		RolloutCoordinator: NewRolloutCoordinator(&mockClientManager{clients: clients}),
-	}
-	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)}
-	_, err := r.Reconcile(ctx, request)
-	require.ErrorContains(t, err, "still exists")
-	retained := &appsv1alpha1.Application{}
-	require.NoError(t, hub.Get(ctx, request.NamespacedName, retained))
-	assert.Contains(t, retained.Finalizers, ApplicationFinalizer)
-	for _, cli := range clients {
-		assert.True(t, errors.IsNotFound(cli.Get(ctx, request.NamespacedName, &appsv1.Deployment{})))
-		assert.True(t, errors.IsNotFound(cli.Get(ctx, request.NamespacedName, &policyv1.PodDisruptionBudget{})))
-	}
-	rollout := NewRolloutBuilder().BuildEmptyRollout(app)
-	assert.True(t, errors.IsNotFound(clients["allowed"].Get(ctx, request.NamespacedName, rollout.DeepCopy())))
-	require.NoError(t, clients["blocked"].Get(ctx, request.NamespacedName, rollout))
-	require.False(t, rollout.GetDeletionTimestamp().IsZero())
-	rollout.SetFinalizers(nil)
-	require.NoError(t, clients["blocked"].Update(ctx, rollout))
-	_, err = r.Reconcile(ctx, request)
-	require.NoError(t, err)
-	assert.True(t, errors.IsNotFound(hub.Get(ctx, request.NamespacedName, &appsv1alpha1.Application{})))
-}
-
-func TestApplicationDeletionWithoutRolloutRESTMapping(t *testing.T) {
-	ctx := context.Background()
-	scheme := setupScheme()
-	app := &appsv1alpha1.Application{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "plain-app", Namespace: "default", Finalizers: []string{ApplicationFinalizer},
-			DeletionTimestamp: &metav1.Time{Time: metav1.Now().Time},
-		},
-		Spec:   appsv1alpha1.ApplicationSpec{Workload: appsv1alpha1.WorkloadGVK{APIVersion: "apps/v1", Kind: "Deployment"}},
-		Status: appsv1alpha1.ApplicationStatus{AppliedClusters: []string{"plain-cluster"}},
-	}
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{appsv1.SchemeGroupVersion})
-	mapper.Add(appsv1.SchemeGroupVersion.WithKind("Deployment"), meta.RESTScopeNamespace)
-	edge := fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).
-		WithObjects(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace}}).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-				if obj.GetObjectKind().GroupVersionKind().Kind == "Rollout" {
-					_, err := c.RESTMapper().RESTMapping(obj.GetObjectKind().GroupVersionKind().GroupKind())
-					return err
-				}
-				return c.Delete(ctx, obj, opts...)
-			},
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if obj.GetObjectKind().GroupVersionKind().Kind == "Rollout" {
-					_, err := c.RESTMapper().RESTMapping(obj.GetObjectKind().GroupVersionKind().GroupKind())
-					return err
-				}
-				return c.Get(ctx, key, obj, opts...)
-			},
-		}).Build()
-	hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app,
-		&clusterv1alpha1.ManagedCluster{
-			ObjectMeta: metav1.ObjectMeta{Name: "plain-cluster"},
-			Spec:       clusterv1alpha1.ManagedClusterSpec{ConnectionMode: clusterv1alpha1.ClusterConnectionModeHub, APIServer: "https://localhost:6443", SecretRef: &corev1.LocalObjectReference{Name: "plain-secret"}},
-		}, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "plain-secret", Namespace: "kumquat-system"}, Data: map[string][]byte{"token": []byte("test")}},
-	).WithStatusSubresource(app).Build()
-	manager := cluster.NewClientManager(hub, nil, "kumquat-system")
-	manager.ClientCreator = func(*rest.Config, client.Options) (client.Client, error) { return edge, nil }
-	r := &ApplicationReconciler{Client: hub, Scheme: scheme, ClientManager: manager, RolloutCoordinator: NewRolloutCoordinator(manager)}
-	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)})
-	require.NoError(t, err)
-	assert.True(t, errors.IsNotFound(hub.Get(ctx, client.ObjectKeyFromObject(app), &appsv1alpha1.Application{})))
-	assert.True(t, errors.IsNotFound(edge.Get(ctx, client.ObjectKeyFromObject(app), &appsv1.Deployment{})))
-}
-
 func TestConfigureImmutablePodIdentityExcludesMutableOwnership(t *testing.T) {
 	u := &unstructured.Unstructured{}
 	u.SetKind("Deployment")
 	spec := appsv1alpha1.ApplicationSpec{Template: runtime.RawExtension{Raw: []byte(`{"metadata":{"labels":{"user":"kept","kumquat.io/module-id":"old-module","kumquat.io/project-id":"old-project"}},"spec":{"containers":[{"name":"app","image":"nginx"}]}}`)}}
-	r := &ApplicationReconciler{}
+	r := &ApplicationReconciler{RolloutCoordinator: newTestCoordinator(nil)}
 	assert.NoError(t, r.configureWorkload(u, spec, 0))
 	identity := map[string]string{kumlabels.ApplicationIDKey: "app_1", kumlabels.WorkspaceIDKey: "ws_1", kumlabels.ManagedByKey: kumlabels.ManagedByValue}
 	assert.NoError(t, configureImmutablePodIdentity(u, identity))
@@ -325,6 +208,28 @@ func TestConfigureImmutablePodIdentityExcludesMutableOwnership(t *testing.T) {
 	selector, _, err := unstructured.NestedStringMap(u.Object, "spec", "selector", "matchLabels")
 	assert.NoError(t, err)
 	assert.Equal(t, identity, selector)
+}
+
+func TestConfigureCloneSetGeneratesStableSelector(t *testing.T) {
+	u := &unstructured.Unstructured{}
+	u.SetKind("CloneSet")
+	spec := appsv1alpha1.ApplicationSpec{Template: runtime.RawExtension{Raw: []byte(`{"metadata":{"labels":{"user":"kept"}},"spec":{"containers":[{"name":"app","image":"nginx"}]}}`)}}
+	r := &ApplicationReconciler{RolloutCoordinator: newTestCoordinator(nil)}
+	require.NoError(t, r.configureWorkload(u, spec, 0))
+	identity := map[string]string{kumlabels.ApplicationIDKey: "app_1", kumlabels.WorkspaceIDKey: "ws_1", kumlabels.ManagedByKey: kumlabels.ManagedByValue}
+	require.NoError(t, configureImmutablePodIdentity(u, identity))
+
+	selector, found, err := unstructured.NestedStringMap(u.Object, "spec", "selector", "matchLabels")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, identity, selector)
+	templateLabels, found, err := unstructured.NestedStringMap(u.Object, "spec", "template", "metadata", "labels")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "kept", templateLabels["user"])
+	for key, value := range identity {
+		require.Equal(t, value, templateLabels[key])
+	}
 }
 
 func TestConfigureImmutablePodIdentityRejectsMissingStableIDs(t *testing.T) {
@@ -372,7 +277,7 @@ func TestPreserveLiveWorkloadSelectorWithFakeClient(t *testing.T) {
 	desired.SetName("app")
 	desired.SetNamespace("default")
 	spec := appsv1alpha1.ApplicationSpec{Template: toRaw(&corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}}})}
-	reconciler := &ApplicationReconciler{}
+	reconciler := &ApplicationReconciler{RolloutCoordinator: newTestCoordinator(nil)}
 	require.NoError(t, reconciler.configureWorkload(desired, spec, 0))
 	require.NoError(t, preserveLiveWorkloadSelector(context.Background(), cli, desired, false))
 	identity := map[string]string{kumlabels.ApplicationIDKey: "app_1", kumlabels.WorkspaceIDKey: "ws_1", kumlabels.ManagedByKey: kumlabels.ManagedByValue}
@@ -574,7 +479,7 @@ func TestApplicationReconciler_Reconcile_EdgeCases(t *testing.T) {
 				Client:             cl,
 				Scheme:             scheme,
 				ClientManager:      cm,
-				RolloutCoordinator: NewRolloutCoordinator(cm),
+				RolloutCoordinator: newTestCoordinator(cm),
 			}
 
 			res, err := r.Reconcile(context.Background(), ctrl.Request{
@@ -685,9 +590,10 @@ func TestApplicationReconciler_Reconcile(t *testing.T) {
 	}
 
 	r := &ApplicationReconciler{
-		Client:        cl,
-		Scheme:        scheme,
-		ClientManager: clientManager,
+		Client:             cl,
+		Scheme:             scheme,
+		ClientManager:      clientManager,
+		RolloutCoordinator: newTestCoordinator(clientManager),
 	}
 
 	// 3. Reconcile
@@ -774,9 +680,10 @@ func TestApplicationReconciler_JobWorkload(t *testing.T) {
 	}
 
 	r := &ApplicationReconciler{
-		Client:        cl,
-		Scheme:        scheme,
-		ClientManager: clientManager,
+		Client:             cl,
+		Scheme:             scheme,
+		ClientManager:      clientManager,
+		RolloutCoordinator: newTestCoordinator(clientManager),
 	}
 
 	_, err := r.Reconcile(ctx, ctrl.Request{
@@ -857,9 +764,10 @@ func TestApplicationReconciler_WithOverrides(t *testing.T) {
 	}
 
 	r := &ApplicationReconciler{
-		Client:        cl,
-		Scheme:        scheme,
-		ClientManager: clientManager,
+		Client:             cl,
+		Scheme:             scheme,
+		ClientManager:      clientManager,
+		RolloutCoordinator: newTestCoordinator(clientManager),
 	}
 
 	_, err := r.Reconcile(ctx, ctrl.Request{
@@ -931,7 +839,7 @@ func TestApplicationReconciler_PDB(t *testing.T) {
 		return edgeClient, nil
 	}
 
-	reconciler := &ApplicationReconciler{Client: hubClient, Scheme: scheme, ClientManager: clientManager}
+	reconciler := &ApplicationReconciler{Client: hubClient, Scheme: scheme, ClientManager: clientManager, RolloutCoordinator: newTestCoordinator(clientManager)}
 
 	// Create context with logger to see what's happening
 	ctx := context.Background()
@@ -955,6 +863,9 @@ func TestApplicationReconciler_PDB(t *testing.T) {
 }
 
 func ensureTestApplicationIdentity(app *appsv1alpha1.Application) {
+	if app.UID == "" {
+		app.UID = types.UID("test-" + app.Name)
+	}
 	if app.Labels == nil {
 		app.Labels = map[string]string{}
 	}
@@ -968,7 +879,7 @@ func TestApplicationReconciler_CronJobSpecs(t *testing.T) {
 	// Create a Reconciler with a fake client
 	r := &ApplicationReconciler{
 		Client: fake.NewClientBuilder().WithScheme(scheme).Build(),
-		Scheme: scheme,
+		Scheme: scheme, RolloutCoordinator: newTestCoordinator(nil),
 	}
 
 	// 1. Define the CronJob Application
@@ -1194,7 +1105,7 @@ func TestApplicationReconciler_StatefulSetGlobalOrdinals(t *testing.T) {
 	// Testing configureWorkload is cleaner for logic verification.
 	r := &ApplicationReconciler{
 		Client: fake.NewClientBuilder().WithScheme(scheme).Build(),
-		Scheme: scheme,
+		Scheme: scheme, RolloutCoordinator: newTestCoordinator(nil),
 	}
 
 	app := &appsv1alpha1.Application{
