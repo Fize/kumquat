@@ -88,13 +88,20 @@ func (s *ProjectService) GetByPublicID(ctx context.Context, id string) (*model.P
 	}
 	return &p, nil
 }
+
+// CreateWithModulePublicID creates a project in a module inside the
+// principal's scope.
 func (s *ProjectService) CreateWithModulePublicID(ctx context.Context, name, moduleID string, config model.JSONConfig) (*model.Project, error) {
 	var m model.Module
 	if err := s.db.WithContext(ctx).Where("public_id = ?", moduleID).First(&m).Error; err != nil {
 		return nil, apperr.New(apperr.CodeModuleNotFound, "")
 	}
+	if err := requireModuleInScope(ctx, s.db, principalFrom(ctx), &m.ID); err != nil {
+		return nil, err
+	}
 	return s.Create(ctx, name, m.ID, config)
 }
+
 func (s *ProjectService) UpdateByPublicID(ctx context.Context, id, name, moduleID string, config model.JSONConfig) (*model.Project, error) {
 	p, err := s.GetByPublicID(ctx, id)
 	if err != nil {
@@ -103,11 +110,18 @@ func (s *ProjectService) UpdateByPublicID(ctx context.Context, id, name, moduleI
 	if moduleID != "" && moduleID != p.Module.PublicID {
 		return nil, apperr.New(apperr.CodeConflict, "project module association is immutable")
 	}
+	if err := requireModuleInScope(ctx, s.db, principalFrom(ctx), &p.ModuleID); err != nil {
+		return nil, err
+	}
 	return s.Update(ctx, p.ID, name, config)
 }
+
 func (s *ProjectService) DeleteByPublicID(ctx context.Context, id string) error {
 	p, err := s.GetByPublicID(ctx, id)
 	if err != nil {
+		return err
+	}
+	if err := requireModuleInScope(ctx, s.db, principalFrom(ctx), &p.ModuleID); err != nil {
 		return err
 	}
 	return s.Delete(ctx, p.ID)

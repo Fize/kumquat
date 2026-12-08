@@ -53,7 +53,7 @@ func TestAuthService_ChangePassword_Success(t *testing.T) {
 	u := createTestUser(t, db, "testuser", "test@test.com", "oldpass", 1)
 
 	svc := newAuthServiceFromDB(db)
-	err := svc.ChangePassword(context.Background(), u.ID, "oldpass", "newpass")
+	err := svc.ChangePassword(context.Background(), u.PublicID, "oldpass", "newpass")
 	require.NoError(t, err)
 
 	// Verify can login with new password
@@ -65,7 +65,7 @@ func TestAuthService_ChangePassword_UserNotFound(t *testing.T) {
 	db := setupTestDBWithRoles(t)
 	svc := newAuthServiceFromDB(db)
 
-	err := svc.ChangePassword(context.Background(), 999, "old", "new")
+	err := svc.ChangePassword(context.Background(), "user_missing", "old", "new")
 	assertAppErrCode(t, err, 1001) // CodeUserNotFound
 }
 
@@ -74,24 +74,42 @@ func TestAuthService_ChangePassword_WrongOldPassword(t *testing.T) {
 	u := createTestUser(t, db, "testuser", "test@test.com", "correctpass", 1)
 
 	svc := newAuthServiceFromDB(db)
-	err := svc.ChangePassword(context.Background(), u.ID, "wrongpass", "newpass")
+	err := svc.ChangePassword(context.Background(), u.PublicID, "wrongpass", "newpass")
 	assertAppErrCode(t, err, 1003) // CodeInvalidPassword
 }
 
-func TestAuthService_GetUserByID_Success(t *testing.T) {
+func TestAuthService_GetUserByPublicID_Success(t *testing.T) {
 	db := setupTestDBWithRoles(t)
 	u := createTestUser(t, db, "testuser", "test@test.com", "pass", 1)
+	require.Regexp(t, `^user_[a-f0-9]+$`, u.PublicID)
 
 	svc := newAuthServiceFromDB(db)
-	result, err := svc.GetUserByID(context.Background(), u.ID)
+	result, err := svc.GetUserByPublicID(context.Background(), u.PublicID)
 	require.NoError(t, err)
 	assert.Equal(t, "testuser", result.Username)
 }
 
-func TestAuthService_GetUserByID_NotFound(t *testing.T) {
+func TestAuthService_GetUserByPublicID_NotFound(t *testing.T) {
 	db := setupTestDBWithRoles(t)
 	svc := newAuthServiceFromDB(db)
 
-	_, err := svc.GetUserByID(context.Background(), 999)
+	_, err := svc.GetUserByPublicID(context.Background(), "user_missing")
 	assertAppErrCode(t, err, 1001)
+}
+
+// Login responses must expose only public identifiers.
+func TestAuthService_UserResponseHasNoNumericIDs(t *testing.T) {
+	db := setupTestDBWithRoles(t)
+	createTestUser(t, db, "testuser", "test@test.com", "pass", 2)
+	svc := newAuthServiceFromDB(db)
+	_, user, err := svc.Login(context.Background(), "testuser", "pass")
+	require.NoError(t, err)
+	resp, err := svc.UserResponse(context.Background(), user)
+	require.NoError(t, err)
+	assert.Equal(t, user.PublicID, resp["id"])
+	assert.Equal(t, user.Role.PublicID, resp["roleId"])
+	assert.Regexp(t, `^role_[a-f0-9]+$`, resp["roleId"])
+	for _, key := range []string{"role_id", "module_id", "created_at"} {
+		assert.NotContains(t, resp, key)
+	}
 }

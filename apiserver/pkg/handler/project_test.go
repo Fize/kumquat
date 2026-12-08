@@ -53,7 +53,7 @@ func TestProjectController_List_Success(t *testing.T) {
 	err := db.Create(admin).Error
 	require.NoError(t, err)
 
-	token, _ := jwtSvc.GenerateToken(admin.ID, admin.Username, admin.RoleID, model.RoleAdmin)
+	token, _ := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
 
 	ctrl := NewProjectController(projectSvc, roleSvc, authMiddleware)
 	handler, err := ctrl.List()
@@ -79,12 +79,12 @@ func TestProjectController_Create_Success(t *testing.T) {
 	require.NoError(t, db.Create(admin).Error)
 	module := &model.Module{Name: "test-module"}
 	require.NoError(t, db.Create(module).Error)
-	token, err := jwtSvc.GenerateToken(admin.ID, admin.Username, admin.RoleID, model.RoleAdmin)
+	token, err := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
 	require.NoError(t, err)
 	ctrl := NewProjectController(projectSvc, roleSvc, authMiddleware)
 	handler, err := ctrl.Create()
 	require.NoError(t, err)
-	router.POST("/api/v1/projects", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
+	router.POST("/api/v1/projects", authMiddleware.Auth(), testPrincipal(db), handler)
 	body, err := json.Marshal(map[string]interface{}{"name": "test-project", "moduleId": module.PublicID})
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
@@ -103,13 +103,13 @@ func TestProjectController_Create_ValidationError(t *testing.T) {
 	err := db.Create(admin).Error
 	require.NoError(t, err)
 
-	token, _ := jwtSvc.GenerateToken(admin.ID, admin.Username, admin.RoleID, model.RoleAdmin)
+	token, _ := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
 
 	ctrl := NewProjectController(projectSvc, roleSvc, authMiddleware)
 	handler, err := ctrl.Create()
 	require.NoError(t, err)
 
-	router.POST("/api/v1/projects", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
+	router.POST("/api/v1/projects", authMiddleware.Auth(), testPrincipal(db), handler)
 
 	// Missing required field
 	body := map[string]interface{}{"name": "test-project"}
@@ -132,7 +132,7 @@ func TestProjectController_Get_NotFound(t *testing.T) {
 	err := db.Create(admin).Error
 	require.NoError(t, err)
 
-	token, _ := jwtSvc.GenerateToken(admin.ID, admin.Username, admin.RoleID, model.RoleAdmin)
+	token, _ := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
 
 	ctrl := NewProjectController(projectSvc, roleSvc, authMiddleware)
 	handler, err := ctrl.Get()
@@ -157,7 +157,7 @@ func TestProjectController_Delete_Success(t *testing.T) {
 	require.NoError(t, db.Create(module).Error)
 	project := &model.Project{Name: "test-project", ModuleID: module.ID}
 	require.NoError(t, db.Omit("config").Create(project).Error)
-	token, err := jwtSvc.GenerateToken(admin.ID, admin.Username, admin.RoleID, model.RoleAdmin)
+	token, err := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
 	require.NoError(t, err)
 	ctrl := NewProjectController(projectSvc, nil, authMiddleware)
 	handler, err := ctrl.Delete()

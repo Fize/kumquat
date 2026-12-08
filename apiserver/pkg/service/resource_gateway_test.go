@@ -58,6 +58,109 @@ func TestResourceGatewayScopesResourcesAndOperationsToActorModule(t *testing.T) 
 	}
 }
 
+func TestResourceGatewayScopesDescendantsAndExcludesSiblings(t *testing.T) {
+	db := resourceDB(t)
+	root, _ := createOwnershipFixture(t, db, "root", "root-project")
+	otherRoot, siblingProject := createOwnershipFixture(t, db, "other", "other-project")
+	child := model.Module{Name: "child", ParentID: &root.ID}
+	requireNoError(t, db.Create(&child).Error)
+	grandchild := model.Module{Name: "grandchild", ParentID: &child.ID}
+	requireNoError(t, db.Create(&grandchild).Error)
+	project := model.Project{Name: "descendant-project", ModuleID: grandchild.ID}
+	requireNoError(t, db.Omit("config").Create(&project).Error)
+	gateway := NewResourceGateway(db, nil)
+	actor := ContextWithPrincipal(context.Background(), Principal{UserID: 11, ModulePublicID: root.PublicID})
+	desired := dto.DesiredState{Workspace: &dto.WorkspaceDesired{Namespace: "descendant"}}
+	operation, err := gateway.Create(actor, model.ResourceWorkspace, ResourceInput{Name: "descendant", ProjectID: project.PublicID, Desired: desired}, "descendant-create")
+	requireNoError(t, err)
+	if _, err = gateway.Create(actor, model.ResourceWorkspace, ResourceInput{Name: "sibling", ProjectID: siblingProject.PublicID, Desired: desired}, "sibling-create"); err == nil {
+		t.Fatal("sibling project accepted")
+	}
+	adminActor := ContextWithPrincipal(context.Background(), Principal{UserID: 11, Admin: true})
+	siblingOperation, err := gateway.Create(adminActor, model.ResourceWorkspace, ResourceInput{Name: "sibling", ProjectID: siblingProject.PublicID, Desired: dto.DesiredState{Workspace: &dto.WorkspaceDesired{Namespace: "sibling"}}}, "admin-sibling-create")
+	requireNoError(t, err)
+	if _, err = gateway.Get(actor, siblingOperation.ResourceID, model.ResourceWorkspace); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("sibling get = %v", err)
+	}
+	if _, err = gateway.Operation(actor, siblingOperation.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("own sibling operation = %v", err)
+	}
+	if _, err = gateway.Get(actor, operation.ResourceID, model.ResourceWorkspace); err != nil {
+		t.Fatalf("descendant get: %v", err)
+	}
+	items, err := gateway.List(actor, model.ResourceWorkspace)
+	requireNoError(t, err)
+	if len(items) != 1 || items[0].ID != operation.ResourceID {
+		t.Fatalf("descendant list = %+v", items)
+	}
+	if _, err = gateway.Operation(actor, operation.ID); err != nil {
+		t.Fatalf("own descendant operation: %v", err)
+	}
+	// Operations follow module scope, not the submitter: a teammate in the
+	// same subtree sees them, a sibling-module actor does not.
+	otherActor := ContextWithPrincipal(context.Background(), Principal{UserID: 12, ModulePublicID: root.PublicID})
+	if _, err = gateway.Operation(otherActor, operation.ID); err != nil {
+		t.Fatalf("same-scope teammate operation: %v", err)
+	}
+	siblingActor := ContextWithPrincipal(context.Background(), Principal{UserID: 13, ModulePublicID: otherRoot.PublicID})
+	if _, err = gateway.Operation(siblingActor, operation.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("sibling actor operation = %v", err)
+	}
+	ops, total, err := gateway.ListOperations(otherActor, "", 1, 20)
+	requireNoError(t, err)
+	if total != 1 || len(ops) != 1 || ops[0].ID != operation.ID {
+		t.Fatalf("scoped operation list = %d %+v", total, ops)
+	}
+	if _, total, err = gateway.ListOperations(adminActor, "", 1, 20); err != nil || total != 2 {
+		t.Fatalf("admin operation list = %d, %v", total, err)
+	}
+	_, err = gateway.Update(actor, operation.ResourceID, model.ResourceWorkspace, ResourceInput{Desired: desired}, "descendant-update")
+	requireNoError(t, err)
+	application := dto.DesiredState{Application: &dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"}, Template: dto.PodTemplate{Containers: []dto.Container{{Name: "app", Image: "example"}}}}}
+	appOperation, err := gateway.Create(actor, model.ResourceApplication, ResourceInput{Name: "app", WorkspaceID: operation.ResourceID, Desired: application}, "descendant-app")
+	requireNoError(t, err)
+	if _, err = gateway.Get(actor, appOperation.ResourceID, model.ResourceApplication); err != nil {
+		t.Fatalf("descendant application get: %v", err)
+	}
+	if _, err = gateway.Create(actor, model.ResourceApplication, ResourceInput{Name: "sibling-app", WorkspaceID: siblingOperation.ResourceID, Desired: application}, "sibling-app"); err == nil {
+		t.Fatal("sibling workspace accepted")
+	}
+	deletableInput := ResourceInput{Name: "deletable", ProjectID: project.PublicID, Desired: dto.DesiredState{Workspace: &dto.WorkspaceDesired{Namespace: "deletable"}}}
+	deletable, err := gateway.Create(actor, model.ResourceWorkspace, deletableInput, "deletable-create")
+	requireNoError(t, err)
+	deleted, err := gateway.Delete(actor, deletable.ResourceID, model.ResourceWorkspace, "deletable-delete")
+	requireNoError(t, err)
+	replayed, err := gateway.Delete(actor, deletable.ResourceID, model.ResourceWorkspace, "deletable-delete")
+	requireNoError(t, err)
+	if replayed.ID != deleted.ID {
+		t.Fatal("authorized retry returned a different operation")
+	}
+	reboundActor := ContextWithPrincipal(context.Background(), Principal{UserID: 11, ModulePublicID: otherRoot.PublicID})
+	if _, err = gateway.Operation(reboundActor, operation.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("rebound actor retained operation access: %v", err)
+	}
+	if _, err = gateway.Create(reboundActor, model.ResourceWorkspace, deletableInput, "deletable-create"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("rebound actor create replay = %v", err)
+	}
+	// Scope follows parent IDs, rather than mutable path or stale snapshots.
+	requireNoError(t, db.Model(&model.Module{}).Where("id = ?", child.ID).Update("parent_id", otherRoot.ID).Error)
+	if _, err = gateway.Get(actor, operation.ResourceID, model.ResourceWorkspace); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("moved descendant remains visible: %v", err)
+	}
+	if _, err = gateway.Operation(actor, operation.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("moved descendant operation remains visible: %v", err)
+	}
+	if _, err = gateway.Delete(actor, operation.ResourceID, model.ResourceWorkspace, "after-move"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("moved descendant delete = %v", err)
+	}
+	if _, err = gateway.Create(actor, model.ResourceWorkspace, deletableInput, "deletable-create"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("moved descendant create replay = %v", err)
+	}
+	if _, err = gateway.Delete(actor, deletable.ResourceID, model.ResourceWorkspace, "deletable-delete"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("moved descendant delete replay = %v", err)
+	}
+}
+
 func TestResourceGatewayRepairsDeletedProjectionAndArchivesForRecreation(t *testing.T) {
 	db := resourceDB(t)
 	_, project := createOwnershipFixture(t, db, "team", "project")
@@ -854,5 +957,191 @@ func TestGatewayRejectsUnsupportedRolloutBeforePersistence(t *testing.T) {
 		if err == nil {
 			t.Fatalf("invalid rollout persisted: %s", raw)
 		}
+	}
+}
+
+func TestResourceGatewayStaleMissingSnapshotDoesNotCancelDelete(t *testing.T) {
+	for _, kind := range []string{model.ResourceWorkspace, model.ResourceApplication} {
+		t.Run(kind, func(t *testing.T) {
+			db := resourceDB(t)
+			_, project := createOwnershipFixture(t, db, "team", "project")
+			scheme := runtime.NewScheme()
+			requireNoError(t, workspacev1alpha1.AddToScheme(scheme))
+			requireNoError(t, appsv1alpha1.AddToScheme(scheme))
+			gateway := NewResourceGateway(db, fake.NewClientBuilder().WithScheme(scheme).Build())
+			ctx := context.Background()
+			workspace, err := gateway.Create(ctx, model.ResourceWorkspace, ResourceInput{Name: "workspace", ProjectID: project.PublicID, Desired: dto.DesiredState{Workspace: &dto.WorkspaceDesired{Namespace: "tenant"}}}, "create-workspace")
+			requireNoError(t, err)
+			resourceID := workspace.ResourceID
+			if kind == model.ResourceApplication {
+				requireNoError(t, gateway.ReconcileOne(ctx))
+				app, err := gateway.Create(ctx, model.ResourceApplication, ResourceInput{Name: "application", WorkspaceID: workspace.ResourceID, Desired: dto.DesiredState{Application: &dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"}, Template: dto.PodTemplate{Containers: []dto.Container{{Name: "app", Image: "nginx"}}}}}}, "create-application")
+				requireNoError(t, err)
+				resourceID = app.ResourceID
+			}
+			// SyncObserved can have read this snapshot before Delete commits, then
+			// receive Engine NotFound before the delete event is reconciled.
+			var snapshot model.ResourceRecord
+			requireNoError(t, db.First(&snapshot, "id = ?", resourceID).Error)
+			deleteOp, err := gateway.Delete(ctx, resourceID, kind, "delete-resource")
+			requireNoError(t, err)
+			requireNoError(t, gateway.markMissingAndRepair(ctx, snapshot))
+			var current model.ResourceRecord
+			requireNoError(t, db.First(&current, "id = ?", resourceID).Error)
+			if current.SyncState != "deleting" {
+				t.Fatalf("stale missing snapshot canceled accepted deletion: sync_state=%q", current.SyncState)
+			}
+			requireNoError(t, gateway.ReconcileOne(ctx)) // stale create apply is discarded
+			requireNoError(t, gateway.ReconcileOne(ctx)) // accepted delete archives missing projection
+			finished, err := gateway.Operation(ctx, deleteOp.ID)
+			requireNoError(t, err)
+			if finished.State != "succeeded" {
+				t.Fatalf("delete operation state=%q error=%q", finished.State, finished.Error)
+			}
+			if _, err := gateway.Get(ctx, resourceID, kind); !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("deleted resource remains visible: %v", err)
+			}
+		})
+	}
+}
+
+func TestResourceGatewayStaleMissingSnapshotDoesNotQueueRepairForNewRevision(t *testing.T) {
+	db := resourceDB(t)
+	_, project := createOwnershipFixture(t, db, "team", "project")
+	scheme := runtime.NewScheme()
+	requireNoError(t, workspacev1alpha1.AddToScheme(scheme))
+	gateway := NewResourceGateway(db, fake.NewClientBuilder().WithScheme(scheme).Build())
+	ctx := context.Background()
+	op, err := gateway.Create(ctx, model.ResourceWorkspace, ResourceInput{Name: "workspace", ProjectID: project.PublicID, Desired: dto.DesiredState{Workspace: &dto.WorkspaceDesired{Namespace: "before"}}}, "create-workspace")
+	requireNoError(t, err)
+	requireNoError(t, gateway.ReconcileOne(ctx))
+	var snapshot model.ResourceRecord
+	requireNoError(t, db.First(&snapshot, "id = ?", op.ResourceID).Error)
+	_, err = gateway.Update(ctx, op.ResourceID, model.ResourceWorkspace, ResourceInput{Desired: dto.DesiredState{Workspace: &dto.WorkspaceDesired{Namespace: "after"}}}, "update-workspace")
+	requireNoError(t, err)
+	requireNoError(t, gateway.ReconcileOne(ctx))
+	var before int64
+	requireNoError(t, db.Model(&model.Operation{}).Where("resource_id = ?", op.ResourceID).Count(&before).Error)
+	requireNoError(t, gateway.markMissingAndRepair(ctx, snapshot))
+	var after int64
+	requireNoError(t, db.Model(&model.Operation{}).Where("resource_id = ?", op.ResourceID).Count(&after).Error)
+	if after != before {
+		t.Fatalf("stale revision queued a repair: operations before=%d after=%d", before, after)
+	}
+	var current model.ResourceRecord
+	requireNoError(t, db.First(&current, "id = ?", op.ResourceID).Error)
+	if current.DesiredRevision != snapshot.DesiredRevision+1 || current.SyncState != "synced" {
+		t.Fatalf("stale missing snapshot changed newer revision: revision=%d sync_state=%q", current.DesiredRevision, current.SyncState)
+	}
+}
+
+func TestResourceGatewayStaleRepairSnapshotSkipsArchivedResource(t *testing.T) {
+	db := resourceDB(t)
+	_, project := createOwnershipFixture(t, db, "team", "project")
+	scheme := runtime.NewScheme()
+	requireNoError(t, workspacev1alpha1.AddToScheme(scheme))
+	gateway := NewResourceGateway(db, fake.NewClientBuilder().WithScheme(scheme).Build())
+	ctx := context.Background()
+	op, err := gateway.Create(ctx, model.ResourceWorkspace, ResourceInput{Name: "workspace", ProjectID: project.PublicID, Desired: dto.DesiredState{Workspace: &dto.WorkspaceDesired{Namespace: "tenant"}}}, "create-workspace")
+	requireNoError(t, err)
+	requireNoError(t, gateway.ReconcileOne(ctx))
+	var snapshot model.ResourceRecord
+	requireNoError(t, db.First(&snapshot, "id = ?", op.ResourceID).Error)
+	_, err = gateway.Delete(ctx, op.ResourceID, model.ResourceWorkspace, "delete-workspace")
+	requireNoError(t, err)
+	requireNoError(t, gateway.ReconcileOne(ctx))
+	var before int64
+	requireNoError(t, db.Model(&model.Operation{}).Where("resource_id = ?", op.ResourceID).Count(&before).Error)
+	requireNoError(t, gateway.enqueueRepair(ctx, snapshot))
+	var after int64
+	requireNoError(t, db.Model(&model.Operation{}).Where("resource_id = ?", op.ResourceID).Count(&after).Error)
+	if after != before {
+		t.Fatalf("archived resource queued a stale repair: operations before=%d after=%d", before, after)
+	}
+}
+
+func TestResourceGatewayTransientDeleteRetryRemainsEligible(t *testing.T) {
+	db := resourceDB(t)
+	_, project := createOwnershipFixture(t, db, "team", "project")
+	scheme := runtime.NewScheme()
+	requireNoError(t, workspacev1alpha1.AddToScheme(scheme))
+	deleteAttempts := 0
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, actual client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		deleteAttempts++
+		if deleteAttempts == 1 {
+			return errors.New("temporary engine delete failure")
+		}
+		return actual.Delete(ctx, obj, opts...)
+	}}).Build()
+	gateway := NewResourceGateway(db, k8s)
+	ctx := context.Background()
+	op, err := gateway.Create(ctx, model.ResourceWorkspace, ResourceInput{Name: "workspace", ProjectID: project.PublicID, Desired: dto.DesiredState{Workspace: &dto.WorkspaceDesired{Namespace: "tenant"}}}, "create-workspace")
+	requireNoError(t, err)
+	requireNoError(t, gateway.ReconcileOne(ctx))
+	deleteOp, err := gateway.Delete(ctx, op.ResourceID, model.ResourceWorkspace, "delete-workspace")
+	requireNoError(t, err)
+	requireNoError(t, gateway.ReconcileOne(ctx))
+	retrying, err := gateway.Operation(ctx, deleteOp.ID)
+	requireNoError(t, err)
+	if retrying.State != "retrying" {
+		t.Fatalf("transient delete operation state=%q", retrying.State)
+	}
+	var current model.ResourceRecord
+	requireNoError(t, db.First(&current, "id = ?", op.ResourceID).Error)
+	if current.SyncState != "deleting" {
+		t.Fatalf("transient delete lost retry eligibility: sync_state=%q", current.SyncState)
+	}
+	requireNoError(t, db.Model(&model.OutboxEvent{}).Where("operation_id = ?", deleteOp.ID).Update("available_at", time.Now().Add(-time.Second)).Error)
+	requireNoError(t, gateway.ReconcileOne(ctx))
+	finished, err := gateway.Operation(ctx, deleteOp.ID)
+	requireNoError(t, err)
+	if deleteAttempts != 2 || finished.State != "succeeded" || finished.Error != "" {
+		t.Fatalf("delete retry attempts=%d state=%q error=%q", deleteAttempts, finished.State, finished.Error)
+	}
+	if _, err := gateway.Get(ctx, op.ResourceID, model.ResourceWorkspace); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("successfully retried deletion remains visible: %v", err)
+	}
+}
+
+func TestResourceGatewayTerminalDeleteFailureRemainsVisible(t *testing.T) {
+	db := resourceDB(t)
+	_, project := createOwnershipFixture(t, db, "team", "project")
+	scheme := runtime.NewScheme()
+	requireNoError(t, workspacev1alpha1.AddToScheme(scheme))
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+		return errors.New("persistent engine delete failure")
+	}}).Build()
+	gateway := NewResourceGateway(db, k8s)
+	ctx := context.Background()
+	op, err := gateway.Create(ctx, model.ResourceWorkspace, ResourceInput{Name: "workspace", ProjectID: project.PublicID, Desired: dto.DesiredState{Workspace: &dto.WorkspaceDesired{Namespace: "tenant"}}}, "create-workspace")
+	requireNoError(t, err)
+	requireNoError(t, gateway.ReconcileOne(ctx))
+	deleteOp, err := gateway.Delete(ctx, op.ResourceID, model.ResourceWorkspace, "delete-workspace")
+	requireNoError(t, err)
+	for attempt := 1; attempt <= maxOutboxAttempts; attempt++ {
+		requireNoError(t, db.Model(&model.OutboxEvent{}).Where("operation_id = ?", deleteOp.ID).Update("available_at", time.Now().Add(-time.Second)).Error)
+		requireNoError(t, gateway.ReconcileOne(ctx))
+		var current model.ResourceRecord
+		requireNoError(t, db.First(&current, "id = ?", op.ResourceID).Error)
+		expectedState := "deleting"
+		if attempt == maxOutboxAttempts {
+			expectedState = "failed"
+		}
+		if current.SyncState != expectedState || current.ArchivedAt != nil {
+			t.Fatalf("attempt %d resource state=%q archived=%v", attempt, current.SyncState, current.ArchivedAt)
+		}
+	}
+	finished, err := gateway.Operation(ctx, deleteOp.ID)
+	requireNoError(t, err)
+	if finished.State != "failed" || finished.Error != "persistent engine delete failure" {
+		t.Fatalf("terminal delete operation state=%q error=%q", finished.State, finished.Error)
+	}
+	var event model.OutboxEvent
+	requireNoError(t, db.First(&event, "operation_id = ?", deleteOp.ID).Error)
+	if event.ProcessedAt == nil || event.Attempts != maxOutboxAttempts {
+		t.Fatalf("terminal delete event processed=%v attempts=%d", event.ProcessedAt, event.Attempts)
+	}
+	if _, err := gateway.Get(ctx, op.ResourceID, model.ResourceWorkspace); err != nil {
+		t.Fatalf("failed deletion should remain visible for a new explicit request: %v", err)
 	}
 }

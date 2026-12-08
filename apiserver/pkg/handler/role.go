@@ -1,9 +1,8 @@
 package handler
 
 import (
-	"strconv"
-
 	"github.com/fize/go-ext/log"
+	"github.com/fize/kumquat/apiserver/pkg/dto"
 	"github.com/fize/kumquat/apiserver/pkg/middleware"
 	"github.com/fize/kumquat/apiserver/pkg/service"
 	"github.com/fize/kumquat/apiserver/pkg/utils"
@@ -37,17 +36,32 @@ func (c *RoleController) List() (gin.HandlerFunc, error) {
 
 func (c *RoleController) Get() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
-		id, err := strconv.ParseUint(ctx.Param("id"), 10, 32)
+		role, err := c.svc.GetByPublicID(ctx.Request.Context(), ctx.Param("id"))
 		if err != nil {
-			utils.BadRequest(ctx, "invalid id")
-			return
-		}
-		role, err := c.svc.GetByID(ctx.Request.Context(), uint(id))
-		if err != nil {
-			log.WarnContext(ctx.Request.Context(), "get role failed", "id", id, "err", err)
-			utils.NotFound(ctx, "role not found")
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
 		utils.Success(ctx, role.ToResponse())
+	}, nil
+}
+
+func (c *RoleController) Permissions() (gin.HandlerFunc, error) {
+	return func(ctx *gin.Context) {
+		role, err := c.svc.GetByPublicID(ctx.Request.Context(), ctx.Param("id"))
+		if err != nil {
+			utils.ErrorFromErr(ctx, err)
+			return
+		}
+		perms, err := c.svc.GetPermissions(ctx.Request.Context(), role.ID)
+		if err != nil {
+			log.WarnContext(ctx.Request.Context(), "get role permissions failed", "role", role.PublicID, "err", err)
+			utils.ErrorFromErr(ctx, err)
+			return
+		}
+		permissions := make([]dto.PermissionDTO, len(perms))
+		for i := range perms {
+			permissions[i] = dto.PermissionFromModel(perms[i])
+		}
+		utils.Success(ctx, gin.H{"permissions": permissions})
 	}, nil
 }

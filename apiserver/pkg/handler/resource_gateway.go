@@ -30,11 +30,15 @@ func (c *ResourceGatewayController) Register(api *gin.RouterGroup, auth gin.Hand
 		group.DELETE("/:id", authorize(resource.permission, model.ActionWrite), c.delete(resource.kind))
 		group.POST("/:id/adopt-existing", authorize(resource.permission, model.ActionWrite), c.adoptExisting(resource.kind))
 	}
+	// Clusters are shared infrastructure outside the module tree: the cluster
+	// permission alone decides access.
 	clusters := api.Group("/clusters", auth, c.Principal())
 	clusters.GET("", authorize(model.ResourceCluster, model.ActionRead), c.list(model.ResourceCluster))
 	clusters.GET("/:id", authorize(model.ResourceCluster, model.ActionRead), c.get(model.ResourceCluster))
 	clusters.POST("/:id/adopt", authorize(model.ResourceCluster, model.ActionWrite), c.adopt)
-	api.GET("/operations/:id", auth, c.Principal(), c.operation)
+	operations := api.Group("/operations", auth, c.Principal())
+	operations.GET("", c.listOperations)
+	operations.GET("/:id", c.operation)
 }
 
 func (c *ResourceGatewayController) adoptExisting(kind string) gin.HandlerFunc {
@@ -48,7 +52,7 @@ func (c *ResourceGatewayController) adoptExisting(kind string) gin.HandlerFunc {
 			return
 		}
 		in := service.ResourceInput{ProjectID: req.ProjectID, WorkspaceID: req.WorkspaceID}
-		op, err := c.svc.AdoptExisting(ctx, ctx.Param("id"), kind, in, ctx.GetHeader("Idempotency-Key"))
+		op, err := c.svc.AdoptExisting(ctx.Request.Context(), ctx.Param("id"), kind, in, ctx.GetHeader("Idempotency-Key"))
 		if err != nil {
 			c.writeError(ctx, err)
 			return
@@ -60,9 +64,11 @@ func (c *ResourceGatewayController) adoptExisting(kind string) gin.HandlerFunc {
 // Principal derives the durable business scope exactly once per request.
 func (c *ResourceGatewayController) Principal() gin.HandlerFunc {
 	return func(ctx *gin.Context) {
-		p, err := c.svc.PrincipalForUser(ctx, middleware.GetUserID(ctx), middleware.GetRoleName(ctx))
+		p, err := c.svc.PrincipalForUser(ctx.Request.Context(), middleware.GetUserID(ctx))
 		if err != nil {
-			if errors.Is(err, service.ErrForbidden) {
+			if errors.Is(err, service.ErrUnknownUser) {
+				utils.Unauthorized(ctx, err.Error())
+			} else if errors.Is(err, service.ErrForbidden) {
 				utils.Forbidden(ctx, err.Error())
 			} else {
 				utils.InternalError(ctx, "failed to resolve actor scope")
@@ -71,15 +77,13 @@ func (c *ResourceGatewayController) Principal() gin.HandlerFunc {
 			return
 		}
 		ctx.Request = ctx.Request.WithContext(service.ContextWithPrincipal(ctx.Request.Context(), p))
-		ctx.Set(middleware.ContextKeyRoleID, p.RoleID)
-		ctx.Set(middleware.ContextKeyRoleName, p.RoleName)
 		ctx.Next()
 	}
 }
 
 func (c *ResourceGatewayController) list(kind string) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
-		items, err := c.svc.List(ctx, kind)
+		items, err := c.svc.List(ctx.Request.Context(), kind)
 		if err != nil {
 			utils.InternalError(ctx, err.Error())
 			return
@@ -89,7 +93,7 @@ func (c *ResourceGatewayController) list(kind string) gin.HandlerFunc {
 }
 func (c *ResourceGatewayController) get(kind string) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
-		item, err := c.svc.Get(ctx, ctx.Param("id"), kind)
+		item, err := c.svc.Get(ctx.Request.Context(), ctx.Param("id"), kind)
 		if err != nil {
 			c.writeError(ctx, err)
 			return
@@ -104,7 +108,7 @@ func (c *ResourceGatewayController) create(kind string) gin.HandlerFunc {
 			utils.BadRequest(ctx, err.Error())
 			return
 		}
-		op, err := c.svc.Create(ctx, kind, in, ctx.GetHeader("Idempotency-Key"))
+		op, err := c.svc.Create(ctx.Request.Context(), kind, in, ctx.GetHeader("Idempotency-Key"))
 		if err != nil {
 			c.writeError(ctx, err)
 			return
@@ -119,7 +123,7 @@ func (c *ResourceGatewayController) update(kind string) gin.HandlerFunc {
 			utils.BadRequest(ctx, err.Error())
 			return
 		}
-		op, err := c.svc.Update(ctx, ctx.Param("id"), kind, in, ctx.GetHeader("Idempotency-Key"))
+		op, err := c.svc.Update(ctx.Request.Context(), ctx.Param("id"), kind, in, ctx.GetHeader("Idempotency-Key"))
 		if err != nil {
 			c.writeError(ctx, err)
 			return
@@ -129,7 +133,7 @@ func (c *ResourceGatewayController) update(kind string) gin.HandlerFunc {
 }
 func (c *ResourceGatewayController) delete(kind string) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
-		op, err := c.svc.Delete(ctx, ctx.Param("id"), kind, ctx.GetHeader("Idempotency-Key"))
+		op, err := c.svc.Delete(ctx.Request.Context(), ctx.Param("id"), kind, ctx.GetHeader("Idempotency-Key"))
 		if err != nil {
 			c.writeError(ctx, err)
 			return
@@ -138,7 +142,7 @@ func (c *ResourceGatewayController) delete(kind string) gin.HandlerFunc {
 	}
 }
 func (c *ResourceGatewayController) adopt(ctx *gin.Context) {
-	op, err := c.svc.AdoptCluster(ctx, ctx.Param("id"), ctx.GetHeader("Idempotency-Key"))
+	op, err := c.svc.AdoptCluster(ctx.Request.Context(), ctx.Param("id"), ctx.GetHeader("Idempotency-Key"))
 	if err != nil {
 		c.writeError(ctx, err)
 		return
@@ -146,12 +150,21 @@ func (c *ResourceGatewayController) adopt(ctx *gin.Context) {
 	ctx.JSON(http.StatusAccepted, utils.Response{Code: 0, Message: "accepted", Data: op})
 }
 func (c *ResourceGatewayController) operation(ctx *gin.Context) {
-	op, err := c.svc.Operation(ctx, ctx.Param("id"))
+	op, err := c.svc.Operation(ctx.Request.Context(), ctx.Param("id"))
 	if err != nil {
 		c.writeError(ctx, err)
 		return
 	}
 	utils.Success(ctx, op)
+}
+func (c *ResourceGatewayController) listOperations(ctx *gin.Context) {
+	page, size := utils.GetPageSize(ctx)
+	ops, total, err := c.svc.ListOperations(ctx.Request.Context(), ctx.Query("resourceId"), page, size)
+	if err != nil {
+		c.writeError(ctx, err)
+		return
+	}
+	utils.PageSuccess(ctx, total, page, size, ops)
 }
 func (c *ResourceGatewayController) writeError(ctx *gin.Context, err error) {
 	switch {

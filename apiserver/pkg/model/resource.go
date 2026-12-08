@@ -12,8 +12,8 @@ type ResourceRecord struct {
 	// cleared on archive so audit rows do not prevent legitimate recreation.
 	ActiveKey       *string    `gorm:"size:600;uniqueIndex" json:"-"`
 	ParentID        string     `gorm:"size:40;index" json:"parentId,omitempty"`
-	ModuleID        *uint      `gorm:"index" json:"moduleId,omitempty"`
-	ProjectID       *uint      `gorm:"index" json:"projectId,omitempty"`
+	ModuleID        *uint      `gorm:"index" json:"-"`
+	ProjectID       *uint      `gorm:"index" json:"-"`
 	ProjectPublicID string     `gorm:"size:40;index" json:"-"`
 	ModulePublicID  string     `gorm:"size:40;index" json:"-"`
 	EngineName      string     `gorm:"size:253;not null" json:"engineName"`

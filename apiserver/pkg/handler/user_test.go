@@ -19,326 +19,167 @@ import (
 	"gorm.io/gorm"
 )
 
-// setupUserTestDB creates test database and dependencies
-func setupUserTestDB(t *testing.T) (*gin.Engine, *service.UserService, *service.RoleService, *middleware.AuthMiddleware, *gorm.DB, *service.JWTService) {
+type userTestEnv struct {
+	router     *gin.Engine
+	db         *gorm.DB
+	adminToken string
+	roles      map[string]model.Role
+}
+
+// setupUserTest mounts the user routes exactly as production does: auth,
+// database-backed principal, permission table, handler.
+func setupUserTest(t *testing.T) *userTestEnv {
 	gin.SetMode(gin.TestMode)
-
-	// Create independent real-MySQL database.
 	db := testdb.Open(t)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Role{}, &model.Permission{}, &model.Module{}, &model.Project{}))
 
-	// Migrate table structure
-	err := db.AutoMigrate(&model.User{}, &model.Role{}, &model.Permission{}, &model.Module{}, &model.Project{})
-	require.NoError(t, err)
-
-	// Create roles
-	adminRole := &model.Role{Name: model.RoleAdmin}
-	memberRole := &model.Role{Name: model.RoleMember}
-	guestRole := &model.Role{Name: model.RoleGuest}
-	err = db.Create(adminRole).Error
-	require.NoError(t, err)
-	err = db.Create(memberRole).Error
-	require.NoError(t, err)
-	err = db.Create(guestRole).Error
-	require.NoError(t, err)
-
-	// Create JWT service
-	jwtSvc := service.NewJWTService("test-secret", time.Hour, 10*time.Minute)
-	authMiddleware := middleware.NewAuthMiddleware(jwtSvc)
-
-	// Create repository
-	userRepo := repository.NewUserRepository(db)
 	roleRepo := repository.NewRoleRepository(db)
-
-	// Create service
-	userSvc := service.NewUserService(userRepo, roleRepo, db)
 	roleSvc := service.NewRoleService(roleRepo, db)
+	require.NoError(t, roleSvc.InitRoles())
+	roles := map[string]model.Role{}
+	var all []model.Role
+	require.NoError(t, db.Find(&all).Error)
+	for _, r := range all {
+		roles[r.Name] = r
+	}
 
+	jwtSvc := service.NewJWTService("test-secret", time.Hour, 10*time.Minute)
+	auth := middleware.NewAuthMiddleware(jwtSvc)
+	admin := &model.User{Username: "admin", Email: "admin@example.com", RoleID: roles[model.RoleAdmin].ID}
+	admin.SetPassword("admin123")
+	require.NoError(t, db.Create(admin).Error)
+	token, err := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
+	require.NoError(t, err)
+
+	ctrl := NewUserController(service.NewUserService(repository.NewUserRepository(db), roleRepo, db), roleSvc, auth)
 	router := gin.New()
-	return router, userSvc, roleSvc, authMiddleware, db, jwtSvc
-}
-
-// createAdminUser creates admin user and returns token
-func createAdminUser(t *testing.T, db *gorm.DB, jwtSvc *service.JWTService) (*model.User, string) {
-	user := &model.User{
-		Username: "admin",
-		Email:    "admin@example.com",
-		RoleID:   1, // admin
+	mount := func(action string, h func() (gin.HandlerFunc, error)) []gin.HandlerFunc {
+		handler, err := h()
+		require.NoError(t, err)
+		return []gin.HandlerFunc{auth.Auth(), testPrincipal(db), middleware.RequirePermission(roleSvc, model.ResourceUser, action), handler}
 	}
-	user.SetPassword("admin123")
-	err := db.Create(user).Error
-	require.NoError(t, err)
-
-	token, err := jwtSvc.GenerateToken(user.ID, user.Username, user.RoleID, model.RoleAdmin)
-	require.NoError(t, err)
-
-	return user, token
+	router.GET("/api/v1/users", mount(model.ActionRead, ctrl.List)...)
+	router.POST("/api/v1/users", mount(model.ActionWrite, ctrl.Create)...)
+	router.GET("/api/v1/users/:id", mount(model.ActionRead, ctrl.Get)...)
+	router.PUT("/api/v1/users/:id", mount(model.ActionWrite, ctrl.Update)...)
+	router.DELETE("/api/v1/users/:id", mount(model.ActionWrite, ctrl.Delete)...)
+	return &userTestEnv{router: router, db: db, adminToken: token, roles: roles}
 }
 
-func TestUserController_List_Success(t *testing.T) {
-	router, userSvc, roleSvc, authMiddleware, db, jwtSvc := setupUserTestDB(t)
-	_, adminToken := createAdminUser(t, db, jwtSvc)
-
-	ctrl := NewUserController(userSvc, roleSvc, authMiddleware)
-	handler, err := ctrl.List()
-	require.NoError(t, err)
-
-	router.GET("/api/v1/users", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
-
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodGet, "/api/v1/users?page=1&size=10", nil)
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	router.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	var resp map[string]interface{}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, float64(0), resp["code"])
-}
-
-func TestUserController_List_Unauthorized(t *testing.T) {
-	router, userSvc, roleSvc, authMiddleware, _, _ := setupUserTestDB(t)
-
-	ctrl := NewUserController(userSvc, roleSvc, authMiddleware)
-	handler, err := ctrl.List()
-	require.NoError(t, err)
-
-	router.GET("/api/v1/users", authMiddleware.Auth(), handler)
-
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodGet, "/api/v1/users", nil)
-	// No token provided
-	router.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusUnauthorized, w.Code)
-}
-
-func TestUserController_Get_Success(t *testing.T) {
-	router, userSvc, roleSvc, authMiddleware, db, jwtSvc := setupUserTestDB(t)
-	_, adminToken := createAdminUser(t, db, jwtSvc)
-
-	// Create test user
-	user := &model.User{
-		Username: "testuser",
-		Email:    "test@example.com",
-		RoleID:   2,
+func (e *userTestEnv) do(t *testing.T, method, path, token string, body interface{}) (int, map[string]interface{}) {
+	t.Helper()
+	var payload *bytes.Buffer
+	if body != nil {
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		payload = bytes.NewBuffer(raw)
+	} else {
+		payload = &bytes.Buffer{}
 	}
-	user.SetPassword("password123")
-	err := db.Create(user).Error
-	require.NoError(t, err)
-
-	ctrl := NewUserController(userSvc, roleSvc, authMiddleware)
-	handler, err := ctrl.Get()
-	require.NoError(t, err)
-
-	router.GET("/api/v1/users/:id", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
-
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodGet, "/api/v1/users/2", nil)
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	router.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	var resp map[string]interface{}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, float64(0), resp["code"])
-}
-
-func TestUserController_Get_InvalidID(t *testing.T) {
-	router, userSvc, roleSvc, authMiddleware, db, jwtSvc := setupUserTestDB(t)
-	_, adminToken := createAdminUser(t, db, jwtSvc)
-
-	ctrl := NewUserController(userSvc, roleSvc, authMiddleware)
-	handler, err := ctrl.Get()
-	require.NoError(t, err)
-
-	router.GET("/api/v1/users/:id", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
-
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodGet, "/api/v1/users/invalid", nil)
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	router.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestUserController_Get_NotFound(t *testing.T) {
-	router, userSvc, roleSvc, authMiddleware, db, jwtSvc := setupUserTestDB(t)
-	_, adminToken := createAdminUser(t, db, jwtSvc)
-
-	ctrl := NewUserController(userSvc, roleSvc, authMiddleware)
-	handler, err := ctrl.Get()
-	require.NoError(t, err)
-
-	router.GET("/api/v1/users/:id", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
-
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodGet, "/api/v1/users/999", nil)
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	router.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusNotFound, w.Code)
-}
-
-func TestUserController_Create_Success(t *testing.T) {
-	router, userSvc, roleSvc, authMiddleware, db, jwtSvc := setupUserTestDB(t)
-	_, adminToken := createAdminUser(t, db, jwtSvc)
-
-	ctrl := NewUserController(userSvc, roleSvc, authMiddleware)
-	handler, err := ctrl.Create()
-	require.NoError(t, err)
-
-	router.POST("/api/v1/users", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
-
-	body := map[string]interface{}{
-		"username": "newuser",
-		"email":    "new@example.com",
-		"password": "password123",
-		"nickname": "New User",
-		"role_id":  2,
-	}
-	jsonBody, _ := json.Marshal(body)
-
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBuffer(jsonBody))
+	req := httptest.NewRequest(method, path, payload)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	router.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
 	var resp map[string]interface{}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, float64(0), resp["code"])
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	return w.Code, resp
 }
 
-func TestUserController_Create_ValidationError(t *testing.T) {
-	router, userSvc, roleSvc, authMiddleware, db, jwtSvc := setupUserTestDB(t)
-	_, adminToken := createAdminUser(t, db, jwtSvc)
-
-	ctrl := NewUserController(userSvc, roleSvc, authMiddleware)
-	handler, err := ctrl.Create()
-	require.NoError(t, err)
-
-	router.POST("/api/v1/users", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
-
-	// Missing required field
-	body := map[string]string{
-		"username": "newuser",
-	}
-	jsonBody, _ := json.Marshal(body)
-
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodPost, "/api/v1/users", bytes.NewBuffer(jsonBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	router.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
+func (e *userTestEnv) createUser(t *testing.T, username string, role string) *model.User {
+	u := &model.User{Username: username, Email: username + "@example.com", RoleID: e.roles[role].ID}
+	u.SetPassword("password123")
+	require.NoError(t, e.db.Create(u).Error)
+	return u
 }
 
-func TestUserController_Update_Success(t *testing.T) {
-	router, userSvc, roleSvc, authMiddleware, db, jwtSvc := setupUserTestDB(t)
-	_, adminToken := createAdminUser(t, db, jwtSvc)
-
-	// Create test user
-	user := &model.User{
-		Username: "testuser",
-		Email:    "test@example.com",
-		RoleID:   2,
-	}
-	user.SetPassword("password123")
-	err := db.Create(user).Error
-	require.NoError(t, err)
-
-	ctrl := NewUserController(userSvc, roleSvc, authMiddleware)
-	handler, err := ctrl.Update()
-	require.NoError(t, err)
-
-	router.PUT("/api/v1/users/:id", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
-
-	body := map[string]interface{}{
-		"nickname": "Updated Name",
-		"role_id":  2,
-	}
-	jsonBody, _ := json.Marshal(body)
-
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodPut, "/api/v1/users/2", bytes.NewBuffer(jsonBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	router.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	var resp map[string]interface{}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, float64(0), resp["code"])
+func TestUserRoutes_RequireAuthentication(t *testing.T) {
+	env := setupUserTest(t)
+	code, _ := env.do(t, http.MethodGet, "/api/v1/users", "", nil)
+	assert.Equal(t, http.StatusUnauthorized, code)
 }
 
-func TestUserController_Update_NotFound(t *testing.T) {
-	router, userSvc, roleSvc, authMiddleware, db, jwtSvc := setupUserTestDB(t)
-	_, adminToken := createAdminUser(t, db, jwtSvc)
+func TestUserRoutes_ListAndGetExposeOnlyPublicIDs(t *testing.T) {
+	env := setupUserTest(t)
+	user := env.createUser(t, "testuser", model.RoleMember)
 
-	ctrl := NewUserController(userSvc, roleSvc, authMiddleware)
-	handler, err := ctrl.Update()
-	require.NoError(t, err)
+	code, resp := env.do(t, http.MethodGet, "/api/v1/users?page=1&size=10", env.adminToken, nil)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, float64(2), resp["data"].(map[string]interface{})["total"])
 
-	router.PUT("/api/v1/users/:id", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
-
-	body := map[string]interface{}{
-		"nickname": "Updated Name",
+	code, resp = env.do(t, http.MethodGet, "/api/v1/users/"+user.PublicID, env.adminToken, nil)
+	require.Equal(t, http.StatusOK, code)
+	data := resp["data"].(map[string]interface{})
+	assert.Equal(t, user.PublicID, data["id"])
+	assert.Equal(t, env.roles[model.RoleMember].PublicID, data["roleId"])
+	for _, key := range []string{"role_id", "module_id", "created_at"} {
+		assert.NotContains(t, data, key)
 	}
-	jsonBody, _ := json.Marshal(body)
 
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodPut, "/api/v1/users/999", bytes.NewBuffer(jsonBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	router.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusNotFound, w.Code)
+	code, _ = env.do(t, http.MethodGet, "/api/v1/users/user_missing", env.adminToken, nil)
+	assert.Equal(t, http.StatusNotFound, code)
 }
 
-func TestUserController_Delete_Success(t *testing.T) {
-	router, userSvc, roleSvc, authMiddleware, db, jwtSvc := setupUserTestDB(t)
-	_, adminToken := createAdminUser(t, db, jwtSvc)
+func TestUserRoutes_CreateWithPublicReferences(t *testing.T) {
+	env := setupUserTest(t)
+	module := model.Module{Name: "pay"}
+	require.NoError(t, env.db.Create(&module).Error)
 
-	// Create test user (non-admin)
-	user := &model.User{
-		Username: "testuser",
-		Email:    "test@example.com",
-		RoleID:   2,
-	}
-	user.SetPassword("password123")
-	err := db.Create(user).Error
-	require.NoError(t, err)
+	code, resp := env.do(t, http.MethodPost, "/api/v1/users", env.adminToken, map[string]interface{}{
+		"username": "newuser", "email": "new@example.com", "password": "password123", "nickname": "New User",
+		"roleId": env.roles[model.RoleMember].PublicID, "moduleId": module.PublicID,
+	})
+	require.Equal(t, http.StatusOK, code, resp)
+	data := resp["data"].(map[string]interface{})
+	assert.Regexp(t, `^user_[a-f0-9]+$`, data["id"])
+	assert.Equal(t, module.PublicID, data["moduleId"])
 
-	ctrl := NewUserController(userSvc, roleSvc, authMiddleware)
-	handler, err := ctrl.Delete()
-	require.NoError(t, err)
-
-	router.DELETE("/api/v1/users/:id", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
-
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodDelete, "/api/v1/users/2", nil)
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	router.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code)
+	code, _ = env.do(t, http.MethodPost, "/api/v1/users", env.adminToken, map[string]string{"username": "partial"})
+	assert.Equal(t, http.StatusBadRequest, code)
+	code, _ = env.do(t, http.MethodPost, "/api/v1/users", env.adminToken, map[string]interface{}{
+		"username": "newuser", "email": "other@example.com", "password": "password123", "roleId": env.roles[model.RoleGuest].PublicID,
+	})
+	assert.Equal(t, http.StatusConflict, code)
+	code, _ = env.do(t, http.MethodPost, "/api/v1/users", env.adminToken, map[string]interface{}{
+		"username": "ghost", "email": "ghost@example.com", "password": "password123", "roleId": "role_missing",
+	})
+	assert.Equal(t, http.StatusNotFound, code)
 }
 
-func TestUserController_Delete_NotFound(t *testing.T) {
-	router, userSvc, roleSvc, authMiddleware, db, jwtSvc := setupUserTestDB(t)
-	_, adminToken := createAdminUser(t, db, jwtSvc)
+func TestUserRoutes_UpdateAndDelete(t *testing.T) {
+	env := setupUserTest(t)
+	user := env.createUser(t, "testuser", model.RoleMember)
 
-	ctrl := NewUserController(userSvc, roleSvc, authMiddleware)
-	handler, err := ctrl.Delete()
+	code, resp := env.do(t, http.MethodPut, "/api/v1/users/"+user.PublicID, env.adminToken, map[string]interface{}{
+		"nickname": "Updated Name", "roleId": env.roles[model.RoleGuest].PublicID,
+	})
+	require.Equal(t, http.StatusOK, code, resp)
+	assert.Equal(t, env.roles[model.RoleGuest].PublicID, resp["data"].(map[string]interface{})["roleId"])
+
+	code, _ = env.do(t, http.MethodPut, "/api/v1/users/user_missing", env.adminToken, map[string]string{"nickname": "x"})
+	assert.Equal(t, http.StatusNotFound, code)
+
+	code, _ = env.do(t, http.MethodDelete, "/api/v1/users/"+user.PublicID, env.adminToken, nil)
+	assert.Equal(t, http.StatusOK, code)
+	code, _ = env.do(t, http.MethodDelete, "/api/v1/users/user_missing", env.adminToken, nil)
+	assert.Equal(t, http.StatusNotFound, code)
+}
+
+// The guest role only holds read permissions, so writes are refused by the
+// permission table rather than by a hard-coded role name.
+func TestUserRoutes_PermissionTableGatesWrites(t *testing.T) {
+	env := setupUserTest(t)
+	module := model.Module{Name: "pay"}
+	require.NoError(t, env.db.Create(&module).Error)
+	guest := env.createUser(t, "guest", model.RoleGuest)
+	require.NoError(t, env.db.Model(guest).Update("module_id", module.ID).Error)
+	token, err := service.NewJWTService("test-secret", time.Hour, time.Minute).GenerateToken(guest.PublicID, guest.Username)
 	require.NoError(t, err)
 
-	router.DELETE("/api/v1/users/:id", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
-
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodDelete, "/api/v1/users/999", nil)
-	req.Header.Set("Authorization", "Bearer "+adminToken)
-	router.ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusNotFound, w.Code)
+	code, _ := env.do(t, http.MethodGet, "/api/v1/users", token, nil)
+	assert.Equal(t, http.StatusOK, code)
+	code, _ = env.do(t, http.MethodDelete, "/api/v1/users/"+guest.PublicID, token, nil)
+	assert.Equal(t, http.StatusForbidden, code)
 }

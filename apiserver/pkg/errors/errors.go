@@ -64,10 +64,30 @@ func IsCode(err error, code int) bool {
 	return appErr.Code == code
 }
 
+// businessStatus maps business codes to the HTTP status that describes them.
+// Unlisted business codes are request validation failures (400).
+var businessStatus = map[int]int{
+	CodeUserNotFound:        404,
+	CodeRoleNotFound:        404,
+	CodeModuleNotFound:      404,
+	CodeProjectNotFound:     404,
+	CodeUserExists:          409,
+	CodeUsernameExists:      409,
+	CodeEmailExists:         409,
+	CodeModuleHasChildren:   409,
+	CodeLastAdmin:           403,
+	CodeInvalidToken:        401,
+	CodeTokenExpired:        401,
+	CodeMissingAuthHeader:   401,
+	CodeDefaultRoleNotFound: 500,
+}
+
 func (e *AppError) HTTPStatus() int {
 	switch {
 	case e.Code >= 1000:
-		// Business domain errors map to HTTP 400 Bad Request
+		if status, ok := businessStatus[e.Code]; ok {
+			return status
+		}
 		return 400
 	case e.Code >= 500:
 		return e.Code

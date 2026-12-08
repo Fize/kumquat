@@ -205,7 +205,13 @@ Beyond Kubernetes CRDs, Kumquat provides a northbound HTTP REST API through the 
 - **Authentication & Users**: `/api/v1/auth/login`, `/api/v1/auth/me`, `/api/v1/users`, `/api/v1/roles`
 - **Tenant Hierarchy**: `/api/v1/modules` (Hierarchical module tree), `/api/v1/projects`
 - **Multi-Cluster Resources**: `/api/v1/workspaces`, `/api/v1/applications`, `/api/v1/clusters`
-- **Operations & Idempotency**: `/api/v1/operations/{id}` (Track async operations with `Idempotency-Key` headers)
+- **Operations & Idempotency**: `/api/v1/operations` (list, filter by `resourceId`), `/api/v1/operations/{id}` (Track async operations with `Idempotency-Key` headers)
+
+Conventions:
+
+- **Identifiers**: every ID in requests and responses is a prefixed public string (`user_…`, `role_…`, `module_…`, `project_…`, `workspace_…`, `application_…`, `op_…`). Numeric database IDs are never exposed.
+- **Field names**: all JSON fields are camelCase (`roleId`, `moduleId`, `parentId`, `createdAt`).
+- **Authorization**: every route is checked against the caller's role permission table (`resource × action`, `*` wildcard, deny wins); the only role-name check is adopting existing Kubernetes objects, which stays admin-only. Non-admin callers are further confined to their module subtree: modules, projects, users, workspaces, applications and operations outside it return 403/404. Clusters are shared infrastructure and are not module-scoped.
 
 For full REST API schema, see the OpenAPI contract:
 - [`apiserver/openapi/openapi.yaml`](../../apiserver/openapi/openapi.yaml)

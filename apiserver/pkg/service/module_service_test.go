@@ -110,7 +110,7 @@ func TestModuleService_Update_Success(t *testing.T) {
 	m := createTestModule(t, db, "old-name", nil, 0)
 
 	svc := newModuleServiceFromDB(db)
-	result, err := svc.Update(context.Background(), m.ID, "new-name", 5)
+	result, err := svc.Update(context.Background(), m.ID, "new-name", intPtr(5))
 	require.NoError(t, err)
 	assert.Equal(t, "new-name", result.Name)
 }
@@ -119,7 +119,7 @@ func TestModuleService_Update_NotFound(t *testing.T) {
 	db := setupTestDB(t)
 	svc := newModuleServiceFromDB(db)
 
-	_, err := svc.Update(context.Background(), 999, "name", 0)
+	_, err := svc.Update(context.Background(), 999, "name", intPtr(0))
 	assertAppErrCode(t, err, 1201) // CodeModuleNotFound
 }
 
@@ -128,7 +128,7 @@ func TestModuleService_Update_EmptyNameKeepsOld(t *testing.T) {
 	m := createTestModule(t, db, "original", nil, 0)
 
 	svc := newModuleServiceFromDB(db)
-	result, err := svc.Update(context.Background(), m.ID, "", 3)
+	result, err := svc.Update(context.Background(), m.ID, "", intPtr(3))
 	require.NoError(t, err)
 	assert.Equal(t, "original", result.Name) // name not changed
 }
@@ -188,7 +188,7 @@ func TestModuleService_RenameUpdatesDescendantPaths(t *testing.T) {
 	svc := newModuleServiceFromDB(db)
 	root := createTestModule(t, db, "old", nil, 0)
 	child := createTestModule(t, db, "child", &root.ID, 0)
-	_, err := svc.Update(context.Background(), root.ID, "new", 0)
+	_, err := svc.Update(context.Background(), root.ID, "new", intPtr(0))
 	require.NoError(t, err)
 	var got model.Module
 	require.NoError(t, db.First(&got, child.ID).Error)
@@ -213,7 +213,7 @@ func TestModuleServiceAdversarialNamesDoNotExpandAncestry(t *testing.T) {
 	child := createTestModule(t, db, "child", &root.ID, 0)
 	other := createTestModule(t, db, "other", nil, 0)
 	otherChild := createTestModule(t, db, "unrelated", &other.ID, 0)
-	_, err := svc.Update(context.Background(), root.ID, "renamed", 0)
+	_, err := svc.Update(context.Background(), root.ID, "renamed", intPtr(0))
 	require.NoError(t, err)
 	var gotChild, gotOther model.Module
 	require.NoError(t, db.First(&gotChild, child.ID).Error)
@@ -223,4 +223,51 @@ func TestModuleServiceAdversarialNamesDoNotExpandAncestry(t *testing.T) {
 	project := model.Project{Name: "p", ModuleID: otherChild.ID}
 	require.NoError(t, db.Omit("config").Create(&project).Error)
 	require.NoError(t, svc.Delete(context.Background(), root.ID))
+}
+
+func intPtr(v int) *int { return &v }
+
+// Omitting sort must keep the stored value instead of resetting it to 0.
+func TestModuleService_UpdateWithoutSortPreservesSort(t *testing.T) {
+	db := setupTestDB(t)
+	m := createTestModule(t, db, "keep", nil, 7)
+	svc := newModuleServiceFromDB(db)
+	result, err := svc.UpdateByPublicID(context.Background(), m.PublicID, "renamed", nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 7, result.Sort)
+	assert.Equal(t, "renamed", result.Name)
+}
+
+func TestModuleService_ParentIsImmutable(t *testing.T) {
+	db := setupTestDB(t)
+	root := createTestModule(t, db, "root", nil, 0)
+	child := createTestModule(t, db, "child", &root.ID, 0)
+	other := createTestModule(t, db, "other", nil, 0)
+	svc := newModuleServiceFromDB(db)
+	_, err := svc.UpdateByPublicID(context.Background(), child.PublicID, "", &root.PublicID, nil)
+	require.NoError(t, err, "sending the current parent is accepted")
+	_, err = svc.UpdateByPublicID(context.Background(), child.PublicID, "", &other.PublicID, nil)
+	assertAppErrCode(t, err, apperr.CodeConflict)
+}
+
+// Scoped principals with module:write stay inside their subtree and cannot
+// create roots or delete their own root module.
+func TestModuleService_ScopedWrites(t *testing.T) {
+	db := setupTestDB(t)
+	root := createTestModule(t, db, "pay", nil, 0)
+	other := createTestModule(t, db, "logistics", nil, 0)
+	svc := newModuleServiceFromDB(db)
+	ctx := ContextWithPrincipal(context.Background(), Principal{UserID: 1, RoleName: model.RoleMember, ModulePublicID: root.PublicID})
+
+	child, err := svc.CreateWithParentPublicID(ctx, "risk", &root.PublicID, 0)
+	require.NoError(t, err)
+	_, err = svc.CreateWithParentPublicID(ctx, "rogue-root", nil, 0)
+	assert.ErrorIs(t, err, ErrForbidden)
+	_, err = svc.CreateWithParentPublicID(ctx, "rogue", &other.PublicID, 0)
+	assert.ErrorIs(t, err, ErrForbidden)
+	_, err = svc.UpdateByPublicID(ctx, other.PublicID, "x", nil, nil)
+	assert.ErrorIs(t, err, ErrForbidden)
+	assert.ErrorIs(t, svc.DeleteByPublicID(ctx, root.PublicID), ErrForbidden)
+	assert.ErrorIs(t, svc.DeleteByPublicID(ctx, other.PublicID), ErrForbidden)
+	require.NoError(t, svc.DeleteByPublicID(ctx, child.PublicID))
 }

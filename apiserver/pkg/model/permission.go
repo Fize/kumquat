@@ -24,8 +24,8 @@ const (
 
 type Permission struct {
 	Base
-	RoleID   uint   `json:"role_id" gorm:"index;not null"`
-	Role     Role   `json:"role" gorm:"foreignKey:RoleID"`
+	RoleID   uint   `json:"-" gorm:"index;not null"`
+	Role     Role   `json:"-" gorm:"foreignKey:RoleID"`
 	Resource string `json:"resource" gorm:"size:64;not null"`
 	Action   string `json:"action" gorm:"size:32;not null"`
 	Effect   string `json:"effect" gorm:"size:16;not null;default:allow"`

@@ -41,7 +41,7 @@ type Project struct {
 	Base
 	PublicID string     `json:"id" gorm:"size:40;not null;uniqueIndex;<-:create"`
 	Name     string     `json:"name" gorm:"not null;size:128"`
-	ModuleID uint       `json:"module_id" gorm:"not null;index"`
+	ModuleID uint       `json:"-" gorm:"not null;index"`
 	Module   Module     `json:"module" gorm:"foreignKey:ModuleID"`
 	Config   JSONConfig `json:"config,omitempty" gorm:"type:text"`
 }
@@ -59,13 +59,13 @@ func (Project) TableName() string {
 
 func (p *Project) ToResponse() map[string]interface{} {
 	resp := map[string]interface{}{
-		"id":         p.PublicID,
-		"name":       p.Name,
-		"module_id":  p.Module.PublicID,
-		"created_at": p.CreatedAt,
-		"updated_at": p.UpdatedAt,
+		"id":        p.PublicID,
+		"name":      p.Name,
+		"moduleId":  p.Module.PublicID,
+		"createdAt": p.CreatedAt,
+		"updatedAt": p.UpdatedAt,
 	}
-	if p.Module.ID > 0 {
+	if p.Module.PublicID != "" {
 		resp["module"] = p.Module.ToResponse()
 	}
 	if p.Config != nil {

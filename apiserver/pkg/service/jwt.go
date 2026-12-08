@@ -7,11 +7,11 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+// Claims identify the user only. Role and scope are deliberately absent: they
+// are resolved from the database per request so revocation is immediate.
 type Claims struct {
-	UserID   uint   `json:"userId"`
+	UserID   string `json:"userId"`
 	Username string `json:"username"`
-	RoleID   uint   `json:"roleId"`
-	RoleName string `json:"roleName"`
 	jwt.RegisteredClaims
 }
 
@@ -29,13 +29,11 @@ func NewJWTService(secret string, expire, resetExpire time.Duration) *JWTService
 	}
 }
 
-func (s *JWTService) GenerateToken(userID uint, username string, roleID uint, roleName string) (string, error) {
+func (s *JWTService) GenerateToken(userPublicID, username string) (string, error) {
 	now := time.Now()
 	claims := Claims{
-		UserID:   userID,
+		UserID:   userPublicID,
 		Username: username,
-		RoleID:   roleID,
-		RoleName: roleName,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(now.Add(s.expireDuration)),
 			IssuedAt:  jwt.NewNumericDate(now),

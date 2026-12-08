@@ -53,7 +53,7 @@ func TestModuleController_List_Success(t *testing.T) {
 	err := db.Create(admin).Error
 	require.NoError(t, err)
 
-	token, _ := jwtSvc.GenerateToken(admin.ID, admin.Username, admin.RoleID, model.RoleAdmin)
+	token, _ := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
 
 	ctrl := NewModuleController(moduleSvc, roleSvc, authMiddleware)
 	handler, err := ctrl.List()
@@ -80,13 +80,13 @@ func TestModuleController_Create_Success(t *testing.T) {
 	err := db.Create(admin).Error
 	require.NoError(t, err)
 
-	token, _ := jwtSvc.GenerateToken(admin.ID, admin.Username, admin.RoleID, model.RoleAdmin)
+	token, _ := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
 
 	ctrl := NewModuleController(moduleSvc, roleSvc, authMiddleware)
 	handler, err := ctrl.Create()
 	require.NoError(t, err)
 
-	router.POST("/api/v1/modules", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
+	router.POST("/api/v1/modules", authMiddleware.Auth(), testPrincipal(db), handler)
 
 	body := map[string]interface{}{
 		"name":  "test-module",
@@ -115,13 +115,13 @@ func TestModuleController_Create_ValidationError(t *testing.T) {
 	err := db.Create(admin).Error
 	require.NoError(t, err)
 
-	token, _ := jwtSvc.GenerateToken(admin.ID, admin.Username, admin.RoleID, model.RoleAdmin)
+	token, _ := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
 
 	ctrl := NewModuleController(moduleSvc, roleSvc, authMiddleware)
 	handler, err := ctrl.Create()
 	require.NoError(t, err)
 
-	router.POST("/api/v1/modules", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
+	router.POST("/api/v1/modules", authMiddleware.Auth(), testPrincipal(db), handler)
 
 	// Missing name
 	body := map[string]interface{}{"sort": 1}
@@ -149,13 +149,13 @@ func TestModuleController_Delete_Success(t *testing.T) {
 	err = db.Create(module).Error
 	require.NoError(t, err)
 
-	token, _ := jwtSvc.GenerateToken(admin.ID, admin.Username, admin.RoleID, model.RoleAdmin)
+	token, _ := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
 
 	ctrl := NewModuleController(moduleSvc, roleSvc, authMiddleware)
 	handler, err := ctrl.Delete()
 	require.NoError(t, err)
 
-	router.DELETE("/api/v1/modules/:id", authMiddleware.Auth(), middleware.RequireRole("admin"), handler)
+	router.DELETE("/api/v1/modules/:id", authMiddleware.Auth(), testPrincipal(db), handler)
 
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest(http.MethodDelete, "/api/v1/modules/"+module.PublicID, nil)

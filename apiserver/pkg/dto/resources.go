@@ -130,11 +130,14 @@ type WorkspaceObserved struct {
 }
 
 type ClusterObserved struct {
-	ConnectionMode    string     `json:"connectionMode"`
-	State             string     `json:"state"`
-	KubernetesVersion string     `json:"kubernetesVersion,omitempty"`
-	AgentVersion      string     `json:"agentVersion,omitempty"`
-	LastKeepAliveTime *time.Time `json:"lastKeepAliveTime,omitempty"`
+	ConnectionMode string `json:"connectionMode"`
+	State          string `json:"state"`
+	// Labels are the cluster's labels as matched by workspace cluster
+	// selectors (clusterMatchLabels / clusterSelector).
+	Labels            map[string]string `json:"labels,omitempty"`
+	KubernetesVersion string            `json:"kubernetesVersion,omitempty"`
+	AgentVersion      string            `json:"agentVersion,omitempty"`
+	LastKeepAliveTime *time.Time        `json:"lastKeepAliveTime,omitempty"`
 }
 
 type ObservedState struct {

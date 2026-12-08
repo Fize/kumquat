@@ -8,16 +8,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type LoginRequest struct {
-	Username string `json:"username" binding:"required" example:"admin"`
-	Password string `json:"password" binding:"required" example:"admin123"`
-}
-
-type ChangePasswordRequest struct {
-	OldPassword string `json:"oldPassword" binding:"required" example:"oldpass123"`
-	NewPassword string `json:"newPassword" binding:"required,min=6,max=32" example:"newpass123"`
-}
-
 type AuthController struct {
 	authService    *service.AuthService
 	authMiddleware *middleware.AuthMiddleware
@@ -57,18 +47,28 @@ func (h *AuthController) Login(c *gin.Context) {
 		return
 	}
 	log.InfoContext(c.Request.Context(), "user logged in", "user_id", user.ID, "username", user.Username)
-	utils.Success(c, gin.H{"token": token, "user": user.ToResponse()})
+	response, err := h.authService.UserResponse(c.Request.Context(), user)
+	if err != nil {
+		utils.InternalError(c, "failed to load permissions")
+		return
+	}
+	utils.Success(c, gin.H{"token": token, "user": response})
 }
 
 func (h *AuthController) Me(c *gin.Context) {
 	userID := middleware.GetUserID(c)
-	user, err := h.authService.GetUserByID(c.Request.Context(), userID)
+	user, err := h.authService.GetUserByPublicID(c.Request.Context(), userID)
 	if err != nil {
 		log.WarnContext(c.Request.Context(), "get current user failed", "user_id", userID, "err", err)
 		utils.NotFound(c, "user not found")
 		return
 	}
-	utils.Success(c, user.ToResponse())
+	response, err := h.authService.UserResponse(c.Request.Context(), user)
+	if err != nil {
+		utils.InternalError(c, "failed to load permissions")
+		return
+	}
+	utils.Success(c, response)
 }
 
 func (h *AuthController) ChangePassword(c *gin.Context) {

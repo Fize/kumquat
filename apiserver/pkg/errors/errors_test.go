@@ -107,7 +107,12 @@ func TestAppError_HTTPStatus(t *testing.T) {
 		{"404 Not Found", CodeNotFound, 404},
 		{"409 Conflict", CodeConflict, 409},
 		{"500 Internal", CodeInternal, 500},
-		{"1001 Business Code", CodeUserNotFound, 400},
+		{"user not found", CodeUserNotFound, 404},
+		{"module not found", CodeModuleNotFound, 404},
+		{"username exists", CodeUsernameExists, 409},
+		{"module has children", CodeModuleHasChildren, 409},
+		{"last admin", CodeLastAdmin, 403},
+		{"invalid password is a validation failure", CodeInvalidPassword, 400},
 	}
 
 	for _, tt := range tests {

@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/fize/go-ext/log"
 	apperr "github.com/fize/kumquat/apiserver/pkg/errors"
@@ -22,21 +21,37 @@ func NewUserService(repo repository.UserRepository, roleRepo repository.RoleRepo
 	return &UserService{repo: repo, roleRepo: roleRepo, db: db}
 }
 
-func (s *UserService) List(ctx context.Context, page, size int) ([]model.User, int64, error) {
-	users, total, err := s.repo.List(ctx, page, size)
-	if err != nil {
-		log.ErrorContext(ctx, "list users failed", "err", err)
-		return nil, 0, apperr.WrapCode(apperr.CodeInternal, err)
-	}
-	return users, total, nil
+// UserCreateInput references the role and module by public ID.
+type UserCreateInput struct {
+	Username string
+	Email    string
+	Password string
+	Nickname string
+	RoleID   string
+	ModuleID string
 }
 
-func (s *UserService) ListScoped(ctx context.Context, modulePublicID string, page, size int) ([]model.User, int64, error) {
-	var root model.Module
-	if err := s.db.WithContext(ctx).Where("public_id = ?", modulePublicID).First(&root).Error; err != nil {
-		return nil, 0, apperr.New(apperr.CodeModuleNotFound, "")
+// UserUpdateInput is a partial update. Nil fields are unchanged; an empty
+// ModuleID clears the module assignment.
+type UserUpdateInput struct {
+	Nickname *string
+	RoleID   *string
+	ModuleID *string
+}
+
+// List returns users visible to the request principal: all users for admins,
+// otherwise users assigned to the principal's module subtree.
+func (s *UserService) List(ctx context.Context, page, size int) ([]model.User, int64, error) {
+	p := principalFrom(ctx)
+	if p.Admin {
+		users, total, err := s.repo.List(ctx, page, size)
+		if err != nil {
+			log.ErrorContext(ctx, "list users failed", "err", err)
+			return nil, 0, apperr.WrapCode(apperr.CodeInternal, err)
+		}
+		return users, total, nil
 	}
-	ids, err := descendantModuleIDs(s.db.WithContext(ctx), root.ID)
+	ids, err := scopedModuleIDs(s.db.WithContext(ctx), p)
 	if err != nil {
 		return nil, 0, apperr.WrapCode(apperr.CodeInternal, err)
 	}
@@ -46,162 +61,183 @@ func (s *UserService) ListScoped(ctx context.Context, modulePublicID string, pag
 		return nil, 0, apperr.WrapCode(apperr.CodeInternal, err)
 	}
 	var users []model.User
-	if err := query.Preload("Role").Preload("Module").Offset((page - 1) * size).Limit(size).Find(&users).Error; err != nil {
+	if err := query.Preload("Role").Preload("Module").Order("id").Offset((page - 1) * size).Limit(size).Find(&users).Error; err != nil {
 		return nil, 0, apperr.WrapCode(apperr.CodeInternal, err)
 	}
 	return users, total, nil
 }
 
-func (s *UserService) CanAccess(ctx context.Context, modulePublicID string, userID uint) (bool, error) {
-	var root model.Module
-	if err := s.db.WithContext(ctx).Where("public_id = ?", modulePublicID).First(&root).Error; err != nil {
-		return false, err
-	}
-	ids, err := descendantModuleIDs(s.db.WithContext(ctx), root.ID)
-	if err != nil {
-		return false, err
-	}
-	var count int64
-	if err := s.db.WithContext(ctx).Model(&model.User{}).Where("id = ? AND module_id IN ?", userID, ids).Count(&count).Error; err != nil {
-		return false, err
-	}
-	return count == 1, nil
-}
-
-func (s *UserService) GetByID(ctx context.Context, id uint) (*model.User, error) {
-	user, err := s.repo.GetByID(ctx, id)
+// Get loads a user by public ID, enforcing the principal's module scope.
+func (s *UserService) Get(ctx context.Context, id string) (*model.User, error) {
+	user, err := s.repo.GetByPublicID(ctx, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, apperr.New(apperr.CodeUserNotFound, "")
 		}
 		return nil, apperr.WrapCode(apperr.CodeInternal, err)
 	}
+	if err := requireModuleInScope(ctx, s.db, principalFrom(ctx), user.ModuleID); err != nil {
+		return nil, err
+	}
 	return user, nil
 }
 
-func (s *UserService) Create(ctx context.Context, username, email, password, nickname string, roleID uint, moduleID *uint) (*model.User, error) {
-	exists, err := s.repo.ExistsByUsername(ctx, username)
+func (s *UserService) Create(ctx context.Context, in UserCreateInput) (*model.User, error) {
+	p := principalFrom(ctx)
+	exists, err := s.repo.ExistsByUsername(ctx, in.Username)
 	if err != nil {
 		return nil, apperr.WrapCode(apperr.CodeInternal, err)
 	}
 	if exists {
-		log.WarnContext(ctx, "create user failed: username exists", "username", username)
+		log.WarnContext(ctx, "create user failed: username exists", "username", in.Username)
 		return nil, apperr.New(apperr.CodeUsernameExists, "")
 	}
-
-	exists, err = s.repo.ExistsByEmail(ctx, email)
+	exists, err = s.repo.ExistsByEmail(ctx, in.Email)
 	if err != nil {
 		return nil, apperr.WrapCode(apperr.CodeInternal, err)
 	}
 	if exists {
-		log.WarnContext(ctx, "create user failed: email exists", "email", email)
+		log.WarnContext(ctx, "create user failed: email exists", "email", in.Email)
 		return nil, apperr.New(apperr.CodeEmailExists, "")
 	}
 
-	_, err = s.roleRepo.GetByID(ctx, roleID)
+	role, err := s.roleByPublicID(ctx, in.RoleID)
 	if err != nil {
-		log.WarnContext(ctx, "create user failed: role not found", "role_id", roleID)
-		return nil, apperr.New(apperr.CodeRoleNotFound, "")
+		return nil, err
 	}
-	if moduleID != nil {
-		var count int64
-		if err := s.db.WithContext(ctx).Model(&model.Module{}).Where("id = ?", *moduleID).Count(&count).Error; err != nil {
-			return nil, apperr.WrapCode(apperr.CodeInternal, err)
-		}
-		if count == 0 {
-			return nil, apperr.New(apperr.CodeModuleNotFound, "")
-		}
+	moduleID, err := s.moduleByPublicID(ctx, in.ModuleID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.guardAssignment(ctx, p, role, moduleID); err != nil {
+		return nil, err
 	}
 
-	user := model.User{
-		Username: username,
-		Email:    email,
-		Nickname: nickname,
-		RoleID:   roleID,
-		ModuleID: moduleID,
-	}
-	user.SetPassword(password)
-
+	user := model.User{Username: in.Username, Email: in.Email, Nickname: in.Nickname, RoleID: role.ID, ModuleID: moduleID}
+	user.SetPassword(in.Password)
 	if err := s.repo.Create(ctx, &user); err != nil {
-		log.ErrorContext(ctx, "create user failed: db error", "err", err, "username", username)
+		log.ErrorContext(ctx, "create user failed: db error", "err", err, "username", in.Username)
 		return nil, apperr.WrapCode(apperr.CodeInternal, err)
 	}
-
-	log.InfoContext(ctx, "user created", "user_id", user.ID, "username", username, "role_id", roleID)
+	log.InfoContext(ctx, "user created", "user", user.PublicID, "username", in.Username, "role", role.Name)
 	return s.repo.GetByID(ctx, user.ID)
 }
 
-func (s *UserService) Update(ctx context.Context, id uint, nickname string, roleID uint, moduleID *uint) (*model.User, error) {
-	user, err := s.repo.GetByID(ctx, id)
+func (s *UserService) Update(ctx context.Context, id string, in UserUpdateInput) (*model.User, error) {
+	p := principalFrom(ctx)
+	user, err := s.Get(ctx, id)
 	if err != nil {
-		log.WarnContext(ctx, "update user failed: not found", "user_id", id)
-		return nil, apperr.New(apperr.CodeUserNotFound, "")
+		return nil, err
+	}
+	if !p.Admin && user.Role.Name == model.RoleAdmin {
+		return nil, errOutOfScope()
 	}
 
-	updates := map[string]interface{}{}
-	if nickname != "" {
-		updates["nickname"] = nickname
+	role := &user.Role
+	if in.RoleID != nil {
+		if role, err = s.roleByPublicID(ctx, *in.RoleID); err != nil {
+			return nil, err
+		}
 	}
-	if roleID > 0 {
-		_, err := s.roleRepo.GetByID(ctx, roleID)
-		if err != nil {
-			log.WarnContext(ctx, "update user failed: role not found", "role_id", roleID)
-			return nil, apperr.New(apperr.CodeRoleNotFound, "")
+	moduleID := user.ModuleID
+	if in.ModuleID != nil {
+		if moduleID, err = s.moduleByPublicID(ctx, *in.ModuleID); err != nil {
+			return nil, err
 		}
-		updates["role_id"] = roleID
 	}
-	if moduleID != nil {
-		var count int64
-		if err := s.db.WithContext(ctx).Model(&model.Module{}).Where("id = ?", *moduleID).Count(&count).Error; err != nil {
-			return nil, apperr.WrapCode(apperr.CodeInternal, err)
+	if err := s.guardAssignment(ctx, p, role, moduleID); err != nil {
+		return nil, err
+	}
+	if user.Role.Name == model.RoleAdmin && role.Name != model.RoleAdmin {
+		if err := s.ensureAnotherAdmin(ctx, user.ID); err != nil {
+			return nil, err
 		}
-		if count == 0 {
-			return nil, apperr.New(apperr.CodeModuleNotFound, "")
-		}
-		updates["module_id"] = *moduleID
 	}
 
-	if err := s.repo.Update(ctx, user, updates); err != nil {
-		log.ErrorContext(ctx, "update user failed: db error", "err", err, "user_id", id)
+	updates := map[string]interface{}{"role_id": role.ID, "module_id": moduleID}
+	if in.Nickname != nil {
+		updates["nickname"] = *in.Nickname
+	}
+	if err := s.db.WithContext(ctx).Model(&model.User{}).Where("id = ?", user.ID).Updates(updates).Error; err != nil {
+		log.ErrorContext(ctx, "update user failed: db error", "err", err, "user", id)
 		return nil, apperr.WrapCode(apperr.CodeInternal, err)
 	}
-
-	log.InfoContext(ctx, "user updated", "user_id", id, "username", user.Username, "updates", fmt.Sprintf("%v", updates))
-	return s.repo.GetByID(ctx, id)
+	log.InfoContext(ctx, "user updated", "user", id, "role", role.Name)
+	return s.repo.GetByID(ctx, user.ID)
 }
 
-func (s *UserService) Delete(ctx context.Context, id uint) error {
-	user, err := s.repo.GetByID(ctx, id)
+func (s *UserService) Delete(ctx context.Context, id string) error {
+	p := principalFrom(ctx)
+	user, err := s.Get(ctx, id)
 	if err != nil {
-		log.WarnContext(ctx, "delete user failed: not found", "user_id", id)
-		return apperr.New(apperr.CodeUserNotFound, "")
+		return err
 	}
-
-	if user.RoleID == 1 {
-		count, err := s.repo.CountByRoleID(ctx, 1)
-		if err != nil {
-			return apperr.WrapCode(apperr.CodeInternal, err)
+	if user.Role.Name == model.RoleAdmin {
+		if !p.Admin {
+			return errOutOfScope()
 		}
-		if count <= 1 {
-			log.WarnContext(ctx, "delete user failed: cannot delete last admin", "user_id", id)
-			return apperr.New(apperr.CodeLastAdmin, "")
+		if err := s.ensureAnotherAdmin(ctx, user.ID); err != nil {
+			return err
 		}
 	}
-
-	if err := s.repo.Delete(ctx, id); err != nil {
-		log.ErrorContext(ctx, "delete user failed: db error", "err", err, "user_id", id)
+	if err := s.repo.Delete(ctx, user.ID); err != nil {
+		log.ErrorContext(ctx, "delete user failed: db error", "err", err, "user", id)
 		return apperr.WrapCode(apperr.CodeInternal, err)
 	}
-
-	log.InfoContext(ctx, "user deleted", "user_id", id, "username", user.Username)
+	log.InfoContext(ctx, "user deleted", "user", id, "username", user.Username)
 	return nil
 }
 
-func (s *UserService) Search(ctx context.Context, keyword string, page, size int) ([]model.User, int64, error) {
-	users, total, err := s.repo.Search(ctx, keyword, page, size)
-	if err != nil {
-		log.ErrorContext(ctx, "search users failed", "err", err, "keyword", keyword)
-		return nil, 0, apperr.WrapCode(apperr.CodeInternal, err)
+// guardAssignment keeps scoped principals inside their subtree and prevents
+// them from granting the unscoped admin role.
+func (s *UserService) guardAssignment(ctx context.Context, p Principal, role *model.Role, moduleID *uint) error {
+	if p.Admin {
+		return nil
 	}
-	return users, total, nil
+	if role.Name == model.RoleAdmin {
+		return errOutOfScope()
+	}
+	return requireModuleInScope(ctx, s.db, p, moduleID)
+}
+
+// ensureAnotherAdmin refuses to remove the last remaining admin.
+func (s *UserService) ensureAnotherAdmin(ctx context.Context, excludeUserID uint) error {
+	var count int64
+	err := s.db.WithContext(ctx).Model(&model.User{}).
+		Joins("JOIN roles ON roles.id = users.role_id").
+		Where("roles.name = ? AND users.id <> ?", model.RoleAdmin, excludeUserID).
+		Count(&count).Error
+	if err != nil {
+		return apperr.WrapCode(apperr.CodeInternal, err)
+	}
+	if count == 0 {
+		return apperr.New(apperr.CodeLastAdmin, "")
+	}
+	return nil
+}
+
+func (s *UserService) roleByPublicID(ctx context.Context, id string) (*model.Role, error) {
+	var role model.Role
+	if err := s.db.WithContext(ctx).Where("public_id = ?", id).First(&role).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperr.New(apperr.CodeRoleNotFound, "")
+		}
+		return nil, apperr.WrapCode(apperr.CodeInternal, err)
+	}
+	return &role, nil
+}
+
+// moduleByPublicID resolves an optional module reference; "" means none.
+func (s *UserService) moduleByPublicID(ctx context.Context, id string) (*uint, error) {
+	if id == "" {
+		return nil, nil
+	}
+	var module model.Module
+	if err := s.db.WithContext(ctx).Where("public_id = ?", id).First(&module).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperr.New(apperr.CodeModuleNotFound, "")
+		}
+		return nil, apperr.WrapCode(apperr.CodeInternal, err)
+	}
+	return &module.ID, nil
 }

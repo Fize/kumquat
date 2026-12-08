@@ -9,6 +9,7 @@ import (
 
 type UserRepository interface {
 	GetByID(ctx context.Context, id uint) (*model.User, error)
+	GetByPublicID(ctx context.Context, id string) (*model.User, error)
 	GetByUsername(ctx context.Context, username string) (*model.User, error)
 	GetByEmail(ctx context.Context, email string) (*model.User, error)
 	ExistsByUsername(ctx context.Context, username string) (bool, error)
@@ -68,6 +69,14 @@ func (r *userRepository) ExistsByEmail(ctx context.Context, email string) (bool,
 func (r *userRepository) GetByID(ctx context.Context, id uint) (*model.User, error) {
 	var user model.User
 	if err := r.db.WithContext(ctx).Preload("Role").Preload("Module").First(&user, id).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
+func (r *userRepository) GetByPublicID(ctx context.Context, id string) (*model.User, error) {
+	var user model.User
+	if err := r.db.WithContext(ctx).Preload("Role").Preload("Module").Where("public_id = ?", id).First(&user).Error; err != nil {
 		return nil, err
 	}
 	return &user, nil

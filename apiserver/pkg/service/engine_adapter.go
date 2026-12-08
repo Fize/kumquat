@@ -248,5 +248,12 @@ func clusterObserved(in storagev1alpha1.ManagedCluster) dto.ClusterObserved {
 		value := in.Status.LastKeepAliveTime.Time
 		keepalive = &value
 	}
-	return dto.ClusterObserved{ConnectionMode: string(in.Spec.ConnectionMode), State: string(in.Status.State), KubernetesVersion: in.Status.KubernetesVersion, AgentVersion: in.Status.AgentVersion, LastKeepAliveTime: keepalive}
+	var labels map[string]string
+	if len(in.Labels) > 0 {
+		labels = make(map[string]string, len(in.Labels))
+		for k, v := range in.Labels {
+			labels[k] = v
+		}
+	}
+	return dto.ClusterObserved{ConnectionMode: string(in.Spec.ConnectionMode), State: string(in.Status.State), Labels: labels, KubernetesVersion: in.Status.KubernetesVersion, AgentVersion: in.Status.AgentVersion, LastKeepAliveTime: keepalive}
 }

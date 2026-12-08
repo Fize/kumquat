@@ -303,10 +303,10 @@ func registerRoutes(engine *gin.Engine, db *gorm.DB, authService *service.AuthSe
 		return middleware.RequirePermission(roleService, resource, action)
 	})
 	if clusterController != nil {
-		api.GET("/clusters/:id/addons", authMiddleware.Auth(), principal, middleware.RequirePermission(roleService, model.ResourceCluster, model.ActionRead), resolveHandler(clusterController.GetAddons))
-		api.PUT("/clusters/:id/addons", authMiddleware.Auth(), principal, middleware.RequirePermission(roleService, model.ResourceCluster, model.ActionWrite), resolveHandler(clusterController.UpdateAddons))
+		clusterAuth := []gin.HandlerFunc{authMiddleware.Auth(), principal}
+		api.GET("/clusters/:id/addons", append(clusterAuth, middleware.RequirePermission(roleService, model.ResourceCluster, model.ActionRead), resolveHandler(clusterController.GetAddons))...)
+		api.PUT("/clusters/:id/addons", append(clusterAuth, middleware.RequirePermission(roleService, model.ResourceCluster, model.ActionWrite), resolveHandler(clusterController.UpdateAddons))...)
 	}
-	registerCustomRoutes(api, moduleService, projectService, roleService, authMiddleware, principal)
 }
 
 func resolveHandler(fn func() (gin.HandlerFunc, error)) gin.HandlerFunc {
@@ -317,112 +317,98 @@ func resolveHandler(fn func() (gin.HandlerFunc, error)) gin.HandlerFunc {
 	return h
 }
 
+// registerAdministrativeRoutes wires users, roles, modules and projects. Every
+// route authenticates, resolves the database-backed principal, then checks the
+// role permission table; services additionally confine scoped principals to
+// their module subtree. There are no hard-coded role checks.
 func registerAdministrativeRoutes(api *gin.RouterGroup, userSvc *service.UserService, moduleSvc *service.ModuleService, projectSvc *service.ProjectService, roleSvc *service.RoleService, auth *middleware.AuthMiddleware, principal gin.HandlerFunc) {
-	read := func(resource string) []gin.HandlerFunc {
-		return []gin.HandlerFunc{auth.Auth(), principal, middleware.RequirePermission(roleSvc, resource, model.ActionRead)}
+	can := func(resource, action string, h gin.HandlerFunc) []gin.HandlerFunc {
+		return []gin.HandlerFunc{auth.Auth(), principal, middleware.RequirePermission(roleSvc, resource, action), h}
 	}
-	admin := []gin.HandlerFunc{auth.Auth(), principal, middleware.RequireRole(model.RoleAdmin)}
 	users := handler.NewUserController(userSvc, roleSvc, auth)
-	api.GET("/users", append(read(model.ResourceUser), resolveHandler(users.List))...)
-	api.POST("/users", append(admin, resolveHandler(users.Create))...)
-	api.GET("/users/:id", append(read(model.ResourceUser), resolveHandler(users.Get))...)
-	api.PUT("/users/:id", append(admin, resolveHandler(users.Update))...)
-	api.DELETE("/users/:id", append(admin, resolveHandler(users.Delete))...)
+	api.GET("/users", can(model.ResourceUser, model.ActionRead, resolveHandler(users.List))...)
+	api.POST("/users", can(model.ResourceUser, model.ActionWrite, resolveHandler(users.Create))...)
+	api.GET("/users/:id", can(model.ResourceUser, model.ActionRead, resolveHandler(users.Get))...)
+	api.PUT("/users/:id", can(model.ResourceUser, model.ActionWrite, resolveHandler(users.Update))...)
+	api.DELETE("/users/:id", can(model.ResourceUser, model.ActionWrite, resolveHandler(users.Delete))...)
+
 	roles := handler.NewRoleController(roleSvc, auth)
-	api.GET("/roles", append(admin, resolveHandler(roles.List))...)
-	api.GET("/roles/:id", append(admin, resolveHandler(roles.Get))...)
+	api.GET("/roles", can(model.ResourceRole, model.ActionRead, resolveHandler(roles.List))...)
+	api.GET("/roles/:id", can(model.ResourceRole, model.ActionRead, resolveHandler(roles.Get))...)
+	api.GET("/roles/:id/permissions", can(model.ResourceRole, model.ActionRead, resolveHandler(roles.Permissions))...)
+
 	modules := handler.NewModuleController(moduleSvc, roleSvc, auth)
-	api.GET("/modules", append(read(model.ResourceModule), resolveHandler(modules.List))...)
-	api.POST("/modules", append(admin, resolveHandler(modules.Create))...)
-	api.GET("/modules/:id", append(read(model.ResourceModule), resolveHandler(modules.Get))...)
-	api.PUT("/modules/:id", append(admin, resolveHandler(modules.Update))...)
-	api.DELETE("/modules/:id", append(admin, resolveHandler(modules.Delete))...)
+	api.GET("/modules", can(model.ResourceModule, model.ActionRead, resolveHandler(modules.List))...)
+	api.POST("/modules", can(model.ResourceModule, model.ActionWrite, resolveHandler(modules.Create))...)
+	api.GET("/modules/:id", can(model.ResourceModule, model.ActionRead, resolveHandler(modules.Get))...)
+	api.PUT("/modules/:id", can(model.ResourceModule, model.ActionWrite, resolveHandler(modules.Update))...)
+	api.DELETE("/modules/:id", can(model.ResourceModule, model.ActionWrite, resolveHandler(modules.Delete))...)
+	api.GET("/modules/:id/children", can(model.ResourceModule, model.ActionRead, moduleChildren(moduleSvc))...)
+
 	projects := handler.NewProjectController(projectSvc, roleSvc, auth)
-	api.GET("/projects", append(read(model.ResourceProject), resolveHandler(projects.List))...)
-	api.POST("/projects", append(admin, resolveHandler(projects.Create))...)
-	api.GET("/projects/:id", append(read(model.ResourceProject), resolveHandler(projects.Get))...)
-	api.PUT("/projects/:id", append(admin, resolveHandler(projects.Update))...)
-	api.DELETE("/projects/:id", append(admin, resolveHandler(projects.Delete))...)
+	api.GET("/projects", can(model.ResourceProject, model.ActionRead, resolveHandler(projects.List))...)
+	api.POST("/projects", can(model.ResourceProject, model.ActionWrite, resolveHandler(projects.Create))...)
+	api.GET("/projects/:id", can(model.ResourceProject, model.ActionRead, resolveHandler(projects.Get))...)
+	api.PUT("/projects/:id", can(model.ResourceProject, model.ActionWrite, resolveHandler(projects.Update))...)
+	api.DELETE("/projects/:id", can(model.ResourceProject, model.ActionWrite, resolveHandler(projects.Delete))...)
+	api.GET("/projects/module/:moduleId", can(model.ResourceProject, model.ActionRead, projectsByModule(moduleSvc, projectSvc))...)
 }
 
-func registerCustomRoutes(api *gin.RouterGroup, moduleService *service.ModuleService, projectService *service.ProjectService, roleService *service.RoleService, authMiddleware *middleware.AuthMiddleware, principalMiddleware gin.HandlerFunc) {
-	api.GET("/modules/:id/children", authMiddleware.Auth(), principalMiddleware,
-		middleware.RequirePermission(roleService, "module", "read"),
-		func(c *gin.Context) {
-			id := c.Param("id")
-			principal := service.PrincipalFromContext(c.Request.Context())
-			if !principal.Admin {
-				allowed, scopeErr := moduleService.CanAccess(c.Request.Context(), principal.ModulePublicID, id)
-				if scopeErr != nil {
-					utils.InternalError(c, "failed to evaluate business scope")
-					return
-				}
-				if !allowed {
-					utils.Forbidden(c, service.ErrForbidden.Error())
-					return
-				}
-			}
-			children, err := moduleService.GetChildrenByPublicID(c.Request.Context(), id)
-			if err != nil {
-				log.WarnContext(c.Request.Context(), "get module children failed", "id", id, "err", err)
-				utils.ErrorFromErr(c, err)
+func moduleChildren(moduleService *service.ModuleService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.Param("id")
+		principal := service.PrincipalFromContext(c.Request.Context())
+		if !principal.Admin {
+			allowed, scopeErr := moduleService.CanAccess(c.Request.Context(), principal.ModulePublicID, id)
+			if scopeErr != nil {
+				utils.ErrorFromErr(c, scopeErr)
 				return
 			}
-			list := make([]dto.ModuleDTO, len(children))
-			for i := range children {
-				list[i] = dto.ModuleFromModel(children[i])
+			if !allowed {
+				utils.Forbidden(c, service.ErrForbidden.Error())
+				return
 			}
-			utils.Success(c, list)
-		})
+		}
+		children, err := moduleService.GetChildrenByPublicID(c.Request.Context(), id)
+		if err != nil {
+			log.WarnContext(c.Request.Context(), "get module children failed", "id", id, "err", err)
+			utils.ErrorFromErr(c, err)
+			return
+		}
+		list := make([]dto.ModuleDTO, len(children))
+		for i := range children {
+			list[i] = dto.ModuleFromModel(children[i])
+		}
+		utils.Success(c, list)
+	}
+}
 
-	api.GET("/projects/module/:moduleId", authMiddleware.Auth(), principalMiddleware,
-		middleware.RequirePermission(roleService, "project", "read"),
-		func(c *gin.Context) {
-			moduleId := c.Param("moduleId")
-			principal := service.PrincipalFromContext(c.Request.Context())
-			if !principal.Admin {
-				allowed, scopeErr := moduleService.CanAccess(c.Request.Context(), principal.ModulePublicID, moduleId)
-				if scopeErr != nil {
-					utils.InternalError(c, "failed to evaluate business scope")
-					return
-				}
-				if !allowed {
-					utils.Forbidden(c, service.ErrForbidden.Error())
-					return
-				}
-			}
-			page, size := utils.GetPageSize(c)
-			projects, total, err := projectService.ListByModulePublicID(c.Request.Context(), moduleId, page, size)
-			if err != nil {
-				log.ErrorContext(c.Request.Context(), "list projects by module failed", "module_id", moduleId, "err", err)
-				utils.ErrorFromErr(c, err)
+func projectsByModule(moduleService *service.ModuleService, projectService *service.ProjectService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		moduleID := c.Param("moduleId")
+		principal := service.PrincipalFromContext(c.Request.Context())
+		if !principal.Admin {
+			allowed, scopeErr := moduleService.CanAccess(c.Request.Context(), principal.ModulePublicID, moduleID)
+			if scopeErr != nil {
+				utils.ErrorFromErr(c, scopeErr)
 				return
 			}
-			list := make([]map[string]interface{}, len(projects))
-			for i, p := range projects {
-				list[i] = p.ToResponse()
-			}
-			utils.PageSuccess(c, total, page, size, list)
-		})
-
-	api.GET("/roles/:id/permissions", authMiddleware.Auth(), middleware.RequireRole(model.RoleAdmin),
-		func(c *gin.Context) {
-			id, err := strconv.ParseUint(c.Param("id"), 10, 32)
-			if err != nil {
-				utils.BadRequest(c, "invalid id")
+			if !allowed {
+				utils.Forbidden(c, service.ErrForbidden.Error())
 				return
 			}
-			perms, err := roleService.GetPermissions(c.Request.Context(), uint(id))
-			if err != nil {
-				log.WarnContext(c.Request.Context(), "get role permissions failed", "id", id, "err", err)
-				utils.ErrorFromErr(c, err)
-				return
-			}
-			permissions := make([]dto.PermissionDTO, len(perms))
-			for i := range perms {
-				permissions[i] = dto.PermissionFromModel(perms[i])
-			}
-			utils.Success(c, gin.H{"permissions": permissions})
-		})
-
+		}
+		page, size := utils.GetPageSize(c)
+		projects, total, err := projectService.ListByModulePublicID(c.Request.Context(), moduleID, page, size)
+		if err != nil {
+			log.ErrorContext(c.Request.Context(), "list projects by module failed", "module", moduleID, "err", err)
+			utils.ErrorFromErr(c, err)
+			return
+		}
+		list := make([]map[string]interface{}, len(projects))
+		for i, p := range projects {
+			list[i] = p.ToResponse()
+		}
+		utils.PageSuccess(c, total, page, size, list)
+	}
 }

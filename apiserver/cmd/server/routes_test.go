@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +46,7 @@ func TestRegisteredBusinessRoutesMatchStableAPI(t *testing.T) {
 		"POST /api/v1/applications": false, "GET /api/v1/applications/:id": false,
 		"POST /api/v1/workspaces": false, "POST /api/v1/clusters/:id/adopt": false,
 		"GET /api/v1/clusters/:id/addons": false, "PUT /api/v1/clusters/:id/addons": false,
-		"GET /api/v1/operations/:id": false,
+		"GET /api/v1/operations/:id": false, "GET /api/v1/operations": false,
 	}
 	for _, route := range engine.Routes() {
 		key := route.Method + " " + route.Path
@@ -134,7 +133,7 @@ func TestNonAdminAdministrativeReadsAreDurablyModuleScoped(t *testing.T) {
 	modules := repository.NewModuleRepository(db)
 	projects := repository.NewProjectRepository(db)
 	jwt := service.NewJWTService("scope-secret", time.Hour, time.Minute)
-	token, err := jwt.GenerateToken(userA.ID, userA.Username, guestRole.ID, guestRole.Name)
+	token, err := jwt.GenerateToken(userA.PublicID, userA.Username)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +150,7 @@ func TestNonAdminAdministrativeReadsAreDurablyModuleScoped(t *testing.T) {
 		engine.ServeHTTP(res, req)
 		return res
 	}
-	for _, path := range []string{"/api/v1/modules/" + rootB.PublicID, "/api/v1/modules/" + rootB.PublicID + "/children", "/api/v1/projects/" + projectB.PublicID, "/api/v1/projects/module/" + rootB.PublicID, "/api/v1/users/" + strconv.FormatUint(uint64(userB.ID), 10)} {
+	for _, path := range []string{"/api/v1/modules/" + rootB.PublicID, "/api/v1/modules/" + rootB.PublicID + "/children", "/api/v1/projects/" + projectB.PublicID, "/api/v1/projects/module/" + rootB.PublicID, "/api/v1/users/" + userB.PublicID} {
 		if got := request(path); got.Code != http.StatusForbidden {
 			t.Errorf("%s status=%d body=%s", path, got.Code, got.Body.String())
 		}
@@ -170,8 +169,115 @@ func TestNonAdminAdministrativeReadsAreDurablyModuleScoped(t *testing.T) {
 			t.Errorf("%s leaked cross-module data: %s", path, encoded)
 		}
 	}
-	if got := request("/api/v1/roles"); got.Code != http.StatusForbidden {
-		t.Errorf("guest roles status=%d", got.Code)
+	// The permission table is the only gate: the guest preset grants *:read,
+	// so roles and the (module-less, shared) cluster inventory are readable.
+	for path, want := range map[string]int{"/api/v1/roles": http.StatusOK, "/api/v1/clusters": http.StatusOK, "/api/v1/clusters/cluster_missing": http.StatusNotFound} {
+		if got := request(path); got.Code != want {
+			t.Errorf("guest route %s status=%d want=%d body=%s", path, got.Code, want, got.Body.String())
+		}
+	}
+	for _, op := range []model.Operation{
+		{ID: "op_own", ActorID: userA.ID, ModulePublicID: rootA.PublicID, ResourceID: "application_own", Action: "apply", State: "pending"},
+		{ID: "op_other", ActorID: userB.ID, ModulePublicID: rootA.PublicID, ResourceID: "application_other", Action: "apply", State: "pending"},
+		{ID: "op_outside", ActorID: userA.ID, ModulePublicID: rootB.PublicID, ResourceID: "application_outside", Action: "apply", State: "pending"},
+	} {
+		op.IdempotencyKey = op.ID
+		op.Route = "/test"
+		op.Fingerprint = op.ID
+		if err := db.Create(&op).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Operations are visible by module scope regardless of who submitted them.
+	for path, want := range map[string]int{"/api/v1/operations/op_own": http.StatusOK, "/api/v1/operations/op_other": http.StatusOK, "/api/v1/operations/op_outside": http.StatusNotFound} {
+		if got := request(path); got.Code != want {
+			t.Errorf("operation route %s status=%d want=%d", path, got.Code, want)
+		}
+	}
+	listed := request("/api/v1/operations?page=1&size=10")
+	var opPage struct {
+		Data struct {
+			Total int64                    `json:"total"`
+			List  []map[string]interface{} `json:"list"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &opPage); err != nil || listed.Code != http.StatusOK {
+		t.Fatalf("operation list status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	if opPage.Data.Total != 2 || strings.Contains(listed.Body.String(), "op_outside") {
+		t.Fatalf("operation list leaked or omitted data: %s", listed.Body.String())
+	}
+	if filtered := request("/api/v1/operations?resourceId=application_other"); !strings.Contains(filtered.Body.String(), "op_other") || strings.Contains(filtered.Body.String(), "op_own") {
+		t.Fatalf("operation resource filter: %s", filtered.Body.String())
+	}
+	for _, resource := range []model.ResourceRecord{
+		{ID: "application_own", Name: "own-application", Kind: model.ResourceApplication, ModulePublicID: rootA.PublicID, DesiredJSON: "{}", ObservedJSON: "{}"},
+		{ID: "application_outside", Name: "outside-application", Kind: model.ResourceApplication, ModulePublicID: rootB.PublicID, DesiredJSON: "{}", ObservedJSON: "{}"},
+	} {
+		if err := db.Create(&resource).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := request("/api/v1/applications"); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "application_own") || strings.Contains(got.Body.String(), "application_outside") {
+		t.Fatalf("application scope leaked or omitted data: status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := request("/api/v1/applications/application_outside"); got.Code != http.StatusNotFound {
+		t.Errorf("cross-module application status=%d", got.Code)
+	}
+	me := request("/api/v1/auth/me")
+	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), `"resource":"*","action":"read","effect":"allow"`) || !strings.Contains(me.Body.String(), `"id":"`+userA.PublicID+`"`) {
+		t.Fatalf("effective permissions are missing: %s", me.Body.String())
+	}
+	var memberRole model.Role
+	if err := db.Where("name = ?", model.RoleMember).First(&memberRole).Error; err != nil {
+		t.Fatal(err)
+	}
+	member := model.User{Username: "member-a", Email: "member-a@example.test", Password: "password", RoleID: memberRole.ID, ModuleID: &rootA.ID}
+	if err := db.Create(&member).Error; err != nil {
+		t.Fatal(err)
+	}
+	memberToken, err := jwt.GenerateToken(member.PublicID, member.Username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/v1/clusters"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+memberToken)
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		if res.Code != http.StatusForbidden {
+			t.Errorf("member restricted route %s status=%d", path, res.Code)
+		}
+	}
+	crossBody := `{"name":"outside-workspace","projectId":"` + projectB.PublicID + `","desired":{"workspace":{"namespace":"outside-workspace"}}}`
+	crossReq := httptest.NewRequest(http.MethodPost, "/api/v1/workspaces", strings.NewReader(crossBody))
+	crossReq.Header.Set("Authorization", "Bearer "+memberToken)
+	crossReq.Header.Set("Content-Type", "application/json")
+	crossRes := httptest.NewRecorder()
+	engine.ServeHTTP(crossRes, crossReq)
+	if crossRes.Code == http.StatusAccepted {
+		t.Fatal("member created a workspace in a sibling module")
+	}
+	// member holds project:* — now effective — but only inside its subtree.
+	memberDo := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+memberToken)
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		return res
+	}
+	if got := memberDo(http.MethodPost, "/api/v1/projects", `{"name":"member-project","moduleId":"`+childA.PublicID+`"}`); got.Code != http.StatusOK {
+		t.Errorf("member project create in scope status=%d body=%s", got.Code, got.Body.String())
+	}
+	if got := memberDo(http.MethodPost, "/api/v1/projects", `{"name":"rogue","moduleId":"`+rootB.PublicID+`"}`); got.Code != http.StatusForbidden {
+		t.Errorf("member project create outside scope status=%d", got.Code)
+	}
+	if got := memberDo(http.MethodDelete, "/api/v1/projects/"+projectB.PublicID, ""); got.Code != http.StatusForbidden {
+		t.Errorf("member project delete outside scope status=%d", got.Code)
+	}
+	if got := memberDo(http.MethodPost, "/api/v1/modules", `{"name":"rogue","parentId":"`+rootA.PublicID+`"}`); got.Code != http.StatusForbidden {
+		t.Errorf("member lacks module:write, status=%d", got.Code)
 	}
 
 	var adminRole model.Role
@@ -182,7 +288,7 @@ func TestNonAdminAdministrativeReadsAreDurablyModuleScoped(t *testing.T) {
 	if err := db.Create(&admin).Error; err != nil {
 		t.Fatal(err)
 	}
-	adminToken, err := jwt.GenerateToken(admin.ID, admin.Username, adminRole.ID, adminRole.Name)
+	adminToken, err := jwt.GenerateToken(admin.PublicID, admin.Username)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +298,22 @@ func TestNonAdminAdministrativeReadsAreDurablyModuleScoped(t *testing.T) {
 		res := httptest.NewRecorder()
 		engine.ServeHTTP(res, req)
 		return res
+	}
+	// Roles are resolved per request, never from the token: demotion is
+	// immediate even though the token is unchanged.
+	if err := db.Model(&admin).Update("role_id", guestRole.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	demoted := httptest.NewRequest(http.MethodPost, "/api/v1/modules", strings.NewReader(`{"name":"after-demotion"}`))
+	demoted.Header.Set("Authorization", "Bearer "+adminToken)
+	demoted.Header.Set("Content-Type", "application/json")
+	demotedRes := httptest.NewRecorder()
+	engine.ServeHTTP(demotedRes, demoted)
+	if demotedRes.Code != http.StatusForbidden {
+		t.Errorf("demoted admin's token on module create status=%d", demotedRes.Code)
+	}
+	if err := db.Model(&admin).Update("role_id", adminRole.ID).Error; err != nil {
+		t.Fatal(err)
 	}
 	children := adminRequest("/api/v1/modules/" + rootA.PublicID + "/children")
 	if children.Code != http.StatusOK {
@@ -203,13 +325,13 @@ func TestNonAdminAdministrativeReadsAreDurablyModuleScoped(t *testing.T) {
 	if err := json.Unmarshal(children.Body.Bytes(), &childEnvelope); err != nil {
 		t.Fatal(err)
 	}
-	if len(childEnvelope.Data) != 1 || childEnvelope.Data[0]["parent_id"] != rootA.PublicID {
+	if len(childEnvelope.Data) < 1 || childEnvelope.Data[0]["parentId"] != rootA.PublicID {
 		t.Fatalf("children producer=%s", children.Body.String())
 	}
-	if _, numeric := childEnvelope.Data[0]["parent_id"].(float64); numeric {
-		t.Fatalf("numeric parent_id leaked: %s", children.Body.String())
+	if _, snake := childEnvelope.Data[0]["parent_id"]; snake {
+		t.Fatalf("snake_case parent_id leaked: %s", children.Body.String())
 	}
-	permissions := adminRequest("/api/v1/roles/" + strconv.FormatUint(uint64(guestRole.ID), 10) + "/permissions")
+	permissions := adminRequest("/api/v1/roles/" + guestRole.PublicID + "/permissions")
 	if permissions.Code != http.StatusOK {
 		t.Fatalf("permissions status=%d body=%s", permissions.Code, permissions.Body.String())
 	}

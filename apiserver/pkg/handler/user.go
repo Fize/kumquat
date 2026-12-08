@@ -1,31 +1,12 @@
 package handler
 
 import (
-	"errors"
-	"strconv"
-
 	"github.com/fize/go-ext/log"
 	"github.com/fize/kumquat/apiserver/pkg/middleware"
-	"github.com/fize/kumquat/apiserver/pkg/model"
 	"github.com/fize/kumquat/apiserver/pkg/service"
 	"github.com/fize/kumquat/apiserver/pkg/utils"
 	"github.com/gin-gonic/gin"
 )
-
-type CreateUserRequest struct {
-	Username string `json:"username" binding:"required,min=3,max=32" example:"john_doe"`
-	Email    string `json:"email" binding:"required,email" example:"john@example.com"`
-	Password string `json:"password" binding:"required,min=6,max=32" example:"password123"`
-	Nickname string `json:"nickname" example:"John"`
-	RoleID   uint   `json:"role_id" binding:"required" example:"2"`
-	ModuleID *uint  `json:"module_id" example:"1"`
-}
-
-type UpdateUserRequest struct {
-	Nickname string `json:"nickname" example:"John Updated"`
-	RoleID   uint   `json:"role_id" example:"2"`
-	ModuleID *uint  `json:"module_id" example:"1"`
-}
 
 type UserController struct {
 	svc            *service.UserService
@@ -40,18 +21,10 @@ func NewUserController(userSvc *service.UserService, roleSvc *service.RoleServic
 func (c *UserController) List() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
 		page, size := utils.GetPageSize(ctx)
-		principal := businessPrincipal(ctx)
-		var users []model.User
-		var total int64
-		var err error
-		if principal.Admin {
-			users, total, err = c.svc.List(ctx.Request.Context(), page, size)
-		} else {
-			users, total, err = c.svc.ListScoped(ctx.Request.Context(), principal.ModulePublicID, page, size)
-		}
+		users, total, err := c.svc.List(ctx.Request.Context(), page, size)
 		if err != nil {
 			log.ErrorContext(ctx.Request.Context(), "list users failed", "err", err)
-			utils.InternalError(ctx, err.Error())
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
 		list := make([]map[string]interface{}, len(users))
@@ -64,22 +37,9 @@ func (c *UserController) List() (gin.HandlerFunc, error) {
 
 func (c *UserController) Get() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
-		id, err := strconv.ParseUint(ctx.Param("id"), 10, 32)
+		user, err := c.svc.Get(ctx.Request.Context(), ctx.Param("id"))
 		if err != nil {
-			utils.BadRequest(ctx, "invalid id")
-			return
-		}
-		principal := businessPrincipal(ctx)
-		if !principal.Admin {
-			allowed, scopeErr := c.svc.CanAccess(ctx.Request.Context(), principal.ModulePublicID, uint(id))
-			if !requireScopedAccess(ctx, allowed, scopeErr) {
-				return
-			}
-		}
-		user, err := c.svc.GetByID(ctx.Request.Context(), uint(id))
-		if err != nil {
-			log.WarnContext(ctx.Request.Context(), "get user failed", "id", id, "err", err)
-			utils.NotFound(ctx, "user not found")
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
 		utils.Success(ctx, user.ToResponse())
@@ -93,70 +53,58 @@ func (c *UserController) Create() (gin.HandlerFunc, error) {
 			Email    string `json:"email" binding:"required,email"`
 			Password string `json:"password" binding:"required,min=6,max=32"`
 			Nickname string `json:"nickname"`
-			RoleID   uint   `json:"role_id" binding:"required"`
-			ModuleID *uint  `json:"module_id"`
+			RoleID   string `json:"roleId" binding:"required"`
+			ModuleID string `json:"moduleId"`
 		}
 		if err := ctx.ShouldBindJSON(&req); err != nil {
 			log.WarnContext(ctx.Request.Context(), "create user request validation failed", "err", err)
 			utils.BadRequest(ctx, err.Error())
 			return
 		}
-		user, err := c.svc.Create(ctx.Request.Context(), req.Username, req.Email, req.Password, req.Nickname, req.RoleID, req.ModuleID)
+		user, err := c.svc.Create(ctx.Request.Context(), service.UserCreateInput{
+			Username: req.Username, Email: req.Email, Password: req.Password,
+			Nickname: req.Nickname, RoleID: req.RoleID, ModuleID: req.ModuleID,
+		})
 		if err != nil {
 			log.WarnContext(ctx.Request.Context(), "create user failed", "username", req.Username, "err", err)
-			utils.Conflict(ctx, err.Error())
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
-		log.InfoContext(ctx, "user created", "user_id", user.ID, "username", user.Username)
 		utils.Success(ctx, user.ToResponse())
 	}, nil
 }
 
 func (c *UserController) Update() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
-		id, err := strconv.ParseUint(ctx.Param("id"), 10, 32)
-		if err != nil {
-			utils.BadRequest(ctx, "invalid id")
-			return
-		}
+		id := ctx.Param("id")
 		var req struct {
-			Nickname string `json:"nickname"`
-			RoleID   uint   `json:"role_id"`
-			ModuleID *uint  `json:"module_id"`
+			Nickname *string `json:"nickname"`
+			RoleID   *string `json:"roleId"`
+			ModuleID *string `json:"moduleId"`
 		}
 		if err := ctx.ShouldBindJSON(&req); err != nil {
-			log.WarnContext(ctx.Request.Context(), "update user request validation failed", "id", id, "err", err)
+			log.WarnContext(ctx.Request.Context(), "update user request validation failed", "user", id, "err", err)
 			utils.BadRequest(ctx, err.Error())
 			return
 		}
-		user, err := c.svc.Update(ctx.Request.Context(), uint(id), req.Nickname, req.RoleID, req.ModuleID)
+		user, err := c.svc.Update(ctx.Request.Context(), id, service.UserUpdateInput{Nickname: req.Nickname, RoleID: req.RoleID, ModuleID: req.ModuleID})
 		if err != nil {
-			log.WarnContext(ctx.Request.Context(), "update user failed", "id", id, "err", err)
-			utils.NotFound(ctx, err.Error())
+			log.WarnContext(ctx.Request.Context(), "update user failed", "user", id, "err", err)
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
-		log.InfoContext(ctx, "user updated", "user_id", user.ID)
 		utils.Success(ctx, user.ToResponse())
 	}, nil
 }
 
 func (c *UserController) Delete() (gin.HandlerFunc, error) {
 	return func(ctx *gin.Context) {
-		id, err := strconv.ParseUint(ctx.Param("id"), 10, 32)
-		if err != nil {
-			utils.BadRequest(ctx, "invalid id")
+		id := ctx.Param("id")
+		if err := c.svc.Delete(ctx.Request.Context(), id); err != nil {
+			log.WarnContext(ctx.Request.Context(), "delete user failed", "user", id, "err", err)
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
-		if err := c.svc.Delete(ctx.Request.Context(), uint(id)); err != nil {
-			log.WarnContext(ctx.Request.Context(), "delete user failed", "id", id, "err", err)
-			if errors.Is(err, errors.New("cannot delete last admin")) {
-				utils.Forbidden(ctx, err.Error())
-			} else {
-				utils.NotFound(ctx, err.Error())
-			}
-			return
-		}
-		log.InfoContext(ctx.Request.Context(), "user deleted", "user_id", id)
 		utils.SuccessWithMessage(ctx, "deleted", nil)
 	}, nil
 }

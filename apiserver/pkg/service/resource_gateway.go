@@ -48,11 +48,26 @@ func ContextWithPrincipal(ctx context.Context, p Principal) context.Context {
 	return context.WithValue(ctx, principalContextKey{}, p)
 }
 
-// PrincipalForUser derives scope from durable user/module records. HTTP
-// handlers must use this rather than accepting ownership fields from clients.
-func (s *ResourceGateway) PrincipalForUser(ctx context.Context, userID uint, _ string) (Principal, error) {
+// RequestPrincipal returns the principal attached by the HTTP principal
+// middleware. Unlike PrincipalFromContext it never falls back to the trusted
+// internal principal, so authorization code fails closed.
+func RequestPrincipal(ctx context.Context) (Principal, bool) {
+	p, ok := ctx.Value(principalContextKey{}).(Principal)
+	return p, ok
+}
+
+// ErrUnknownUser means the token's subject no longer exists.
+var ErrUnknownUser = errors.New("authenticated user no longer exists")
+
+// PrincipalForUser derives role and scope from durable user/module records.
+// HTTP handlers must use this rather than accepting ownership fields from
+// clients or trusting token claims.
+func (s *ResourceGateway) PrincipalForUser(ctx context.Context, userPublicID string) (Principal, error) {
 	var user model.User
-	if err := s.db.WithContext(ctx).Preload("Role").Preload("Module").First(&user, userID).Error; err != nil {
+	if err := s.db.WithContext(ctx).Preload("Role").Preload("Module").Where("public_id = ?", userPublicID).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return Principal{}, ErrUnknownUser
+		}
 		return Principal{}, err
 	}
 	p := Principal{UserID: user.ID, RoleID: user.RoleID, RoleName: user.Role.Name, Admin: user.Role.Name == model.RoleAdmin}
@@ -79,11 +94,29 @@ func PrincipalFromContext(ctx context.Context) Principal {
 
 func principalFrom(ctx context.Context) Principal { return PrincipalFromContext(ctx) }
 
+func scopedModuleIDs(db *gorm.DB, p Principal) ([]uint, error) {
+	var root model.Module
+	query := db.Session(&gorm.Session{NewDB: true})
+	if err := query.Where("public_id = ?", p.ModulePublicID).First(&root).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return descendantModuleIDs(db.Session(&gorm.Session{NewDB: true}), root.ID)
+}
+
 func scopeDB(db *gorm.DB, p Principal) *gorm.DB {
 	if p.Admin {
 		return db
 	}
-	return db.Where("module_public_id = ?", p.ModulePublicID)
+	ids, err := scopedModuleIDs(db, p)
+	if err != nil {
+		db.AddError(err)
+		return db
+	}
+	subquery := db.Session(&gorm.Session{NewDB: true}).Model(&model.Module{}).Select("public_id").Where("id IN ?", ids)
+	return db.Where("module_public_id IN (?)", subquery)
 }
 
 func resourceActive(db *gorm.DB) *gorm.DB { return db.Where("archived_at IS NULL") }
@@ -155,7 +188,7 @@ func (s *ResourceGateway) Create(ctx context.Context, kind string, in ResourceIn
 	fingerprint := requestFingerprint(actor, route, "create", "", in)
 	var result model.Operation
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if found, e := findIdempotent(tx, actor.UserID, idempotencyKey, fingerprint, &result); found || e != nil {
+		if found, e := findIdempotent(tx, actor, idempotencyKey, fingerprint, &result); found || e != nil {
 			return e
 		}
 		record := model.ResourceRecord{ID: newPublicID(kind), Kind: kind, Name: in.Name, EngineName: in.Name, DesiredJSON: string(desired), DesiredHash: desiredDigest(string(desired)), DesiredRevision: 1, SyncState: "pending", Source: "api"}
@@ -167,7 +200,11 @@ func (s *ResourceGateway) Create(ctx context.Context, kind string, in ResourceIn
 			var project model.Project
 			query := tx.Preload("Module").Where("projects.public_id = ?", in.ProjectID)
 			if !actor.Admin {
-				query = query.Joins("JOIN modules ON modules.id = projects.module_id").Where("modules.public_id = ?", actor.ModulePublicID)
+				ids, scopeErr := scopedModuleIDs(tx, actor)
+				if scopeErr != nil {
+					return scopeErr
+				}
+				query = query.Where("projects.module_id IN ?", ids)
 			}
 			if err := query.First(&project).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 				return errors.New("project not found")
@@ -218,20 +255,27 @@ func (s *ResourceGateway) Create(ctx context.Context, kind string, in ResourceIn
 		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: result.ID, ResourceID: record.ID, Action: "apply", DesiredRevision: record.DesiredRevision, AvailableAt: time.Now()}).Error
 	})
 	if err != nil && isUniqueConflict(err) {
-		if found, replayErr := findIdempotent(s.db.WithContext(ctx), actor.UserID, idempotencyKey, fingerprint, &result); found || replayErr != nil {
+		if found, replayErr := findIdempotent(s.db.WithContext(ctx), actor, idempotencyKey, fingerprint, &result); found || replayErr != nil {
 			return &result, replayErr
 		}
 	}
 	return &result, err
 }
 
-func findIdempotent(db *gorm.DB, actorID uint, key, fingerprint string, op *model.Operation) (bool, error) {
-	err := db.Where("actor_id = ? AND idempotency_key = ?", actorID, key).First(op).Error
+func findIdempotent(db *gorm.DB, actor Principal, key, fingerprint string, op *model.Operation) (bool, error) {
+	err := db.Where("actor_id = ? AND idempotency_key = ?", actor.UserID, key).First(op).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if !actor.Admin {
+		var scoped model.Operation
+		if err := scopeDB(db.Session(&gorm.Session{NewDB: true}), actor).Where("id = ? AND actor_id = ?", op.ID, actor.UserID).First(&scoped).Error; err != nil {
+			*op = model.Operation{}
+			return true, err
+		}
 	}
 	if op.Fingerprint != fingerprint {
 		return true, ErrIdempotencyConflict
@@ -298,7 +342,7 @@ func (s *ResourceGateway) Update(ctx context.Context, id, kind string, in Resour
 	fingerprint := requestFingerprint(actor, route, "update", id, in)
 	var op model.Operation
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if found, e := findIdempotent(tx, actor.UserID, idempotencyKey, fingerprint, &op); found || e != nil {
+		if found, e := findIdempotent(tx, actor, idempotencyKey, fingerprint, &op); found || e != nil {
 			return e
 		}
 		if hasDesired(in.Desired) {
@@ -326,7 +370,7 @@ func (s *ResourceGateway) Update(ctx context.Context, id, kind string, in Resour
 		if hasDesired(in.Desired) {
 			previousRevision--
 		}
-		result := tx.Model(&model.ResourceRecord{}).Where("id = ? AND archived_at IS NULL AND desired_revision = ? AND sync_state <> ? AND state <> ?", record.ID, previousRevision, "deleting", "archived").Updates(updates)
+		result := scopeDB(tx.Model(&model.ResourceRecord{}), actor).Where("id = ? AND archived_at IS NULL AND desired_revision = ? AND sync_state <> ? AND state <> ?", record.ID, previousRevision, "deleting", "archived").Updates(updates)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -340,7 +384,7 @@ func (s *ResourceGateway) Update(ctx context.Context, id, kind string, in Resour
 		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: op.ID, ResourceID: id, Action: "apply", DesiredRevision: record.DesiredRevision, AvailableAt: time.Now()}).Error
 	})
 	if err != nil && isUniqueConflict(err) {
-		if found, replayErr := findIdempotent(s.db.WithContext(ctx), actor.UserID, idempotencyKey, fingerprint, &op); found || replayErr != nil {
+		if found, replayErr := findIdempotent(s.db.WithContext(ctx), actor, idempotencyKey, fingerprint, &op); found || replayErr != nil {
 			return &op, replayErr
 		}
 	}
@@ -356,7 +400,7 @@ func (s *ResourceGateway) Delete(ctx context.Context, id, kind, idempotencyKey s
 	fingerprint := requestFingerprint(actor, route, "delete", id, nil)
 	var op model.Operation
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if found, e := findIdempotent(tx, actor.UserID, idempotencyKey, fingerprint, &op); found || e != nil {
+		if found, e := findIdempotent(tx, actor, idempotencyKey, fingerprint, &op); found || e != nil {
 			return e
 		}
 		var record model.ResourceRecord
@@ -385,7 +429,7 @@ func (s *ResourceGateway) Delete(ctx context.Context, id, kind, idempotencyKey s
 		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: op.ID, ResourceID: id, Action: "delete", DesiredRevision: record.DesiredRevision, AvailableAt: time.Now()}).Error
 	})
 	if err != nil && isUniqueConflict(err) {
-		if found, replayErr := findIdempotent(s.db.WithContext(ctx), actor.UserID, idempotencyKey, fingerprint, &op); found || replayErr != nil {
+		if found, replayErr := findIdempotent(s.db.WithContext(ctx), actor, idempotencyKey, fingerprint, &op); found || replayErr != nil {
 			return &op, replayErr
 		}
 	}
@@ -419,10 +463,20 @@ func recordView(r model.ResourceRecord) (dto.ResourceView, error) {
 	}
 	return dto.ResourceView{ID: r.ID, Kind: r.Kind, Name: r.Name, ParentID: r.ParentID, ProjectID: r.ProjectPublicID, ModuleID: r.ModulePublicID, Desired: desired, Observed: observed, ObservedAt: r.ObservedAt, SyncState: r.SyncState, Source: r.Source, State: r.State}, nil
 }
+
+// kindScope applies module scope to business resources. Clusters are shared
+// infrastructure outside the module tree; the cluster permission gates them.
+func kindScope(db *gorm.DB, actor Principal, kind string) *gorm.DB {
+	if kind == model.ResourceCluster {
+		return db
+	}
+	return scopeDB(db, actor)
+}
+
 func (s *ResourceGateway) Get(ctx context.Context, id, kind string) (*dto.ResourceView, error) {
 	actor := principalFrom(ctx)
 	var r model.ResourceRecord
-	if err := resourceActive(scopeDB(s.db.WithContext(ctx), actor)).Where("id = ? AND kind = ?", id, kind).First(&r).Error; err != nil {
+	if err := resourceActive(kindScope(s.db.WithContext(ctx), actor, kind)).Where("id = ? AND kind = ?", id, kind).First(&r).Error; err != nil {
 		return nil, err
 	}
 	v, err := recordView(r)
@@ -434,10 +488,7 @@ func (s *ResourceGateway) Get(ctx context.Context, id, kind string) (*dto.Resour
 func (s *ResourceGateway) List(ctx context.Context, kind string) ([]dto.ResourceView, error) {
 	actor := principalFrom(ctx)
 	var rs []model.ResourceRecord
-	query := resourceActive(scopeDB(s.db.WithContext(ctx), actor)).Where("kind = ?", kind)
-	if kind == model.ResourceCluster && !actor.Admin {
-		query = query.Where("1 = 0")
-	}
+	query := resourceActive(kindScope(s.db.WithContext(ctx), actor, kind)).Where("kind = ?", kind)
 	if err := query.Order("created_at desc").Find(&rs).Error; err != nil {
 		return nil, err
 	}
@@ -451,24 +502,53 @@ func (s *ResourceGateway) List(ctx context.Context, kind string) ([]dto.Resource
 	}
 	return out, nil
 }
-func (s *ResourceGateway) Operation(ctx context.Context, id string) (*model.Operation, error) {
-	actor := principalFrom(ctx)
-	var op model.Operation
-	query := s.db.WithContext(ctx).Where("id = ?", id)
-	if !actor.Admin {
-		query = query.Where("actor_id = ? AND module_public_id = ?", actor.UserID, actor.ModulePublicID)
+
+// operationScope limits non-admin callers to operations on resources inside
+// their module subtree (whoever submitted them), plus their own operations on
+// module-less resources such as clusters. Operations carry no request body, so
+// this exposes nothing beyond the resources the caller can already read.
+func operationScope(db *gorm.DB, actor Principal) *gorm.DB {
+	if actor.Admin {
+		return db
 	}
-	if err := query.First(&op).Error; err != nil {
+	ids, err := scopedModuleIDs(db, actor)
+	if err != nil {
+		db.AddError(err)
+		return db
+	}
+	modules := db.Session(&gorm.Session{NewDB: true}).Model(&model.Module{}).Select("public_id").Where("id IN ?", ids)
+	return db.Where("module_public_id IN (?) OR (module_public_id = '' AND actor_id = ?)", modules, actor.UserID)
+}
+
+func (s *ResourceGateway) Operation(ctx context.Context, id string) (*model.Operation, error) {
+	var op model.Operation
+	if err := operationScope(s.db.WithContext(ctx), principalFrom(ctx)).Where("id = ?", id).First(&op).Error; err != nil {
 		return nil, err
 	}
 	return &op, nil
 }
 
-func (s *ResourceGateway) AdoptCluster(ctx context.Context, id, key string) (*model.Operation, error) {
-	actor := principalFrom(ctx)
-	if !actor.Admin {
-		return nil, ErrForbidden
+// ListOperations returns visible operations newest first, optionally limited
+// to one resource. This is the durable history shared by Web and CLI.
+func (s *ResourceGateway) ListOperations(ctx context.Context, resourceID string, page, size int) ([]model.Operation, int64, error) {
+	query := operationScope(s.db.WithContext(ctx).Model(&model.Operation{}), principalFrom(ctx))
+	if resourceID != "" {
+		query = query.Where("resource_id = ?", resourceID)
 	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	ops := []model.Operation{}
+	if err := query.Order("created_at desc").Order("id desc").Offset((page - 1) * size).Limit(size).Find(&ops).Error; err != nil {
+		return nil, 0, err
+	}
+	return ops, total, nil
+}
+
+func (s *ResourceGateway) AdoptCluster(ctx context.Context, id, key string) (*model.Operation, error) {
+	// Authorization is the cluster:write permission checked by the route.
+	actor := principalFrom(ctx)
 	if key == "" {
 		key = newPublicID("idem")
 	}
@@ -476,7 +556,7 @@ func (s *ResourceGateway) AdoptCluster(ctx context.Context, id, key string) (*mo
 	fingerprint := requestFingerprint(actor, route, "adopt", id, nil)
 	var op model.Operation
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if found, e := findIdempotent(tx, actor.UserID, key, fingerprint, &op); found || e != nil {
+		if found, e := findIdempotent(tx, actor, key, fingerprint, &op); found || e != nil {
 			return e
 		}
 		var r model.ResourceRecord
@@ -500,7 +580,7 @@ func (s *ResourceGateway) AdoptCluster(ctx context.Context, id, key string) (*mo
 		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: op.ID, ResourceID: id, Action: "adopt", DesiredRevision: r.DesiredRevision, AvailableAt: time.Now()}).Error
 	})
 	if err != nil && isUniqueConflict(err) {
-		if found, replayErr := findIdempotent(s.db.WithContext(ctx), actor.UserID, key, fingerprint, &op); found || replayErr != nil {
+		if found, replayErr := findIdempotent(s.db.WithContext(ctx), actor, key, fingerprint, &op); found || replayErr != nil {
 			return &op, replayErr
 		}
 	}
@@ -511,6 +591,9 @@ func (s *ResourceGateway) AdoptCluster(ctx context.Context, id, key string) (*mo
 // object. Once assigned, ParentID remains immutable; this is not a transfer.
 func (s *ResourceGateway) AdoptExisting(ctx context.Context, id, kind string, in ResourceInput, key string) (*model.Operation, error) {
 	actor := principalFrom(ctx)
+	// Scope rule, not a role shortcut: unassigned objects belong to no module,
+	// so only an unscoped principal can see them. Letting a scoped principal
+	// claim them would pull another tenant's workload into its own module.
 	if !actor.Admin {
 		return nil, ErrForbidden
 	}
@@ -524,7 +607,7 @@ func (s *ResourceGateway) AdoptExisting(ctx context.Context, id, kind string, in
 	fingerprint := requestFingerprint(actor, route, "adopt", id, in)
 	var op model.Operation
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if found, e := findIdempotent(tx, actor.UserID, key, fingerprint, &op); found || e != nil {
+		if found, e := findIdempotent(tx, actor, key, fingerprint, &op); found || e != nil {
 			return e
 		}
 		var r model.ResourceRecord
@@ -601,7 +684,7 @@ func (s *ResourceGateway) AdoptExisting(ctx context.Context, id, kind string, in
 		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: op.ID, ResourceID: r.ID, Action: "adopt-existing", DesiredRevision: r.DesiredRevision, AvailableAt: time.Now()}).Error
 	})
 	if err != nil && isUniqueConflict(err) {
-		if found, replayErr := findIdempotent(s.db.WithContext(ctx), actor.UserID, key, fingerprint, &op); found || replayErr != nil {
+		if found, replayErr := findIdempotent(s.db.WithContext(ctx), actor, key, fingerprint, &op); found || replayErr != nil {
 			return &op, replayErr
 		}
 	}
@@ -677,18 +760,32 @@ func (s *ResourceGateway) EnsureDesired(ctx context.Context) error {
 
 func (s *ResourceGateway) enqueueRepair(ctx context.Context, r model.ResourceRecord) error {
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// EnsureDesired and SyncObserved work from snapshots. Serialize repair
+		// eligibility with Delete so a stale snapshot cannot enqueue work after
+		// deletion, archival, or a newer desired revision has taken authority.
+		var current model.ResourceRecord
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(
+			"id = ? AND desired_revision = ? AND archived_at IS NULL AND sync_state <> ? AND state <> ? AND source = ?",
+			r.ID, r.DesiredRevision, "deleting", "archived", "api",
+		).First(&current).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		var count int64
-		if err := tx.Model(&model.OutboxEvent{}).Where("resource_id = ? AND processed_at IS NULL", r.ID).Count(&count).Error; err != nil {
+		if err := tx.Model(&model.OutboxEvent{}).Where("resource_id = ? AND processed_at IS NULL", current.ID).Count(&count).Error; err != nil {
 			return err
 		}
 		if count > 0 {
 			return nil
 		}
-		op := model.Operation{ID: newPublicID("op"), IdempotencyKey: newPublicID("repair"), Route: "internal/reconcile", Fingerprint: r.DesiredHash, ResourceID: r.ID, Action: "apply", State: "pending", ModulePublicID: r.ModulePublicID}
+		op := model.Operation{ID: newPublicID("op"), IdempotencyKey: newPublicID("repair"), Route: "internal/reconcile", Fingerprint: current.DesiredHash, ResourceID: current.ID, Action: "apply", State: "pending", ModulePublicID: current.ModulePublicID}
 		if err := tx.Create(&op).Error; err != nil {
 			return err
 		}
-		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: op.ID, ResourceID: r.ID, Action: "apply", DesiredRevision: r.DesiredRevision, AvailableAt: time.Now()}).Error
+		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: op.ID, ResourceID: current.ID, Action: "apply", DesiredRevision: current.DesiredRevision, AvailableAt: time.Now()}).Error
 	}); err != nil {
 		return err
 	}
@@ -884,15 +981,16 @@ func (s *ResourceGateway) markMissingAndRepair(ctx context.Context, r model.Reso
 		return nil
 	}
 	now := time.Now()
-	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.ResourceRecord{}).Where("id = ? AND desired_revision = ? AND archived_at IS NULL", r.ID, r.DesiredRevision).Updates(map[string]any{"sync_state": "stale", "observed_json": "", "observed_at": &now}).Error; err != nil {
-			return err
-		}
-		return nil
-	}); err != nil {
-		return err
+	result := s.db.WithContext(ctx).Model(&model.ResourceRecord{}).Where(
+		"id = ? AND desired_revision = ? AND archived_at IS NULL AND sync_state <> ? AND state <> ?",
+		r.ID, r.DesiredRevision, "deleting", "archived",
+	).Updates(map[string]any{"sync_state": "stale", "observed_json": "", "observed_at": &now})
+	if result.Error != nil {
+		return result.Error
 	}
-	if r.Source != "api" {
+	// A stale read may no longer describe an eligible record. Do not clear its
+	// current status or queue a repair when the guarded update did not apply.
+	if result.RowsAffected != 1 || r.Source != "api" {
 		return nil
 	}
 	// EnsureDesired is also called independently by the worker; enqueue here so
@@ -1011,7 +1109,14 @@ func (s *ResourceGateway) ReconcileOne(ctx context.Context) error {
 			} else {
 				claimed.AvailableAt = time.Now().Add(time.Duration(claimed.Attempts) * time.Second)
 				op.State = "retrying"
-				r.SyncState = "retrying"
+				if event.Action == "delete" {
+					// The delete event's next attempt requires the durable deleting
+					// intent. Retry progress belongs to the operation, not a loss of
+					// that resource lifecycle predicate.
+					r.SyncState = "deleting"
+				} else {
+					r.SyncState = "retrying"
+				}
 			}
 		} else {
 			claimed.ProcessedAt = &now
@@ -1020,6 +1125,7 @@ func (s *ResourceGateway) ReconcileOne(ctx context.Context) error {
 			if event.Action == "adopt" || event.Action == "adopt-existing" {
 				r.State = "adopted"
 			} else if event.Action == "delete" {
+				op.Error = ""
 				r.State = "archived"
 				r.ArchivedAt = &now
 				r.ActiveKey = nil

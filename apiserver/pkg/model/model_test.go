@@ -45,6 +45,7 @@ func TestUser_CheckPassword(t *testing.T) {
 
 func TestUser_ToResponse(t *testing.T) {
 	u := &User{
+		PublicID: "user_0a1b",
 		Username: "testuser",
 		Email:    "test@example.com",
 		Nickname: "Test",
@@ -53,29 +54,27 @@ func TestUser_ToResponse(t *testing.T) {
 	u.ID = 1
 
 	resp := u.ToResponse()
-	assert.Equal(t, uint(1), resp["id"])
+	assert.Equal(t, "user_0a1b", resp["id"])
 	assert.Equal(t, "testuser", resp["username"])
 	assert.Equal(t, "test@example.com", resp["email"])
-	assert.Equal(t, uint(2), resp["role_id"])
-	// No role loaded, should not have role key
-	_, hasRole := resp["role"]
-	assert.False(t, hasRole)
+	// No role loaded: no role reference, and never the numeric key.
+	for _, key := range []string{"role", "roleId", "role_id", "module_id", "created_at"} {
+		assert.NotContains(t, resp, key)
+	}
 }
 
-func TestUser_ToResponse_WithRole(t *testing.T) {
-	role := Role{Name: "admin"}
+func TestUser_ToResponse_WithRoleAndModule(t *testing.T) {
+	role := Role{PublicID: "role_0c0d", Name: "admin"}
 	role.ID = 2
+	module := Module{PublicID: "module_0e0f", Name: "pay", Path: "/pay"}
+	module.ID = 7
 
-	u := &User{
-		Username: "testuser",
-		Email:    "test@example.com",
-		RoleID:   2,
-		Role:     role,
-	}
+	u := &User{PublicID: "user_0a1b", Username: "testuser", RoleID: 2, Role: role, ModuleID: &module.ID, Module: &module}
 	u.ID = 1
 
 	resp := u.ToResponse()
-	assert.Equal(t, uint(2), resp["role_id"])
-	_, hasRole := resp["role"]
-	assert.True(t, hasRole)
+	assert.Equal(t, "role_0c0d", resp["roleId"])
+	assert.Equal(t, "module_0e0f", resp["moduleId"])
+	assert.Equal(t, "role_0c0d", resp["role"].(map[string]interface{})["id"])
+	assert.Equal(t, "module_0e0f", resp["module"].(map[string]interface{})["id"])
 }

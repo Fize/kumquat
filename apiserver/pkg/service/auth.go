@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/fize/go-ext/log"
+	"github.com/fize/kumquat/apiserver/pkg/dto"
 	apperr "github.com/fize/kumquat/apiserver/pkg/errors"
 	"github.com/fize/kumquat/apiserver/pkg/model"
 	"github.com/fize/kumquat/apiserver/pkg/repository"
@@ -17,6 +18,22 @@ type AuthService struct {
 	roleRepo   repository.RoleRepository
 	jwtService *JWTService
 	db         *gorm.DB
+}
+
+func (s *AuthService) UserResponse(ctx context.Context, user *model.User) (map[string]interface{}, error) {
+	permissions, err := s.roleRepo.GetPermissionsByRoleID(ctx, user.RoleID)
+	if err != nil {
+		return nil, err
+	}
+	// The permission table is the single source of truth; clients receive it
+	// verbatim and evaluate it with the same wildcard and deny-first rules.
+	result := make([]dto.PermissionDTO, 0, len(permissions))
+	for _, permission := range permissions {
+		result = append(result, dto.PermissionFromModel(permission))
+	}
+	response := user.ToResponse()
+	response["permissions"] = result
+	return response, nil
 }
 
 func NewAuthService(repo repository.UserRepository, roleRepo repository.RoleRepository, jwtService *JWTService, db *gorm.DB) *AuthService {
@@ -39,12 +56,14 @@ func (s *AuthService) Login(ctx context.Context, username, password string) (str
 		return "", nil, apperr.New(apperr.CodeInvalidPassword, "invalid username or password")
 	}
 
-	if err := s.db.Model(user).Association("Role").Find(&user.Role); err != nil {
-		log.ErrorContext(ctx, "login failed: load role error", "err", err, "user_id", user.ID)
+	// Reload with role and module so the login response matches /auth/me.
+	user, err = s.repo.GetByID(ctx, user.ID)
+	if err != nil {
+		log.ErrorContext(ctx, "login failed: load user error", "err", err, "username", username)
 		return "", nil, apperr.WrapCode(apperr.CodeInternal, err)
 	}
 
-	token, err := s.jwtService.GenerateToken(user.ID, user.Username, user.RoleID, user.Role.Name)
+	token, err := s.jwtService.GenerateToken(user.PublicID, user.Username)
 	if err != nil {
 		log.ErrorContext(ctx, "login failed: generate token error", "err", err, "user_id", user.ID)
 		return "", nil, apperr.WrapCode(apperr.CodeInternal, err)
@@ -54,8 +73,8 @@ func (s *AuthService) Login(ctx context.Context, username, password string) (str
 	return token, user, nil
 }
 
-func (s *AuthService) ChangePassword(ctx context.Context, userID uint, oldPassword, newPassword string) error {
-	user, err := s.repo.GetByID(ctx, userID)
+func (s *AuthService) ChangePassword(ctx context.Context, userID string, oldPassword, newPassword string) error {
+	user, err := s.GetUserByPublicID(ctx, userID)
 	if err != nil {
 		log.WarnContext(ctx, "change password failed: user not found", "user_id", userID)
 		return apperr.New(apperr.CodeUserNotFound, "")
@@ -76,8 +95,9 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uint, oldPasswo
 	return nil
 }
 
-func (s *AuthService) GetUserByID(ctx context.Context, userID uint) (*model.User, error) {
-	user, err := s.repo.GetByID(ctx, userID)
+// GetUserByPublicID loads a user (with role and module) by public ID.
+func (s *AuthService) GetUserByPublicID(ctx context.Context, userID string) (*model.User, error) {
+	user, err := s.repo.GetByPublicID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, apperr.New(apperr.CodeUserNotFound, "")

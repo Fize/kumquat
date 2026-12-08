@@ -7,15 +7,18 @@ import (
 	"gorm.io/gorm"
 )
 
+// User references its role and module by internal numeric keys. The API only
+// ever exposes PublicID, Role.PublicID and Module.PublicID.
 type User struct {
 	Base
+	PublicID string  `json:"id" gorm:"size:40;not null;uniqueIndex;<-:create"`
 	Username string  `json:"username" gorm:"uniqueIndex;not null;size:64"`
 	Email    string  `json:"email" gorm:"uniqueIndex;not null;size:128"`
 	Password string  `json:"-" gorm:"not null;size:256"`
 	Nickname string  `json:"nickname" gorm:"size:64"`
-	RoleID   uint    `json:"role_id" gorm:"not null;default:3"`
+	RoleID   uint    `json:"-" gorm:"not null"`
 	Role     Role    `json:"role" gorm:"foreignKey:RoleID"`
-	ModuleID *uint   `json:"module_id,omitempty" gorm:"index"`
+	ModuleID *uint   `json:"-" gorm:"index"`
 	Module   *Module `json:"module,omitempty" gorm:"foreignKey:ModuleID"`
 }
 
@@ -24,6 +27,9 @@ func (User) TableName() string {
 }
 
 func (u *User) BeforeCreate(tx *gorm.DB) error {
+	if u.PublicID == "" {
+		u.PublicID = NewPublicID("user")
+	}
 	return u.hashPasswordIfNeeded()
 }
 
@@ -53,19 +59,19 @@ func (u *User) SetPassword(password string) {
 
 func (u *User) ToResponse() map[string]interface{} {
 	resp := map[string]interface{}{
-		"id":         u.ID,
-		"username":   u.Username,
-		"email":      u.Email,
-		"nickname":   u.Nickname,
-		"role_id":    u.RoleID,
-		"created_at": u.CreatedAt,
-		"updated_at": u.UpdatedAt,
+		"id":        u.PublicID,
+		"username":  u.Username,
+		"email":     u.Email,
+		"nickname":  u.Nickname,
+		"createdAt": u.CreatedAt,
+		"updatedAt": u.UpdatedAt,
 	}
-	if u.Role.ID > 0 {
+	if u.Role.PublicID != "" {
+		resp["roleId"] = u.Role.PublicID
 		resp["role"] = u.Role.ToResponse()
 	}
-	if u.Module != nil {
-		resp["module_id"] = u.ModuleID
+	if u.Module != nil && u.Module.PublicID != "" {
+		resp["moduleId"] = u.Module.PublicID
 		resp["module"] = u.Module.ToResponse()
 	}
 	return resp

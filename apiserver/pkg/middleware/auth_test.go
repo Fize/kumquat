@@ -66,7 +66,7 @@ func TestAuthMiddleware_Auth_ValidToken(t *testing.T) {
 	jwtSvc := service.NewJWTService("test-secret", time.Hour, 10*time.Minute)
 	m := NewAuthMiddleware(jwtSvc)
 
-	token, err := jwtSvc.GenerateToken(1, "testuser", 2, "admin")
+	token, err := jwtSvc.GenerateToken("user_0a1b2c", "testuser")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,42 +80,20 @@ func TestAuthMiddleware_Auth_ValidToken(t *testing.T) {
 	handler(c)
 
 	assert.False(t, c.IsAborted())
-	assert.Equal(t, uint(1), GetUserID(c))
+	assert.Equal(t, "user_0a1b2c", GetUserID(c))
 	assert.Equal(t, "testuser", c.GetString(ContextKeyUsername))
-	assert.Equal(t, uint(2), GetRoleID(c))
-	assert.Equal(t, "admin", GetRoleName(c))
 }
 
-func TestRequireRole(t *testing.T) {
+// RequirePermission must never fall back to the trusted internal principal
+// when a route forgot to resolve the request principal.
+func TestRequirePermissionFailsClosedWithoutPrincipal(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
 
-	t.Run("allowed role", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Set(ContextKeyRoleName, "admin")
+	RequirePermission(nil, "user", "read")(c)
 
-		called := false
-		handler := RequireRole("admin")
-		handler(c)
-		// Manually call next handler since we can't use c.Handlers
-		if !c.IsAborted() {
-			called = true
-		}
-
-		assert.True(t, called)
-		assert.False(t, c.IsAborted())
-	})
-
-	t.Run("denied role", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Set(ContextKeyRoleName, "guest")
-
-		handler := RequireRole("admin")
-		handler(c)
-
-		assert.True(t, c.IsAborted())
-	})
+	assert.True(t, c.IsAborted())
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
-
-// GetUsername is tested via the ValidToken test above

@@ -148,14 +148,20 @@ func (s *ModuleService) GetChildrenByPublicID(ctx context.Context, id string) ([
 	}
 	return children, nil
 }
+
+// CreateWithParentPublicID creates a module. Scoped principals may only
+// create modules beneath a parent inside their subtree (never a new root).
 func (s *ModuleService) CreateWithParentPublicID(ctx context.Context, name string, parentID *string, sort int) (*model.Module, error) {
 	var internal *uint
-	if parentID != nil {
+	if parentID != nil && *parentID != "" {
 		p, err := s.GetByPublicID(ctx, *parentID)
 		if err != nil {
 			return nil, err
 		}
 		internal = &p.ID
+	}
+	if err := requireModuleInScope(ctx, s.db, principalFrom(ctx), internal); err != nil {
+		return nil, err
 	}
 	created, err := s.Create(ctx, name, internal, sort)
 	if err != nil {
@@ -163,9 +169,18 @@ func (s *ModuleService) CreateWithParentPublicID(ctx context.Context, name strin
 	}
 	return s.GetByPublicID(ctx, created.PublicID)
 }
-func (s *ModuleService) UpdateByPublicID(ctx context.Context, id, name string, sort int) (*model.Module, error) {
+
+// UpdateByPublicID renames or re-sorts a module. A nil sort keeps the current
+// value. The parent association is immutable.
+func (s *ModuleService) UpdateByPublicID(ctx context.Context, id, name string, parentID *string, sort *int) (*model.Module, error) {
 	m, err := s.GetByPublicID(ctx, id)
 	if err != nil {
+		return nil, err
+	}
+	if parentID != nil && (m.Parent == nil || m.Parent.PublicID != *parentID) {
+		return nil, apperr.New(apperr.CodeConflict, "module parent association is immutable")
+	}
+	if err := requireModuleInScope(ctx, s.db, principalFrom(ctx), &m.ID); err != nil {
 		return nil, err
 	}
 	if _, err = s.Update(ctx, m.ID, name, sort); err != nil {
@@ -173,9 +188,19 @@ func (s *ModuleService) UpdateByPublicID(ctx context.Context, id, name string, s
 	}
 	return s.GetByPublicID(ctx, id)
 }
+
+// DeleteByPublicID deletes a module and its subtree. Scoped principals may
+// delete descendants only, never their own root module.
 func (s *ModuleService) DeleteByPublicID(ctx context.Context, id string) error {
 	m, err := s.GetByPublicID(ctx, id)
 	if err != nil {
+		return err
+	}
+	p := principalFrom(ctx)
+	if !p.Admin && m.PublicID == p.ModulePublicID {
+		return errOutOfScope()
+	}
+	if err := requireModuleInScope(ctx, s.db, p, &m.ID); err != nil {
 		return err
 	}
 	return s.Delete(ctx, m.ID)
@@ -209,7 +234,7 @@ func (s *ModuleService) Create(ctx context.Context, name string, parentID *uint,
 	return s.repo.GetByID(ctx, module.ID)
 }
 
-func (s *ModuleService) Update(ctx context.Context, id uint, name string, sort int) (*model.Module, error) {
+func (s *ModuleService) Update(ctx context.Context, id uint, name string, sort *int) (*model.Module, error) {
 	module, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		log.WarnContext(ctx, "update module failed: not found", "module_id", id)
@@ -221,7 +246,12 @@ func (s *ModuleService) Update(ctx context.Context, id uint, name string, sort i
 	if name != "" {
 		updates["name"] = name
 	}
-	updates["sort"] = sort
+	if sort != nil {
+		updates["sort"] = *sort
+	}
+	if len(updates) == 0 {
+		return module, nil
+	}
 
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.Module{}).Where("id = ?", id).Updates(updates).Error; err != nil {

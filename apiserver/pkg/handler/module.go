@@ -10,17 +10,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type CreateModuleRequest struct {
-	Name     string `json:"name" binding:"required" example:"infrastructure"`
-	ParentID *uint  `json:"parent_id" example:"1"`
-	Sort     int    `json:"sort" example:"0"`
-}
-
-type UpdateModuleRequest struct {
-	Name string `json:"name" example:"infrastructure-updated"`
-	Sort int    `json:"sort" example:"1"`
-}
-
 type ModuleController struct {
 	svc            *service.ModuleService
 	rs             *service.RoleService
@@ -67,7 +56,7 @@ func (c *ModuleController) Get() (gin.HandlerFunc, error) {
 		module, err := c.svc.GetByPublicID(ctx.Request.Context(), id)
 		if err != nil {
 			log.WarnContext(ctx.Request.Context(), "get module failed", "id", id, "err", err)
-			utils.NotFound(ctx, "module not found")
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
 		utils.Success(ctx, dto.ModuleFromModel(*module))
@@ -89,7 +78,7 @@ func (c *ModuleController) Create() (gin.HandlerFunc, error) {
 		module, err := c.svc.CreateWithParentPublicID(ctx.Request.Context(), req.Name, req.ParentID, req.Sort)
 		if err != nil {
 			log.WarnContext(ctx.Request.Context(), "create module failed", "name", req.Name, "err", err)
-			utils.Conflict(ctx, err.Error())
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
 		log.InfoContext(ctx.Request.Context(), "module created", "module_id", module.ID, "name", module.Name)
@@ -103,28 +92,17 @@ func (c *ModuleController) Update() (gin.HandlerFunc, error) {
 		var req struct {
 			Name     string  `json:"name"`
 			ParentID *string `json:"parentId"`
-			Sort     int     `json:"sort"`
+			Sort     *int    `json:"sort"`
 		}
 		if err := ctx.ShouldBindJSON(&req); err != nil {
 			log.WarnContext(ctx.Request.Context(), "update module request validation failed", "id", id, "err", err)
 			utils.BadRequest(ctx, err.Error())
 			return
 		}
-		if req.ParentID != nil {
-			current, getErr := c.svc.GetByPublicID(ctx.Request.Context(), id)
-			if getErr != nil {
-				utils.ErrorFromErr(ctx, getErr)
-				return
-			}
-			if current.Parent == nil || current.Parent.PublicID != *req.ParentID {
-				utils.Conflict(ctx, "module parent association is immutable")
-				return
-			}
-		}
-		module, err := c.svc.UpdateByPublicID(ctx.Request.Context(), id, req.Name, req.Sort)
+		module, err := c.svc.UpdateByPublicID(ctx.Request.Context(), id, req.Name, req.ParentID, req.Sort)
 		if err != nil {
 			log.WarnContext(ctx.Request.Context(), "update module failed", "id", id, "err", err)
-			utils.NotFound(ctx, err.Error())
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
 		log.InfoContext(ctx.Request.Context(), "module updated", "module_id", module.ID)
@@ -137,7 +115,7 @@ func (c *ModuleController) Delete() (gin.HandlerFunc, error) {
 		id := ctx.Param("id")
 		if err := c.svc.DeleteByPublicID(ctx.Request.Context(), id); err != nil {
 			log.WarnContext(ctx.Request.Context(), "delete module failed", "id", id, "err", err)
-			utils.Conflict(ctx, err.Error())
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
 		log.InfoContext(ctx.Request.Context(), "module deleted", "module_id", id)

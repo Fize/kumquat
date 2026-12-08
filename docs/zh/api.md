@@ -612,7 +612,13 @@ spec:
 - **认证与用户**：`/api/v1/auth/login`, `/api/v1/auth/me`, `/api/v1/users`, `/api/v1/roles`
 - **层级租户模型**：`/api/v1/modules`（树形模块管理）, `/api/v1/projects`（项目归属）
 - **多集群资源管控**：`/api/v1/workspaces`, `/api/v1/applications`, `/api/v1/clusters`
-- **异步操作与幂等追溯**：`/api/v1/operations/{id}`（支持通过 `Idempotency-Key` 保证写入幂等与异步任务追踪）
+- **异步操作与幂等追溯**：`/api/v1/operations`（列表，可按 `resourceId` 过滤）, `/api/v1/operations/{id}`（支持通过 `Idempotency-Key` 保证写入幂等与异步任务追踪）
+
+约定：
+
+- **标识符**：请求与响应中的 ID 一律是带前缀的公开字符串（`user_…`、`role_…`、`module_…`、`project_…`、`workspace_…`、`application_…`、`op_…`），数据库数字 ID 不对外暴露。
+- **字段命名**：JSON 字段统一 camelCase（`roleId`、`moduleId`、`parentId`、`createdAt`）。
+- **授权**：所有路由按调用者角色的权限表（`resource × action`，支持 `*` 通配，deny 优先）校验，唯一按角色名判断的是接管（adopt）已有 Kubernetes 对象，仅限管理员。非管理员还受模块子树约束：子树外的模块、项目、用户、工作空间、应用和操作返回 403/404。集群是共享基础设施，不按模块限定。
 
 完整的 REST API 契约定义与入参出参结构，请查阅 OpenAPI 规范文件：
 - [`apiserver/openapi/openapi.yaml`](../../apiserver/openapi/openapi.yaml)

@@ -9,17 +9,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type CreateProjectRequest struct {
-	Name     string                 `json:"name" binding:"required" example:"my-project"`
-	ModuleID uint                   `json:"module_id" binding:"required" example:"1"`
-	Config   map[string]interface{} `json:"config" example:"{\"key\":\"value\"}"`
-}
-
-type UpdateProjectRequest struct {
-	Name   string                 `json:"name" example:"my-project-updated"`
-	Config map[string]interface{} `json:"config" example:"{\"key\":\"new-value\"}"`
-}
-
 type ProjectController struct {
 	svc            *service.ProjectService
 	rs             *service.RoleService
@@ -68,7 +57,7 @@ func (c *ProjectController) Get() (gin.HandlerFunc, error) {
 		project, err := c.svc.GetByPublicID(ctx.Request.Context(), id)
 		if err != nil {
 			log.WarnContext(ctx.Request.Context(), "get project failed", "id", id, "err", err)
-			utils.NotFound(ctx, "project not found")
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
 		utils.Success(ctx, project.ToResponse())
@@ -95,7 +84,7 @@ func (c *ProjectController) Create() (gin.HandlerFunc, error) {
 		project, err := c.svc.CreateWithModulePublicID(ctx.Request.Context(), req.Name, req.ModuleID, config)
 		if err != nil {
 			log.WarnContext(ctx.Request.Context(), "create project failed", "name", req.Name, "module_id", req.ModuleID, "err", err)
-			utils.Conflict(ctx, err.Error())
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
 		log.InfoContext(ctx.Request.Context(), "project created", "project_id", project.ID, "name", project.Name)
@@ -132,7 +121,7 @@ func (c *ProjectController) Delete() (gin.HandlerFunc, error) {
 		id := ctx.Param("id")
 		if err := c.svc.DeleteByPublicID(ctx.Request.Context(), id); err != nil {
 			log.WarnContext(ctx.Request.Context(), "delete project failed", "id", id, "err", err)
-			utils.NotFound(ctx, err.Error())
+			utils.ErrorFromErr(ctx, err)
 			return
 		}
 		log.InfoContext(ctx.Request.Context(), "project deleted", "project_id", id)

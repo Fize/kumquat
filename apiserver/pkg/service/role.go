@@ -40,6 +40,18 @@ func (s *RoleService) GetByID(ctx context.Context, id uint) (*model.Role, error)
 	return role, nil
 }
 
+// GetByPublicID resolves a role by its public ID.
+func (s *RoleService) GetByPublicID(ctx context.Context, id string) (*model.Role, error) {
+	var role model.Role
+	if err := s.db.WithContext(ctx).Where("public_id = ?", id).First(&role).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apperr.New(apperr.CodeRoleNotFound, "")
+		}
+		return nil, apperr.WrapCode(apperr.CodeInternal, err)
+	}
+	return &role, nil
+}
+
 func (s *RoleService) GetPermissions(ctx context.Context, roleID uint) ([]model.Permission, error) {
 	_, err := s.repo.GetByID(ctx, roleID)
 	if err != nil {

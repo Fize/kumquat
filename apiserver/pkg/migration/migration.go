@@ -47,10 +47,12 @@ func Migrate(db *gorm.DB) error {
 	if err := backfillOutboxRevisions(db); err != nil {
 		return err
 	}
-	if err := enforcePublicIDConstraint(db, &model.Module{}, "modules"); err != nil {
-		return err
+	for _, t := range publicIDTables {
+		if err := enforcePublicIDConstraint(db, t.constrained, t.table); err != nil {
+			return err
+		}
 	}
-	return enforcePublicIDConstraint(db, &model.Project{}, "projects")
+	return nil
 }
 
 func backfillOutboxRevisions(db *gorm.DB) error {
@@ -111,16 +113,42 @@ type nullableProjectPublicID struct {
 
 func (nullableProjectPublicID) TableName() string { return "projects" }
 
+type nullableUserPublicID struct {
+	PublicID *string `gorm:"column:public_id;size:40"`
+}
+
+func (nullableUserPublicID) TableName() string { return "users" }
+
+type nullableRolePublicID struct {
+	PublicID *string `gorm:"column:public_id;size:40"`
+}
+
+func (nullableRolePublicID) TableName() string { return "roles" }
+
+// publicIDTables lists every table whose rows are exposed through the API. The
+// numeric primary key stays internal; clients only ever see public_id.
+var publicIDTables = []struct {
+	constrained, nullable interface{}
+	table, prefix         string
+}{
+	{&model.Module{}, &nullableModulePublicID{}, "modules", "module"},
+	{&model.Project{}, &nullableProjectPublicID{}, "projects", "project"},
+	{&model.User{}, &nullableUserPublicID{}, "users", "user"},
+	{&model.Role{}, &nullableRolePublicID{}, "roles", "role"},
+}
+
 type legacyIDRow struct {
 	ID       uint
 	PublicID *string
 }
 
 func migratePublicIDs(db *gorm.DB) error {
-	if err := migratePublicID(db, &model.Module{}, &nullableModulePublicID{}, "modules", "module"); err != nil {
-		return err
+	for _, t := range publicIDTables {
+		if err := migratePublicID(db, t.constrained, t.nullable, t.table, t.prefix); err != nil {
+			return err
+		}
 	}
-	return migratePublicID(db, &model.Project{}, &nullableProjectPublicID{}, "projects", "project")
+	return nil
 }
 
 func migratePublicID(db *gorm.DB, constrained, nullable interface{}, table, prefix string) error {

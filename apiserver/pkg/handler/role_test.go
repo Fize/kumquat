@@ -56,7 +56,7 @@ func TestRoleController_List_Success(t *testing.T) {
 	err := db.Create(admin).Error
 	require.NoError(t, err)
 
-	token, _ := jwtSvc.GenerateToken(admin.ID, admin.Username, admin.RoleID, model.RoleAdmin)
+	token, _ := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
 
 	ctrl := NewRoleController(roleSvc, authMiddleware)
 	handler, err := ctrl.List()
@@ -83,7 +83,7 @@ func TestRoleController_Get_Success(t *testing.T) {
 	err := db.Create(admin).Error
 	require.NoError(t, err)
 
-	token, _ := jwtSvc.GenerateToken(admin.ID, admin.Username, admin.RoleID, model.RoleAdmin)
+	token, _ := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
 
 	ctrl := NewRoleController(roleSvc, authMiddleware)
 	handler, err := ctrl.Get()
@@ -92,7 +92,7 @@ func TestRoleController_Get_Success(t *testing.T) {
 	router.GET("/api/v1/roles/:id", authMiddleware.Auth(), handler)
 
 	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodGet, "/api/v1/roles/1", nil)
+	req, _ := http.NewRequest(http.MethodGet, "/api/v1/roles/"+adminRolePublicID(t, db), nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	router.ServeHTTP(w, req)
 
@@ -110,7 +110,7 @@ func TestRoleController_Get_NotFound(t *testing.T) {
 	err := db.Create(admin).Error
 	require.NoError(t, err)
 
-	token, _ := jwtSvc.GenerateToken(admin.ID, admin.Username, admin.RoleID, model.RoleAdmin)
+	token, _ := jwtSvc.GenerateToken(admin.PublicID, admin.Username)
 
 	ctrl := NewRoleController(roleSvc, authMiddleware)
 	handler, err := ctrl.Get()

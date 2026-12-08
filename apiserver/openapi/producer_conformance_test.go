@@ -3,6 +3,7 @@ package openapi_test
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,10 +29,10 @@ func TestBusinessProducerKeysConformToConcreteSchemas(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	role := model.Role{Base: model.Base{ID: 1, CreatedAt: now, UpdatedAt: now}, Name: model.RoleMember}
+	role := model.Role{Base: model.Base{ID: 1, CreatedAt: now, UpdatedAt: now}, PublicID: "role_abcdef", Name: model.RoleMember}
 	module := model.Module{Base: model.Base{ID: 2, CreatedAt: now, UpdatedAt: now}, PublicID: "module_abcdef", Name: "team", Level: 1, Path: "/team"}
 	project := model.Project{Base: model.Base{ID: 3, CreatedAt: now, UpdatedAt: now}, PublicID: "project_abcdef", Name: "project", ModuleID: module.ID, Module: module}
-	user := model.User{Base: model.Base{ID: 4, CreatedAt: now, UpdatedAt: now}, Username: "member", Email: "member@example.test", Nickname: "Member", RoleID: role.ID, Role: role, ModuleID: &module.ID, Module: &module}
+	user := model.User{Base: model.Base{ID: 4, CreatedAt: now, UpdatedAt: now}, PublicID: "user_abcdef", Username: "member", Email: "member@example.test", Nickname: "Member", RoleID: role.ID, Role: role, ModuleID: &module.ID, Module: &module}
 	cases := []struct {
 		name, schema string
 		value        map[string]interface{}
@@ -41,9 +42,19 @@ func TestBusinessProducerKeysConformToConcreteSchemas(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			schema := doc.Components.Schemas[tc.schema]
-			for key := range tc.value {
+			for key, value := range tc.value {
 				if _, ok := schema.Properties[key]; !ok {
 					t.Errorf("producer key %q absent from %s", key, tc.schema)
+				}
+				// Wire contract: camelCase keys only, and identifiers are
+				// public strings, never numeric database keys.
+				if strings.Contains(key, "_") {
+					t.Errorf("snake_case key %q in %s producer", key, tc.schema)
+				}
+				if key == "id" || strings.HasSuffix(key, "Id") {
+					if _, ok := value.(string); !ok {
+						t.Errorf("%s.%s must be a public string ID, got %T", tc.schema, key, value)
+					}
 				}
 			}
 			for _, key := range schema.Required {

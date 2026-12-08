@@ -125,12 +125,13 @@ func TestUserRepository_Create(t *testing.T) {
 
 	mock.ExpectBegin()
 	mock.ExpectExec("INSERT INTO `users`").
-		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), user.Username, user.Email, user.Password, user.Nickname, user.RoleID, user.ModuleID).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), user.Username, user.Email, user.Password, user.Nickname, user.RoleID, user.ModuleID).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 
 	err := repo.Create(ctx, user)
 	require.NoError(t, err)
+	assert.Regexp(t, `^user_[a-f0-9]+$`, user.PublicID)
 
 	require.NoError(t, mock.ExpectationsWereMet())
 }

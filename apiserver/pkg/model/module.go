@@ -14,8 +14,8 @@ type Module struct {
 	Base
 	PublicID string   `json:"id" gorm:"size:40;not null;uniqueIndex;<-:create"`
 	Name     string   `json:"name" gorm:"not null;size:64"`
-	ParentID *uint    `json:"parent_id,omitempty" gorm:"index"`
-	Parent   *Module  `json:"parent,omitempty" gorm:"foreignKey:ParentID"`
+	ParentID *uint    `json:"-" gorm:"index"`
+	Parent   *Module  `json:"-" gorm:"foreignKey:ParentID"`
 	Level    int      `json:"level" gorm:"not null;default:1"`
 	Sort     int      `json:"sort" gorm:"default:0"`
 	Path     string   `json:"path" gorm:"index;size:256"`
@@ -65,16 +65,16 @@ func (m *Module) GetPathSegments() []string {
 // ToResponse converts to response structure
 func (m *Module) ToResponse() map[string]interface{} {
 	resp := map[string]interface{}{
-		"id":         m.PublicID,
-		"name":       m.Name,
-		"level":      m.Level,
-		"sort":       m.Sort,
-		"path":       m.Path,
-		"created_at": m.CreatedAt,
-		"updated_at": m.UpdatedAt,
+		"id":        m.PublicID,
+		"name":      m.Name,
+		"level":     m.Level,
+		"sort":      m.Sort,
+		"path":      m.Path,
+		"createdAt": m.CreatedAt,
+		"updatedAt": m.UpdatedAt,
 	}
-	if m.Parent != nil {
-		resp["parent_id"] = m.Parent.PublicID
+	if m.Parent != nil && m.Parent.PublicID != "" {
+		resp["parentId"] = m.Parent.PublicID
 	}
 
 	if len(m.Children) > 0 {

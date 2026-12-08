@@ -147,7 +147,7 @@ func TestAuthController_Me_Success(t *testing.T) {
 	ctrl.SetupRoutes(api)
 
 	// Generate valid token
-	token, err := jwtSvc.GenerateToken(user.ID, user.Username, user.RoleID, "guest")
+	token, err := jwtSvc.GenerateToken(user.PublicID, user.Username)
 	require.NoError(t, err)
 
 	w := httptest.NewRecorder()
@@ -194,7 +194,7 @@ func TestAuthController_ChangePassword_Success(t *testing.T) {
 	ctrl.SetupRoutes(api)
 
 	// Generate valid token
-	token, err := jwtSvc.GenerateToken(user.ID, user.Username, user.RoleID, "guest")
+	token, err := jwtSvc.GenerateToken(user.PublicID, user.Username)
 	require.NoError(t, err)
 
 	body := map[string]string{
@@ -232,7 +232,7 @@ func TestAuthController_ChangePassword_ValidationError(t *testing.T) {
 	api := router.Group("/api/v1")
 	ctrl.SetupRoutes(api)
 
-	token, _ := jwtSvc.GenerateToken(user.ID, user.Username, user.RoleID, "guest")
+	token, _ := jwtSvc.GenerateToken(user.PublicID, user.Username)
 
 	// Missing newPassword
 	body := map[string]string{"oldPassword": "oldpass123"}
@@ -264,7 +264,7 @@ func TestAuthController_ChangePassword_WrongOldPassword(t *testing.T) {
 	api := router.Group("/api/v1")
 	ctrl.SetupRoutes(api)
 
-	token, _ := jwtSvc.GenerateToken(user.ID, user.Username, user.RoleID, "guest")
+	token, _ := jwtSvc.GenerateToken(user.PublicID, user.Username)
 
 	body := map[string]string{
 		"oldPassword": "wrongpass",

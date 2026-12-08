@@ -11,13 +11,13 @@ import (
 type ModuleDTO struct {
 	ID        string      `json:"id"`
 	Name      string      `json:"name"`
-	ParentID  string      `json:"parent_id,omitempty"`
+	ParentID  string      `json:"parentId,omitempty"`
 	Level     int         `json:"level"`
 	Sort      int         `json:"sort"`
 	Path      string      `json:"path"`
 	Children  []ModuleDTO `json:"children,omitempty"`
-	CreatedAt time.Time   `json:"created_at"`
-	UpdatedAt time.Time   `json:"updated_at"`
+	CreatedAt time.Time   `json:"createdAt"`
+	UpdatedAt time.Time   `json:"updatedAt"`
 }
 
 func ModuleFromModel(in model.Module) ModuleDTO {

@@ -9,10 +9,9 @@ import (
 )
 
 const (
+	// ContextKeyUserID holds the authenticated user's public ID ("user_…").
 	ContextKeyUserID   = "userId"
 	ContextKeyUsername = "username"
-	ContextKeyRoleID   = "roleId"
-	ContextKeyRoleName = "roleName"
 )
 
 type AuthMiddleware struct {
@@ -23,6 +22,9 @@ func NewAuthMiddleware(jwtService *service.JWTService) *AuthMiddleware {
 	return &AuthMiddleware{jwtService: jwtService}
 }
 
+// Auth authenticates the bearer token. It establishes identity only; role,
+// permissions and module scope are resolved from the database by the
+// principal middleware on every request, so changes take effect immediately.
 func (m *AuthMiddleware) Auth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		authHeader := c.GetHeader("Authorization")
@@ -40,7 +42,7 @@ func (m *AuthMiddleware) Auth() gin.HandlerFunc {
 		}
 
 		claims, err := m.jwtService.ParseToken(parts[1])
-		if err != nil {
+		if err != nil || claims.UserID == "" {
 			utils.Unauthorized(c, "invalid or expired token")
 			c.Abort()
 			return
@@ -48,52 +50,33 @@ func (m *AuthMiddleware) Auth() gin.HandlerFunc {
 
 		c.Set(ContextKeyUserID, claims.UserID)
 		c.Set(ContextKeyUsername, claims.Username)
-		c.Set(ContextKeyRoleID, claims.RoleID)
-		c.Set(ContextKeyRoleName, claims.RoleName)
 
 		c.Next()
 	}
 }
 
-func GetUserID(c *gin.Context) uint {
+// GetUserID returns the authenticated user's public ID.
+func GetUserID(c *gin.Context) string {
 	if v, exists := c.Get(ContextKeyUserID); exists {
-		return v.(uint)
-	}
-	return 0
-}
-
-func GetRoleID(c *gin.Context) uint {
-	if v, exists := c.Get(ContextKeyRoleID); exists {
-		return v.(uint)
-	}
-	return 0
-}
-
-func GetRoleName(c *gin.Context) string {
-	if v, exists := c.Get(ContextKeyRoleName); exists {
-		return v.(string)
+		if id, ok := v.(string); ok {
+			return id
+		}
 	}
 	return ""
 }
 
-func RequireRole(roles ...string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		roleName := GetRoleName(c)
-		for _, role := range roles {
-			if roleName == role {
-				c.Next()
-				return
-			}
-		}
-		utils.Forbidden(c, "insufficient permissions")
-		c.Abort()
-	}
-}
-
+// RequirePermission evaluates the role permission table for the request
+// principal. It must run after the principal middleware; a missing principal
+// is a routing defect and fails closed.
 func RequirePermission(roleService *service.RoleService, resource, action string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		roleID := GetRoleID(c)
-		allowed, err := roleService.CheckPermission(c.Request.Context(), roleID, resource, action)
+		principal, ok := service.RequestPrincipal(c.Request.Context())
+		if !ok {
+			utils.InternalError(c, "request principal was not resolved")
+			c.Abort()
+			return
+		}
+		allowed, err := roleService.CheckPermission(c.Request.Context(), principal.RoleID, resource, action)
 		if err != nil {
 			utils.InternalError(c, "permission check failed")
 			c.Abort()
