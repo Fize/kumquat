@@ -1,0 +1,3 @@
+import {execFileSync} from 'node:child_process';
+import {mkdirSync,writeFileSync,rmSync} from 'node:fs';
+try {rmSync('.test-build',{recursive:true,force:true});mkdirSync('.test-build');execFileSync('node_modules/.bin/tsc',['--target','ES2020','--module','commonjs','--moduleResolution','node','--skipLibCheck','--outDir','.test-build','src/lib/domain.ts','src/lib/messages.ts','src/lib/locale.ts'],{stdio:'inherit'});writeFileSync('.test-build/package.json','{"type":"commonjs"}');execFileSync(process.execPath,['--test','tests/domain.test.cjs'],{stdio:'inherit'});}finally{rmSync('.test-build',{recursive:true,force:true})}

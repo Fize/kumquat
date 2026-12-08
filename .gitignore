@@ -31,9 +31,14 @@ api/server
 api/*.db
 api/build/
 
-# Web UI is intentionally out of the current product scope; keep local UI
-# experiments and their generated dependencies out of commits.
-web/
+# Web build output, dependencies and local configuration
+web/node_modules/
+web/dist/
+web/.test-build/
+web/*.tsbuildinfo
+web/.env
+web/.env.*
+!web/.env.example
 
 # Local Kind configuration
 kumquat-dev-kind.yaml
