@@ -122,6 +122,9 @@ func main() {
 		LeaderElection:          enableLeaderElection,
 		LeaderElectionID:        "74edaf61.kumquat.io",
 		LeaderElectionNamespace: _Namespace,
+		// Hand the lease over on shutdown so a rolling restart does not wait
+		// for it to expire. Safe because main exits as soon as Start returns.
+		LeaderElectionReleaseOnCancel: true,
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start agent")
@@ -155,6 +158,7 @@ func main() {
 
 		// Set the local client so the agent can collect resource/node summaries
 		clusterAgent.LocalClient = mgr.GetClient()
+		clusterAgent.LocalConfig = mgr.GetConfig()
 
 		go func() {
 			if err := clusterAgent.StartHeartbeat(ctx); err != nil {

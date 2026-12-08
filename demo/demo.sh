@@ -173,7 +173,7 @@ deploy_engine() {
   helm --kube-context "${HUB_CONTEXT}" upgrade --install engine-manager "${PROJECT_ROOT}/charts/manager" \
     -n "${NAMESPACE}" --set image.repository=kumquat/engine --set image.tag=demo \
     --set image.pullPolicy=IfNotPresent --set service.type=NodePort --set service.nodePort=30443 \
-    --timeout 5m
+    --set hubStatusInterval=10s --timeout 5m
   kubectl --context "${HUB_CONTEXT}" -n "${NAMESPACE}" rollout status deployment/engine-manager --timeout=5m
   kubectl --context "${HUB_CONTEXT}" wait --for=condition=Available \
     apiservice/v1alpha1.cluster.kumquat.io --timeout=2m

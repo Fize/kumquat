@@ -1,0 +1,37 @@
+{{- if .Values.agentAdoptionGuard }}
+# Keeps Edge agents from adopting their own ManagedCluster. matchConditions
+# send only agent-authenticated requests to the manager, so other clients
+# never depend on this webhook; status updates (heartbeats) are not matched.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  annotations:
+    cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/{{ include "manager.fullname" . }}
+  name: {{ include "manager.fullname" . }}-agent-adoption-guard
+  labels:
+    {{- include "manager.labels" . | nindent 4 }}
+webhooks:
+- name: agent-adoption-guard.storage.kumquat.io
+  admissionReviewVersions: [v1]
+  clientConfig:
+    service:
+      name: {{ include "manager.fullname" . }}-webhook
+      namespace: {{ .Release.Namespace }}
+      path: /validate-storage-kumquat-io-v1alpha1-managedcluster-adoption
+      port: 9443
+  rules:
+  - apiGroups: [storage.kumquat.io]
+    apiVersions: [v1alpha1]
+    operations: [CREATE, UPDATE]
+    resources: [managedclusters]
+    scope: Cluster
+  matchConditions:
+  - name: edge-agent-identity
+    expression: "request.userInfo.groups.exists(g, g.startsWith('system:bootstrappers:engine-agent:'))"
+  # Fail closed: while the manager is unavailable an agent cannot change its
+  # ManagedCluster, which only delays credential rotation until it returns.
+  failurePolicy: Fail
+  matchPolicy: Equivalent
+  sideEffects: None
+  timeoutSeconds: 5
+{{- end }}

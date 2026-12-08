@@ -57,7 +57,7 @@ func TestProxyAuthenticatedHandlerChain(t *testing.T) {
 	decoy := creds.DeepCopy()
 	decoy.Namespace = "caller-namespace"
 	decoy.Data["token"] = []byte("wrong-token")
-	mc := &storage.ManagedCluster{ObjectMeta: meta.ObjectMeta{Name: clusterName}, Spec: storage.ManagedClusterSpec{ConnectionMode: storage.ClusterConnectionModeEdge, SecretRef: &core.LocalObjectReference{Name: "creds"}}, Status: storage.ManagedClusterStatus{APIServerURL: upstream.URL}}
+	mc := &storage.ManagedCluster{ObjectMeta: meta.ObjectMeta{Name: clusterName}, Spec: storage.ManagedClusterSpec{ConnectionMode: storage.ClusterConnectionModeEdge, Adopted: true, SecretRef: &core.LocalObjectReference{Name: "creds"}}, Status: storage.ManagedClusterStatus{APIServerURL: upstream.URL}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, creds, decoy, mc).Build()
 	tunnel := handler.NewRemoteDialerServer(c)
 	m := mux.NewPathRecorderMux("security")
@@ -135,7 +135,7 @@ func TestCreateOnlyCallerPassesAuthenticatedTLSPeerProbe(t *testing.T) {
 	sum := sha256.Sum256([]byte(clusterName))
 	id := fmt.Sprintf("%x", sum)[:6]
 	secret := &core.Secret{ObjectMeta: meta.ObjectMeta{Name: "bootstrap-token-" + id, Namespace: "kube-system", Annotations: map[string]string{"cluster.kumquat.io/bootstrap-cluster-name": clusterName}}, Type: bootstrap.SecretTypeBootstrapToken, Data: map[string][]byte{bootstrap.BootstrapTokenSecretKey: []byte("1234567890abcdef"), bootstrap.BootstrapTokenUsageAuthentication: []byte("true"), bootstrap.BootstrapTokenExtraGroupsKey: []byte("system:bootstrappers:engine-agent:" + clusterName)}}
-	cluster := &storage.ManagedCluster{ObjectMeta: meta.ObjectMeta{Name: clusterName}, Spec: storage.ManagedClusterSpec{ConnectionMode: storage.ClusterConnectionModeEdge}}
+	cluster := &storage.ManagedCluster{ObjectMeta: meta.ObjectMeta{Name: clusterName}, Spec: storage.ManagedClusterSpec{ConnectionMode: storage.ClusterConnectionModeEdge, Adopted: true}}
 	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, cluster).Build()
 	tunnel := handler.NewRemoteDialerServer(client)
 	newChain := func(target http.Handler) http.Handler {

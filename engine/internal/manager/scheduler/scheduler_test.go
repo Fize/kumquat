@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	v1 "k8s.io/api/core/v1"
@@ -241,8 +242,9 @@ func TestScheduler_scheduleOne_BindsApplicationStatus(t *testing.T) {
 	app.Spec.Replicas = ptrInt32(2)
 	app.Status.SchedulingPhase = appsv1alpha1.Pending
 
-	clA := &clusterv1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "a"}}
-	clB := &clusterv1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "b"}}
+	ready := clusterv1alpha1.ManagedClusterStatus{State: clusterv1alpha1.ClusterReady}
+	clA := &clusterv1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Status: ready}
+	clB := &clusterv1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "b"}, Status: ready}
 
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -847,5 +849,23 @@ func TestScheduler_SelectClustersStatefulSetWaterfill(t *testing.T) {
 				assert.Equal(t, v, resultMap[k], "Different value for key %s", k)
 			}
 		})
+	}
+}
+
+func TestSchedulerRunStopsWithContextOnIdleQueue(t *testing.T) {
+	q := queue.NewSchedulingQueue()
+	s := NewScheduler(nil, nil, q)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		s.Run(ctx)
+		close(done)
+	}()
+	time.Sleep(50 * time.Millisecond) // let it block on the empty queue
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scheduler did not stop after its context was canceled")
 	}
 }

@@ -10,6 +10,13 @@ const (
 	AnnotationCredentialsAppliedHash = "cluster.kumquat.io/credentials-applied-hash"
 	LabelRegistrationSource          = "kumquat.io/registration-source"
 	RegistrationSourceAgent          = "agent"
+	// RegistrationSourceAPI marks remote Hub clusters registered through the
+	// Kumquat API with user-supplied credentials.
+	RegistrationSourceAPI = "api"
+
+	// AgentGroupPrefix prefixes the Hub authentication group of an Edge
+	// agent's bootstrap token; the cluster name completes it.
+	AgentGroupPrefix = "system:bootstrappers:engine-agent:"
 
 	DefaultNamespace           = "kumquat-system"
 	DefaultAPIServerURL        = "https://kubernetes.default.svc:443"

@@ -18,12 +18,12 @@ func TestHealthFilter(t *testing.T) {
 		expectedStatus int
 	}{
 		{
-			name: "no conditions - should pass",
+			name: "ready without conditions",
 			cluster: &clusterv1alpha1.ManagedCluster{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "cluster1",
 				},
-				Status: clusterv1alpha1.ManagedClusterStatus{},
+				Status: clusterv1alpha1.ManagedClusterStatus{State: clusterv1alpha1.ClusterReady},
 			},
 			expectedStatus: framework.Success,
 		},
@@ -34,6 +34,7 @@ func TestHealthFilter(t *testing.T) {
 					Name: "cluster1",
 				},
 				Status: clusterv1alpha1.ManagedClusterStatus{
+					State: clusterv1alpha1.ClusterReady,
 					Conditions: []metav1.Condition{
 						{
 							Type:   "Ready",
@@ -55,6 +56,7 @@ func TestHealthFilter(t *testing.T) {
 					Name: "cluster1",
 				},
 				Status: clusterv1alpha1.ManagedClusterStatus{
+					State: clusterv1alpha1.ClusterReady,
 					Conditions: []metav1.Condition{
 						{
 							Type:   "Ready",
@@ -76,6 +78,7 @@ func TestHealthFilter(t *testing.T) {
 					Name: "cluster1",
 				},
 				Status: clusterv1alpha1.ManagedClusterStatus{
+					State: clusterv1alpha1.ClusterReady,
 					Conditions: []metav1.Condition{
 						{
 							Type:   "Ready",
@@ -97,6 +100,7 @@ func TestHealthFilter(t *testing.T) {
 					Name: "cluster1",
 				},
 				Status: clusterv1alpha1.ManagedClusterStatus{
+					State: clusterv1alpha1.ClusterReady,
 					Conditions: []metav1.Condition{
 						{
 							Type:   "Ready",
@@ -114,6 +118,7 @@ func TestHealthFilter(t *testing.T) {
 					Name: "cluster1",
 				},
 				Status: clusterv1alpha1.ManagedClusterStatus{
+					State: clusterv1alpha1.ClusterReady,
 					Conditions: []metav1.Condition{
 						{
 							Type:   "Ready",
@@ -125,6 +130,43 @@ func TestHealthFilter(t *testing.T) {
 			expectedStatus: framework.Success,
 		},
 	}
+
+	for _, state := range []clusterv1alpha1.ClusterState{"", clusterv1alpha1.ClusterPending, clusterv1alpha1.ClusterOffline, clusterv1alpha1.ClusterRejected} {
+		tests = append(tests, struct {
+			name           string
+			cluster        *clusterv1alpha1.ManagedCluster
+			expectedStatus int
+		}{
+			name:           "state " + string(state) + " is not schedulable",
+			cluster:        &clusterv1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster1"}, Status: clusterv1alpha1.ManagedClusterStatus{State: state}},
+			expectedStatus: framework.Unschedulable,
+		})
+	}
+
+	edge := clusterv1alpha1.ManagedClusterSpec{ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge}
+	adoptedEdge := clusterv1alpha1.ManagedClusterSpec{ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge, Adopted: true}
+	ready := clusterv1alpha1.ManagedClusterStatus{State: clusterv1alpha1.ClusterReady}
+	tests = append(tests,
+		struct {
+			name           string
+			cluster        *clusterv1alpha1.ManagedCluster
+			expectedStatus int
+		}{
+			// An agent can write Ready into its own status; adoption decides.
+			name:           "unadopted edge reporting Ready is not schedulable",
+			cluster:        &clusterv1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: edge, Status: ready},
+			expectedStatus: framework.Unschedulable,
+		},
+		struct {
+			name           string
+			cluster        *clusterv1alpha1.ManagedCluster
+			expectedStatus int
+		}{
+			name:           "adopted Ready edge is schedulable",
+			cluster:        &clusterv1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: adoptedEdge, Status: ready},
+			expectedStatus: framework.Success,
+		},
+	)
 
 	plugin := New().(*Health)
 	for _, tt := range tests {

@@ -5,13 +5,16 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
+	"github.com/fize/kumquat/engine/internal/clusterstatus"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	"github.com/fize/kumquat/engine/pkg/constants"
 	"github.com/fize/kumquat/engine/pkg/scheme"
 	"github.com/rancher/remotedialer"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -32,6 +35,9 @@ type ClientManager struct {
 	mu       sync.RWMutex
 	clusters map[string]cluster.Cluster
 	cancels  map[string]context.CancelFunc
+	// hashes records the credentials hash each cached Hub client was built
+	// from, so rotated credentials replace the stale connection.
+	hashes map[string]string
 
 	ClientCreator func(config *rest.Config, options client.Options) (client.Client, error)
 }
@@ -43,6 +49,7 @@ func NewClientManager(hubClient client.Client, tunnelServer TunnelServer, namesp
 		Namespace:     namespace,
 		clusters:      make(map[string]cluster.Cluster),
 		cancels:       make(map[string]context.CancelFunc),
+		hashes:        make(map[string]string),
 		ClientCreator: client.New,
 	}
 }
@@ -56,6 +63,21 @@ func (m *ClientManager) RemoveClient(clusterName string) {
 		delete(m.cancels, clusterName)
 	}
 	delete(m.clusters, clusterName)
+	delete(m.hashes, clusterName)
+}
+
+// ReleaseIfStale drops the cached client when it was built from credentials
+// other than hash. The next GetCluster call reconnects with the current ones.
+func (m *ClientManager) ReleaseIfStale(clusterName, hash string) bool {
+	m.mu.RLock()
+	_, cached := m.clusters[clusterName]
+	current := m.hashes[clusterName]
+	m.mu.RUnlock()
+	if !cached || current == hash {
+		return false
+	}
+	m.RemoveClient(clusterName)
+	return true
 }
 
 func (m *ClientManager) GetCluster(ctx context.Context, clusterName string) (cluster.Cluster, error) {
@@ -94,6 +116,9 @@ func (m *ClientManager) GetCluster(ctx context.Context, clusterName string) (clu
 	c, err = cluster.New(cfg, func(o *cluster.Options) {
 		o.Scheme = scheme.Scheme
 		o.NewClient = m.ClientCreator
+		// Member-cluster caches hold every pod of the cluster for status;
+		// managedFields are the largest part of most objects and unused.
+		o.Cache.DefaultTransform = cache.TransformStripManagedFields()
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create cluster accessor for %s: %w", clusterName, err)
@@ -108,9 +133,47 @@ func (m *ClientManager) GetCluster(ctx context.Context, clusterName string) (clu
 
 	m.clusters[clusterName] = c
 	m.cancels[clusterName] = cancel
+	m.hashes[clusterName] = clusterObj.Annotations[constants.AnnotationCredentialsAppliedHash]
 
 	return c, nil
 }
+
+// Observe performs one heartbeat of a member cluster through Engine's own
+// connection. Nodes and pods come from the cluster's informer cache, like the
+// agent's cached client: one LIST at start, then watch events. The cache keeps
+// serving the last known objects while the cluster is unreachable, so
+// liveness is proved first with one authenticated request to the API server.
+func (m *ClientManager) Observe(ctx context.Context, clusterName string) (clusterstatus.Status, error) {
+	c, err := m.GetCluster(ctx, clusterName)
+	if err != nil {
+		return clusterstatus.Status{}, err
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, observeProbeTimeout)
+	err = c.GetAPIReader().List(probeCtx, &corev1.NamespaceList{}, client.Limit(1))
+	cancel()
+	if err != nil {
+		return clusterstatus.Status{}, fmt.Errorf("cluster %s is unreachable: %w", clusterName, err)
+	}
+	// The first read starts the Node and Pod informers and waits for their
+	// initial sync, which takes a while on large clusters.
+	syncCtx, cancel := context.WithTimeout(ctx, observeSyncTimeout)
+	defer cancel()
+	observed, err := clusterstatus.Collect(syncCtx, c.GetClient())
+	if err != nil {
+		return clusterstatus.Status{}, err
+	}
+	cfg := rest.CopyConfig(c.GetConfig())
+	cfg.Timeout = observeProbeTimeout
+	if version, err := clusterstatus.KubernetesVersion(cfg); err == nil {
+		observed.KubernetesVersion = version
+	}
+	return observed, nil
+}
+
+const (
+	observeProbeTimeout = 15 * time.Second
+	observeSyncTimeout  = 2 * time.Minute
+)
 
 func (m *ClientManager) GetClient(ctx context.Context, clusterName string) (client.Client, error) {
 	c, err := m.GetCluster(ctx, clusterName)

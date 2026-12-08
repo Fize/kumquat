@@ -164,11 +164,12 @@ func testClusterManagement(t *testing.T, env *TestEnvironment) {
 	t.Run("ClusterOfflineDetection", func(t *testing.T) {
 		clusterName := "e2e-offline-cluster"
 
-		// Create Edge cluster without agent (will become Offline)
+		// Create an adopted Edge cluster without agent (will become Offline)
 		mc := &clusterv1alpha1.ManagedCluster{
 			ObjectMeta: metav1.ObjectMeta{Name: clusterName},
 			Spec: clusterv1alpha1.ManagedClusterSpec{
 				ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge,
+				Adopted:        true,
 			},
 		}
 		_ = c.Delete(ctx, mc)

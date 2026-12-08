@@ -147,19 +147,32 @@ func TestProxyHandler(t *testing.T) {
 		},
 		Spec: clusterv1alpha1.ManagedClusterSpec{
 			ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge,
+			Adopted:        true,
 		},
 	}
 
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mc).Build()
+	unadopted := &clusterv1alpha1.ManagedCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "unadopted-edge"},
+		Spec:       clusterv1alpha1.ManagedClusterSpec{ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mc, unadopted).Build()
 	server := remotedialer.New(nil, nil)
 	m := mux.NewPathRecorderMux("test")
 	t.Setenv("POD_NAMESPACE", ns)
 
 	InstallHandler(m, c, server)
 
-	// Test Cluster Not Found
-	req := httptest.NewRequest("GET", "/proxy/non-existent/api/v1/pods", nil)
+	// Engine does not reach into a cluster before it is adopted.
+	req := httptest.NewRequest("GET", "/proxy/unadopted-edge/api/v1/pods", nil)
 	w := httptest.NewRecorder()
+	m.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for unadopted cluster, got %d", w.Code)
+	}
+
+	// Test Cluster Not Found
+	req = httptest.NewRequest("GET", "/proxy/non-existent/api/v1/pods", nil)
+	w = httptest.NewRecorder()
 	m.ServeHTTP(w, req)
 	if w.Code != http.StatusNotFound {
 		t.Errorf("expected 404 for non-existent cluster, got %d", w.Code)

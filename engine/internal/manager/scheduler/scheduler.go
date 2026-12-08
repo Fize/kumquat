@@ -120,6 +120,13 @@ func (s *Scheduler) Run(ctx context.Context) {
 	logger := log.FromContext(ctx)
 	logger.Info("Starting scheduler")
 
+	// Pop blocks on an empty queue and does not watch ctx; closing the queue
+	// unblocks it so the scheduler stops with the manager instead of holding
+	// up shutdown (and the leader lease) until the grace period runs out.
+	go func() {
+		<-ctx.Done()
+		s.queue.Close()
+	}()
 	wait.UntilWithContext(ctx, s.scheduleOne, time.Second)
 
 	logger.Info("Stopping scheduler")

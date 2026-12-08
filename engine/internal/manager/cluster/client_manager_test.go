@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
+	"github.com/fize/kumquat/engine/pkg/constants"
 	"github.com/rancher/remotedialer"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -172,5 +173,45 @@ func TestClientManager_GetClient(t *testing.T) {
 				t.Error("GetClient() returned nil client without error")
 			}
 		})
+	}
+}
+
+func TestReleaseIfStaleDropsClientBuiltFromRotatedCredentials(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = clusterv1alpha1.AddToScheme(scheme)
+	ns := "kumquat-system"
+	hubClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&clusterv1alpha1.ManagedCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "remote", Annotations: map[string]string{constants.AnnotationCredentialsAppliedHash: "v1"}},
+			Spec: clusterv1alpha1.ManagedClusterSpec{
+				ConnectionMode: clusterv1alpha1.ClusterConnectionModeHub,
+				APIServer:      "https://remote.example.test:6443",
+				SecretRef:      &corev1.LocalObjectReference{Name: "remote-creds"},
+			},
+		},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "remote-creds", Namespace: ns}, Data: map[string][]byte{"token": []byte("t")}},
+	).Build()
+	manager := NewClientManager(hubClient, &mockTunnelServer{}, ns)
+	manager.ClientCreator = func(*rest.Config, client.Options) (client.Client, error) {
+		return fake.NewClientBuilder().WithScheme(scheme).Build(), nil
+	}
+	if manager.ReleaseIfStale("remote", "v2") {
+		t.Fatal("nothing cached yet, nothing to release")
+	}
+	if _, err := manager.GetClient(context.Background(), "remote"); err != nil {
+		t.Fatalf("GetClient: %v", err)
+	}
+	if manager.ReleaseIfStale("remote", "v1") {
+		t.Fatal("client built from current credentials must be kept")
+	}
+	if !manager.ReleaseIfStale("remote", "v2") {
+		t.Fatal("client built from rotated credentials must be released")
+	}
+	manager.mu.RLock()
+	_, cached := manager.clusters["remote"]
+	manager.mu.RUnlock()
+	if cached {
+		t.Fatal("released client is still cached")
 	}
 }

@@ -13,6 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	_ "github.com/fize/kumquat/engine/internal/addon/kruiserollout"
 	kruise "github.com/fize/kumquat/engine/internal/addon/kruiserollout/adapter"
@@ -45,11 +47,13 @@ func main() {
 	var enableLeaderElection bool
 	var probeAddr string
 	var heartbeatTimeout time.Duration
+	var hubStatusInterval time.Duration
 	var tunnelPort int
 	var shardID int
 	var totalShards int
 	var disabledWebhook bool
 	var disabledAPIServer bool
+	var agentAdoptionGuard bool
 	var enabledControllers string
 	var schedulerResourceStrategy string
 	var otlpEndpoint string
@@ -58,7 +62,8 @@ func main() {
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
-	flag.DurationVar(&heartbeatTimeout, "heartbeat-timeout", 5*time.Minute, "The duration after which an Edge cluster is considered Offline")
+	flag.DurationVar(&heartbeatTimeout, "heartbeat-timeout", 5*time.Minute, "The duration after which a cluster whose status was not refreshed (Edge heartbeat or remote Hub observation) is considered Offline")
+	flag.DurationVar(&hubStatusInterval, "hub-status-interval", time.Minute, "Heartbeat interval of the manager's per-cluster status goroutine for remote Hub clusters")
 	flag.IntVar(&tunnelPort, "tunnel-port", 443, "The port the tunnel server binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
@@ -67,6 +72,7 @@ func main() {
 	flag.IntVar(&totalShards, "total-shards", 1, "The total number of shards.")
 	flag.BoolVar(&disabledWebhook, "disabled-webhook", false, "Disable webhook server")
 	flag.BoolVar(&disabledAPIServer, "disabled-apiserver", false, "Disable aggregated apiserver")
+	flag.BoolVar(&agentAdoptionGuard, "agent-adoption-guard", false, "Serve the admission check that confines Edge agents to their credential annotations on their own cluster, so they cannot adopt or reconfigure it (webhook server on :9443, certificates in /tmp/k8s-webhook-server/serving-certs)")
 	flag.StringVar(&enabledControllers, "enabled-controllers", "", "The controllers to enable (comma separated). Empty means all.")
 	flag.StringVar(&schedulerResourceStrategy, "scheduler-resource-strategy", "LeastAllocated", "The resource strategy to use for scheduling (LeastAllocated or MostAllocated).")
 	flag.StringVar(&otlpEndpoint, "otlp-endpoint", "", "The OTLP endpoint for trace export (e.g. otel-collector:4317). Empty means tracing disabled.")
@@ -106,10 +112,19 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "application-manager.kumquat.io",
+		// Hand the lease over on shutdown so a rolling restart does not wait
+		// for it to expire. Safe because main exits as soon as Start returns.
+		LeaderElectionReleaseOnCancel: true,
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
 		os.Exit(1)
+	}
+
+	if agentAdoptionGuard {
+		// Only the agent adoption guard is served here. The webhook server
+		// is not a leader-election runnable, so every replica answers.
+		mgr.GetWebhookServer().Register(cluster.AdoptionGuardPath, &webhook.Admission{Handler: &cluster.AdoptionGuard{Decoder: admission.NewDecoder(mgr.GetScheme())}})
 	}
 
 	tunnelServer := handler.NewRemoteDialerServer(mgr.GetClient())
@@ -152,12 +167,19 @@ func main() {
 	}
 
 	if isControllerEnabled("Cluster") {
+		hubReporter := &cluster.HubStatusReporter{Client: mgr.GetClient(), Interval: hubStatusInterval, Observe: clientManager.Observe}
+		if err := mgr.Add(hubReporter); err != nil {
+			setupLog.Error(err, "unable to add hub status reporter")
+			os.Exit(1)
+		}
 		if err = (&cluster.ClusterReconciler{
-			Client:           mgr.GetClient(),
-			Scheme:           mgr.GetScheme(),
-			HeartbeatTimeout: heartbeatTimeout,
-			Namespace:        os.Getenv("POD_NAMESPACE"),
-			ClientManager:    clientManager,
+			Client:            mgr.GetClient(),
+			Scheme:            mgr.GetScheme(),
+			HeartbeatTimeout:  heartbeatTimeout,
+			HubStatusInterval: hubStatusInterval,
+			Namespace:         os.Getenv("POD_NAMESPACE"),
+			ClientManager:     clientManager,
+			HubReporter:       hubReporter,
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "Cluster")
 			os.Exit(1)

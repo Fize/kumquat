@@ -124,6 +124,11 @@ func InstallHandler(m *mux.PathRecorderMux, c client.Client, server *remotediale
 			http.Error(w, fmt.Sprintf("Cluster %s not found", clusterName), http.StatusNotFound)
 			return
 		}
+		if !cluster.IsAdopted() {
+			// Engine reaches into a cluster only once an administrator adopts it.
+			http.Error(w, fmt.Sprintf("Cluster %s is not adopted", clusterName), http.StatusForbidden)
+			return
+		}
 
 		if server.HasSession(clusterName) {
 			var caData []byte
@@ -288,7 +293,7 @@ func validateBootstrapToken(c client.Client, token string) (string, bool) {
 	if tokenID != bootstrapTokenIDForCluster(clusterName) {
 		return "", false
 	}
-	expectedGroup := "system:bootstrappers:engine-agent:" + clusterName
+	expectedGroup := constants.AgentGroupPrefix + clusterName
 	if string(secret.Data[bootstrapapi.BootstrapTokenExtraGroupsKey]) != expectedGroup {
 		return "", false
 	}

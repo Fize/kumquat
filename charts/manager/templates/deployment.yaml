@@ -34,7 +34,10 @@ spec:
           - --zap-encoder={{ .Values.logEncoder | default "console" }}
           - --disabled-webhook={{ .Values.disabledWebhook }}
           - --tunnel-port={{ .Values.tunnelPort | default 5443 }}
+          - --heartbeat-timeout={{ .Values.heartbeatTimeout | default "5m" }}
+          - --hub-status-interval={{ .Values.hubStatusInterval | default "1m" }}
           - --disabled-apiserver={{ .Values.disabledAPIServer | default false }}
+          - --agent-adoption-guard={{ .Values.agentAdoptionGuard }}
           {{- if .Values.enabledControllers }}
           - --enabled-controllers={{ .Values.enabledControllers }}
           {{- end }}

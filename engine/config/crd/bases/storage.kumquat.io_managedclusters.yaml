@@ -72,6 +72,14 @@ spec:
                   - name
                   type: object
                 type: array
+              adopted:
+                description: |-
+                  Adopted records that an administrator accepted an Edge cluster its
+                  agent registered. Until then the cluster stays Pending: its agent sends
+                  no heartbeat and nothing is scheduled onto it. Hub clusters are
+                  connected by Engine with credentials an administrator supplied, so they
+                  are adopted from creation and ignore this field.
+                type: boolean
               apiServer:
                 description: |-
                   APIServer is the API server URL of the cluster

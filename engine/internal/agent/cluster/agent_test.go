@@ -472,38 +472,28 @@ func TestAgent_Register_ExistingCluster_Update(t *testing.T) {
 	assert.Contains(t, updatedCluster.Annotations, constants.AnnotationAPIServerURL)
 }
 
-func TestAgent_sendHeartbeat_StatusUpdateFallback(t *testing.T) {
+func TestAgentHeartbeatLeavesManagerStatusAlone(t *testing.T) {
+	useProjectedCredentials(t)
 	scheme := runtime.NewScheme()
-	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	require.NoError(t, clusterv1alpha1.AddToScheme(scheme))
-	require.NoError(t, appsv1alpha1.AddToScheme(scheme))
-
-	clusterName := "test-cluster"
 	cluster := &clusterv1alpha1.ManagedCluster{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: clusterName,
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster"},
+		Spec:       clusterv1alpha1.ManagedClusterSpec{ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge, Adopted: true},
+		Status:     clusterv1alpha1.ManagedClusterStatus{State: clusterv1alpha1.ClusterOffline, ID: "cluster-id"},
 	}
-
-	// Create client without status subresource support to trigger fallback
-	hubClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(cluster).
-		Build()
-
+	hubClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).Build()
 	agent := &Agent{
-		Options: AgentOptions{
-			ClusterName:    clusterName,
-			HubURL:         "https://hub.example.test",
-			BootstrapToken: "test-token",
-		},
+		Options:   AgentOptions{ClusterName: "test-cluster", HubURL: "https://hub.example.test", BootstrapToken: "test-token"},
 		HubClient: hubClient,
 	}
 
-	err := agent.sendHeartbeat(context.Background())
-	// May fail on status update but try regular update as fallback
-	// Just verify no panic
-	_ = err
+	require.NoError(t, agent.sendHeartbeat(context.Background()))
+
+	var got clusterv1alpha1.ManagedCluster
+	require.NoError(t, hubClient.Get(context.Background(), client.ObjectKey{Name: "test-cluster"}, &got))
+	assert.NotNil(t, got.Status.LastKeepAliveTime)
+	assert.Equal(t, clusterv1alpha1.ClusterOffline, got.Status.State, "the manager decides the state")
+	assert.Equal(t, "cluster-id", got.Status.ID)
 }
 
 func TestAgent_getClusterCredentials_EnvironmentVariables(t *testing.T) {
@@ -615,4 +605,28 @@ func TestAgent_Register_NilAnnotations(t *testing.T) {
 	err = hubClient.Get(context.Background(), client.ObjectKey{Name: clusterName}, updatedCluster)
 	assert.NoError(t, err)
 	assert.NotNil(t, updatedCluster.Annotations)
+}
+
+// An Edge agent reports nothing until an administrator adopts its cluster.
+func TestAgentHeartbeatWaitsForAdoption(t *testing.T) {
+	useProjectedCredentials(t)
+	scheme := runtime.NewScheme()
+	require.NoError(t, clusterv1alpha1.AddToScheme(scheme))
+	cluster := &clusterv1alpha1.ManagedCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "edge"},
+		Spec:       clusterv1alpha1.ManagedClusterSpec{ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge},
+	}
+	hubClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).Build()
+	agent := &Agent{Options: AgentOptions{ClusterName: cluster.Name, HubURL: "https://hub.example.test"}, HubClient: hubClient}
+
+	require.NoError(t, agent.sendHeartbeat(context.Background()))
+	var got clusterv1alpha1.ManagedCluster
+	require.NoError(t, hubClient.Get(context.Background(), client.ObjectKey{Name: cluster.Name}, &got))
+	assert.Nil(t, got.Status.LastKeepAliveTime)
+
+	got.Spec.Adopted = true
+	require.NoError(t, hubClient.Update(context.Background(), &got))
+	require.NoError(t, agent.sendHeartbeat(context.Background()))
+	require.NoError(t, hubClient.Get(context.Background(), client.ObjectKey{Name: cluster.Name}, &got))
+	assert.NotNil(t, got.Status.LastKeepAliveTime)
 }

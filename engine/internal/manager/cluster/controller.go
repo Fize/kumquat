@@ -11,11 +11,13 @@ import (
 	"github.com/fize/kumquat/engine/pkg/observability"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 
 	"github.com/fize/kumquat/engine/internal/manager/metrics"
 
@@ -25,28 +27,24 @@ import (
 
 type ClusterReconciler struct {
 	client.Client
-	Scheme           *runtime.Scheme
+	Scheme *runtime.Scheme
+	// HeartbeatTimeout marks a cluster Offline when its heartbeat is older
+	// than this: sent by the agent for Edge clusters, and by the manager's
+	// HubStatusReporter for remote Hub clusters.
 	HeartbeatTimeout time.Duration
-	Namespace        string
-	ClientManager    *ClientManager
+	// HubStatusInterval is the remote Hub heartbeat interval; the reconciler
+	// re-evaluates those clusters at this pace.
+	HubStatusInterval time.Duration
+	Namespace         string
+	ClientManager     *ClientManager
+	// HubReporter runs one heartbeat goroutine per remote Hub cluster.
+	HubReporter *HubStatusReporter
 }
 
-func (r *ClusterReconciler) findClusterBySecretRef(ctx context.Context, secretName, excludeName string) (*clusterv1alpha1.ManagedCluster, error) {
-	list := &clusterv1alpha1.ManagedClusterList{}
-	if err := r.List(ctx, list); err != nil {
-		return nil, err
-	}
-	for _, c := range list.Items {
-		if c.Name == excludeName {
-			continue
-		}
-		if c.Spec.SecretRef != nil && c.Spec.SecretRef.Name == secretName {
-			copy := c
-			return &copy, nil
-		}
-	}
-	return nil, nil
-}
+const (
+	defaultHeartbeatTimeout  = 5 * time.Minute
+	defaultHubStatusInterval = time.Minute
+)
 
 // +kubebuilder:rbac:groups=storage.kumquat.io,resources=managedclusters,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=storage.kumquat.io,resources=managedclusters/status,verbs=get;update;patch
@@ -56,6 +54,12 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	var cluster clusterv1alpha1.ManagedCluster
 	if err := r.Get(ctx, req.NamespacedName, &cluster); err != nil {
 		metrics.RemoveClusterMetrics(req.Name)
+		if apierrors.IsNotFound(err) {
+			r.stopHubHeartbeat(req.Name)
+			if r.ClientManager != nil {
+				r.ClientManager.RemoveClient(req.Name)
+			}
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	original := cluster.DeepCopy()
@@ -81,12 +85,18 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if mode == clusterv1alpha1.ClusterConnectionModeHub {
 		return r.reconcileHub(ctx, &cluster, original)
 	}
+	r.stopHubHeartbeat(cluster.Name)
 	return r.reconcileEdge(ctx, &cluster, original)
 }
 
 func (r *ClusterReconciler) reconcileHub(ctx context.Context, cluster, original *clusterv1alpha1.ManagedCluster) (ctrl.Result, error) {
 	noSecretRef := cluster.Spec.SecretRef == nil || cluster.Spec.SecretRef.Name == ""
 
+	if cluster.Spec.APIServer == clusterv1alpha1.LocalAPIServer || noSecretRef {
+		// The Engine host cluster is reported by its own agent; a remote
+		// cluster without credentials cannot be reached.
+		r.stopHubHeartbeat(cluster.Name)
+	}
 	if cluster.Spec.APIServer == clusterv1alpha1.LocalAPIServer {
 		if !noSecretRef {
 			cluster.Status.State = clusterv1alpha1.ClusterRejected
@@ -107,35 +117,62 @@ func (r *ClusterReconciler) reconcileHub(ctx context.Context, cluster, original 
 		metrics.SetClusterConnectionState(cluster.Name, false)
 		return ctrl.Result{}, r.patchStatus(ctx, cluster, original)
 	}
-
-	if cluster.Status.State == "" || cluster.Status.State == clusterv1alpha1.ClusterPending {
-		if existing, err := r.findClusterBySecretRef(ctx, cluster.Spec.SecretRef.Name, cluster.Name); err == nil && existing != nil {
-			if existing.Status.ID == "" {
-				existing.Status.ID = uuid.New().String()
-			}
-			existing.Status.State = clusterv1alpha1.ClusterReady
-			existingOriginal := existing.DeepCopy()
-			if err := r.Status().Patch(ctx, existing, client.MergeFrom(existingOriginal)); err != nil {
-				return ctrl.Result{}, err
-			}
-			if err := r.Delete(ctx, cluster); err != nil {
-				return ctrl.Result{}, err
-			}
-			return ctrl.Result{}, nil
-		}
-
-		if cluster.Status.ID == "" {
-			cluster.Status.ID = uuid.New().String()
-		}
-		cluster.Status.State = clusterv1alpha1.ClusterReady
-		metrics.SetClusterConnectionState(cluster.Name, true)
-		if err := r.patchStatus(ctx, cluster, original); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, nil
+	if r.ClientManager != nil && r.ClientManager.ReleaseIfStale(cluster.Name, cluster.Annotations[constants.AnnotationCredentialsAppliedHash]) {
+		ctrl.Log.Info("Released client built from rotated credentials", "cluster", cluster.Name)
 	}
 
-	return ctrl.Result{}, nil
+	if cluster.Status.ID == "" {
+		cluster.Status.ID = uuid.New().String()
+	}
+	if cluster.Status.State == "" {
+		cluster.Status.State = clusterv1alpha1.ClusterPending
+	}
+
+	interval := r.HubStatusInterval
+	if interval <= 0 {
+		interval = defaultHubStatusInterval
+	}
+	if r.HubReporter != nil && !r.HubReporter.Ensure(cluster.Name) {
+		// The reporter starts with the manager; try again shortly.
+		return ctrl.Result{RequeueAfter: time.Second}, r.patchStatus(ctx, cluster, original)
+	}
+	r.applyHeartbeat(cluster)
+	return ctrl.Result{RequeueAfter: interval}, r.patchStatus(ctx, cluster, original)
+}
+
+// applyHeartbeat derives an adopted cluster's state from its heartbeat, sent
+// by the agent for Edge clusters and by the HubStatusReporter goroutine for
+// remote Hub clusters: Pending until the first heartbeat, Ready while it is
+// fresh, Offline once it is older than HeartbeatTimeout, and Ready again when
+// heartbeats resume. The scheduler only places onto Ready clusters.
+func (r *ClusterReconciler) applyHeartbeat(cluster *clusterv1alpha1.ManagedCluster) {
+	timeout := r.HeartbeatTimeout
+	if timeout <= 0 {
+		timeout = defaultHeartbeatTimeout
+	}
+	last := cluster.Status.LastKeepAliveTime
+	switch {
+	case last == nil:
+		cluster.Status.State = clusterv1alpha1.ClusterPending
+	case time.Since(last.Time) > timeout:
+		if cluster.Status.State != clusterv1alpha1.ClusterOffline {
+			cluster.Status.State = clusterv1alpha1.ClusterOffline
+			metrics.SetClusterConnectionState(cluster.Name, false)
+			ctrl.Log.Info("Cluster went offline", "cluster", cluster.Name, "last_heartbeat", last.Time)
+		}
+	default:
+		metrics.SetHeartbeatLatency(cluster.Name, time.Since(last.Time))
+		if cluster.Status.State != clusterv1alpha1.ClusterReady {
+			cluster.Status.State = clusterv1alpha1.ClusterReady
+			metrics.SetClusterConnectionState(cluster.Name, true)
+		}
+	}
+}
+
+func (r *ClusterReconciler) stopHubHeartbeat(name string) {
+	if r.HubReporter != nil {
+		r.HubReporter.Stop(name)
+	}
 }
 
 func (r *ClusterReconciler) reconcileEdge(ctx context.Context, cluster, original *clusterv1alpha1.ManagedCluster) (ctrl.Result, error) {
@@ -153,47 +190,24 @@ func (r *ClusterReconciler) reconcileEdge(ctx context.Context, cluster, original
 
 	if cluster.Status.ID == "" {
 		cluster.Status.ID = uuid.New().String()
-		if err := r.patchStatus(ctx, cluster, original); err != nil {
-			return ctrl.Result{}, err
-		}
+	}
+	if !cluster.IsAdopted() {
+		// A self-registered cluster waits for an administrator. Its agent
+		// sends no heartbeat meanwhile, and Pending keeps the scheduler off
+		// it. Adopting it changes the spec, which triggers a reconcile.
+		cluster.Status.State = clusterv1alpha1.ClusterPending
+		return ctrl.Result{}, r.patchStatus(ctx, cluster, original)
 	}
 
 	previousState := cluster.Status.State
-	if cluster.Status.LastKeepAliveTime != nil {
-		heartbeatLatency := time.Since(cluster.Status.LastKeepAliveTime.Time)
-		metrics.SetHeartbeatLatency(cluster.Name, heartbeatLatency)
-
-		if heartbeatLatency > r.HeartbeatTimeout {
-			if cluster.Status.State != clusterv1alpha1.ClusterOffline {
-				cluster.Status.State = clusterv1alpha1.ClusterOffline
-				metrics.SetClusterConnectionState(cluster.Name, false)
-				ctrl.Log.Info("Cluster went offline", "cluster", cluster.Name, "last_heartbeat", cluster.Status.LastKeepAliveTime.Time)
-				observability.SpanError(ctx, fmt.Errorf("heartbeat timeout: %v", heartbeatLatency))
-				if err := r.patchStatus(ctx, cluster, original); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-		} else {
-			if cluster.Status.State != clusterv1alpha1.ClusterReady && cluster.Status.State != clusterv1alpha1.ClusterOffline {
-				cluster.Status.State = clusterv1alpha1.ClusterReady
-				metrics.SetClusterConnectionState(cluster.Name, true)
-				if err := r.patchStatus(ctx, cluster, original); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-		}
+	r.applyHeartbeat(cluster)
+	// When the cluster comes online, drop the cached client so the next one
+	// is built through the new tunnel session.
+	if cluster.Status.State == clusterv1alpha1.ClusterReady && previousState != clusterv1alpha1.ClusterReady && r.ClientManager != nil {
+		r.ClientManager.RemoveClient(cluster.Name)
+		ctrl.Log.Info("Removed stale client cache for cluster coming online", "cluster", cluster.Name, "previousState", previousState)
 	}
-
-	// When cluster transitions from Offline/Pending to Ready, remove stale client cache
-	// so that the next GetClient call creates a fresh connection through the new tunnel session.
-	if cluster.Status.State == clusterv1alpha1.ClusterReady && previousState != clusterv1alpha1.ClusterReady {
-		if r.ClientManager != nil {
-			r.ClientManager.RemoveClient(cluster.Name)
-			ctrl.Log.Info("Removed stale client cache for cluster coming online", "cluster", cluster.Name, "previousState", previousState)
-		}
-	}
-
-	return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	return ctrl.Result{RequeueAfter: 10 * time.Second}, r.patchStatus(ctx, cluster, original)
 }
 
 func (r *ClusterReconciler) handleEdgeCredentials(ctx context.Context, consumed *clusterv1alpha1.ManagedCluster) error {
@@ -286,9 +300,8 @@ func (r *ClusterReconciler) handleEdgeCredentials(ctx context.Context, consumed 
 		return err
 	}
 	original := updated.DeepCopy()
+	// The state follows adoption and heartbeats, not credential delivery.
 	updated.Status.APIServerURL = apiServerURL
-	updated.Status.State = clusterv1alpha1.ClusterReady
-	metrics.SetClusterConnectionState(updated.Name, true)
 	return r.Status().Patch(ctx, &updated, client.MergeFrom(original))
 }
 
@@ -297,7 +310,10 @@ func (r *ClusterReconciler) patchStatus(ctx context.Context, cluster, original *
 }
 
 func (r *ClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// Reconciling a remote Hub cluster now reads it over the network; one slow
+	// cluster must not hold up the others.
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&clusterv1alpha1.ManagedCluster{}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		Complete(r)
 }

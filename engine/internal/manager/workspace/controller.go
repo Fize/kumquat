@@ -26,9 +26,13 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/fize/kumquat/engine/internal/manager/cluster"
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
@@ -88,7 +92,9 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	for _, c := range clusterList.Items {
-		if selector.Matches(labels.Set(c.Labels)) {
+		// Self-registered clusters receive nothing before an administrator
+		// adopts them.
+		if c.IsAdopted() && selector.Matches(labels.Set(c.Labels)) {
 			targetClusters = append(targetClusters, c)
 		}
 	}
@@ -214,5 +220,22 @@ func (r *WorkspaceReconciler) reconcileCluster(ctx context.Context, workspace *w
 func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacev1alpha1.Workspace{}).
+		// A cluster that is adopted or relabelled can enter a workspace's
+		// selection; spec and label changes re-evaluate every workspace.
+		Watches(&storagev1alpha1.ManagedCluster{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces),
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.LabelChangedPredicate{}))).
 		Complete(r)
+}
+
+func (r *WorkspaceReconciler) allWorkspaces(ctx context.Context, _ client.Object) []reconcile.Request {
+	var list workspacev1alpha1.WorkspaceList
+	if err := r.List(ctx, &list); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to list workspaces for a cluster change")
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return requests
 }

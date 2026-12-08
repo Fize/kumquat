@@ -16,10 +16,29 @@ disabledWebhook: true
 
 disabledAPIServer: false
 
+# Confine Edge agents to what they write on their own ManagedCluster: their
+# credential annotations and the registration-source label. Any spec change
+# (adoption, connection mode, secretRef, apiServer, taints, addons), other
+# labels, annotations and finalizers are rejected. Only requests authenticated as an agent
+# (group system:bootstrappers:engine-agent:<cluster>) reach the check, and
+# never status updates, so heartbeats and every other client are unaffected.
+# Independent of disabledWebhook. Requires Kubernetes 1.28+ (matchConditions).
+agentAdoptionGuard: true
+
 logLevel: 5
 logEncoder: json
 
 tunnelPort: 5443
+
+# A cluster whose status has not been refreshed for this long is Offline.
+# Edge clusters refresh it with agent heartbeats; remote Hub clusters (Engine
+# connects with stored credentials) are observed by the manager.
+heartbeatTimeout: 5m
+
+# Heartbeat interval of the manager's per-cluster goroutine for remote Hub
+# clusters: nodes, resources and Kubernetes version from the cluster's
+# informer cache, the same status the agent reports for Edge clusters.
+hubStatusInterval: 1m
 
 certificate:
   # Every external hostname or IP used by a remote agent's manager.tunnel URL

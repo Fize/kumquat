@@ -12,7 +12,8 @@ const (
 	// LocalAPIServer explicitly identifies the Kubernetes API hosting Engine.
 	LocalAPIServer = "in-cluster://"
 
-	// ClusterPending means the cluster is waiting for approval
+	// ClusterPending means the cluster is waiting for adoption (Edge) or for
+	// its first heartbeat
 	ClusterPending ClusterState = "Pending"
 	// ClusterReady means the cluster has been approved and is connected/ready
 	ClusterReady ClusterState = "Ready"
@@ -58,6 +59,20 @@ type ManagedClusterSpec struct {
 	// Addons specifies the list of addons to enable for this cluster
 	// +optional
 	Addons []ClusterAddon `json:"addons,omitempty"`
+
+	// Adopted records that an administrator accepted an Edge cluster its
+	// agent registered. Until then the cluster stays Pending: its agent sends
+	// no heartbeat and nothing is scheduled onto it. Hub clusters are
+	// connected by Engine with credentials an administrator supplied, so they
+	// are adopted from creation and ignore this field.
+	// +optional
+	Adopted bool `json:"adopted,omitempty"`
+}
+
+// IsAdopted reports whether the cluster is under management: every Hub
+// cluster, and Edge clusters an administrator adopted.
+func (c *ManagedCluster) IsAdopted() bool {
+	return c.Spec.ConnectionMode != ClusterConnectionModeEdge || c.Spec.Adopted
 }
 
 // ManagedClusterStatus defines the observed state of Cluster

@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fize/kumquat/engine/internal/clusterstatus"
 	"github.com/fize/kumquat/engine/pkg/constants"
 	"github.com/stretchr/testify/assert"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -27,29 +27,93 @@ func newClusterScheme(t *testing.T) *runtime.Scheme {
 	return scheme
 }
 
-func TestClusterReconciler_PendingToReady(t *testing.T) {
+func remoteHubCluster(state clusterv1alpha1.ClusterState, lastHeartbeat *metav1.Time) *clusterv1alpha1.ManagedCluster {
+	return &clusterv1alpha1.ManagedCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "remote"},
+		Spec: clusterv1alpha1.ManagedClusterSpec{
+			ConnectionMode: clusterv1alpha1.ClusterConnectionModeHub,
+			APIServer:      "https://remote.example.test:6443",
+			SecretRef:      &corev1.LocalObjectReference{Name: "remote-creds"},
+		},
+		Status: clusterv1alpha1.ManagedClusterStatus{State: state, LastKeepAliveTime: lastHeartbeat},
+	}
+}
+
+// startedReporter returns a running reporter whose heartbeats block until
+// they are stopped, so the reconciler alone decides the state under test.
+func startedReporter(t *testing.T) *HubStatusReporter {
+	t.Helper()
+	h := &HubStatusReporter{Observe: func(ctx context.Context, _ string) (clusterstatus.Status, error) {
+		<-ctx.Done()
+		return clusterstatus.Status{}, ctx.Err()
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = h.Start(ctx) }()
+	assert.Eventually(t, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.ctx != nil
+	}, time.Second, time.Millisecond)
+	return h
+}
+
+func reconcileRemoteHub(t *testing.T, reporter *HubStatusReporter, cluster *clusterv1alpha1.ManagedCluster) (ctrl.Result, clusterv1alpha1.ManagedCluster) {
+	t.Helper()
 	ctx := context.Background()
 	scheme := newClusterScheme(t)
-
-	cluster := &clusterv1alpha1.ManagedCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster"},
-		Spec: clusterv1alpha1.ManagedClusterSpec{
-			SecretRef: &corev1.LocalObjectReference{Name: "test-secret"},
-		},
-		Status: clusterv1alpha1.ManagedClusterStatus{State: clusterv1alpha1.ClusterPending},
-	}
-
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).Build()
-	r := &ClusterReconciler{Client: cl, Scheme: scheme}
-
-	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}})
+	r := &ClusterReconciler{Client: cl, Scheme: scheme, HeartbeatTimeout: time.Minute, HubStatusInterval: 30 * time.Second, HubReporter: reporter}
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}})
 	assert.NoError(t, err)
-
 	var got clusterv1alpha1.ManagedCluster
-	err = cl.Get(ctx, types.NamespacedName{Name: cluster.Name}, &got)
-	assert.NoError(t, err)
-	assert.Equal(t, clusterv1alpha1.ClusterReady, got.Status.State)
+	assert.NoError(t, cl.Get(ctx, types.NamespacedName{Name: cluster.Name}, &got))
+	return result, got
+}
+
+// A remote Hub cluster gets an ID and a heartbeat goroutine, and stays
+// Pending until the goroutine has published its first heartbeat.
+func TestClusterReconciler_RemoteHubPendingUntilFirstHeartbeat(t *testing.T) {
+	reporter := startedReporter(t)
+	result, got := reconcileRemoteHub(t, reporter, remoteHubCluster("", nil))
+	assert.Equal(t, clusterv1alpha1.ClusterPending, got.Status.State)
 	assert.NotEmpty(t, got.Status.ID)
+	assert.True(t, reporter.Running("remote"))
+	assert.Equal(t, 30*time.Second, result.RequeueAfter)
+}
+
+func TestClusterReconciler_RemoteHubRequeuesUntilReporterStarts(t *testing.T) {
+	reporter := &HubStatusReporter{}
+	result, got := reconcileRemoteHub(t, reporter, remoteHubCluster("", nil))
+	assert.Equal(t, clusterv1alpha1.ClusterPending, got.Status.State)
+	assert.False(t, reporter.Running("remote"))
+	assert.Equal(t, time.Second, result.RequeueAfter)
+}
+
+func TestClusterReconciler_RemoteHubFollowsHeartbeat(t *testing.T) {
+	reporter := startedReporter(t)
+
+	fresh := metav1.NewTime(time.Now().Add(-10 * time.Second))
+	_, got := reconcileRemoteHub(t, reporter, remoteHubCluster(clusterv1alpha1.ClusterPending, &fresh))
+	assert.Equal(t, clusterv1alpha1.ClusterReady, got.Status.State)
+
+	expired := metav1.NewTime(time.Now().Add(-2 * time.Minute))
+	_, got = reconcileRemoteHub(t, reporter, remoteHubCluster(clusterv1alpha1.ClusterReady, &expired))
+	assert.Equal(t, clusterv1alpha1.ClusterOffline, got.Status.State)
+	assert.Equal(t, expired.Unix(), got.Status.LastKeepAliveTime.Unix(), "the reconciler never writes the heartbeat")
+
+	_, got = reconcileRemoteHub(t, reporter, remoteHubCluster(clusterv1alpha1.ClusterOffline, &fresh))
+	assert.Equal(t, clusterv1alpha1.ClusterReady, got.Status.State)
+}
+
+func TestClusterReconciler_StopsHeartbeatWhenClusterDeleted(t *testing.T) {
+	reporter := startedReporter(t)
+	assert.True(t, reporter.Ensure("gone"))
+	scheme := newClusterScheme(t)
+	r := &ClusterReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Scheme: scheme, HubReporter: reporter}
+	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "gone"}})
+	assert.NoError(t, err)
+	assert.False(t, reporter.Running("gone"))
 }
 
 func TestClusterReconciler_EdgeMode_Heartbeat(t *testing.T) {
@@ -61,6 +125,7 @@ func TestClusterReconciler_EdgeMode_Heartbeat(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "edge-cluster"},
 		Spec: clusterv1alpha1.ManagedClusterSpec{
 			ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge,
+			Adopted:        true,
 		},
 		Status: clusterv1alpha1.ManagedClusterStatus{
 			State:             clusterv1alpha1.ClusterReady,
@@ -93,6 +158,46 @@ func TestClusterReconciler_EdgeMode_Heartbeat(t *testing.T) {
 
 	cl.Get(ctx, types.NamespacedName{Name: cluster.Name}, &got)
 	assert.Equal(t, clusterv1alpha1.ClusterOffline, got.Status.State)
+
+	// 3. Heartbeats resume -> Ready again
+	fresh := metav1.Now()
+	got.Status.LastKeepAliveTime = &fresh
+	assert.NoError(t, cl.Status().Update(ctx, &got))
+	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}})
+	assert.NoError(t, err)
+	cl.Get(ctx, types.NamespacedName{Name: cluster.Name}, &got)
+	assert.Equal(t, clusterv1alpha1.ClusterReady, got.Status.State)
+}
+
+// A self-registered cluster stays Pending until an administrator adopts it,
+// whatever its heartbeat says, and is then judged by its heartbeat.
+func TestClusterReconciler_EdgeModeWaitsForAdoption(t *testing.T) {
+	ctx := context.Background()
+	scheme := newClusterScheme(t)
+	now := metav1.Now()
+	cluster := &clusterv1alpha1.ManagedCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "edge-cluster"},
+		Spec:       clusterv1alpha1.ManagedClusterSpec{ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge},
+		Status:     clusterv1alpha1.ManagedClusterStatus{State: clusterv1alpha1.ClusterReady, LastKeepAliveTime: &now},
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).Build()
+	r := &ClusterReconciler{Client: cl, Scheme: scheme, HeartbeatTimeout: time.Minute}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}}
+
+	result, err := r.Reconcile(ctx, req)
+	assert.NoError(t, err)
+	assert.Zero(t, result.RequeueAfter, "an unadopted cluster is not watched")
+	var got clusterv1alpha1.ManagedCluster
+	assert.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
+	assert.Equal(t, clusterv1alpha1.ClusterPending, got.Status.State)
+	assert.NotEmpty(t, got.Status.ID)
+
+	got.Spec.Adopted = true
+	assert.NoError(t, cl.Update(ctx, &got))
+	_, err = r.Reconcile(ctx, req)
+	assert.NoError(t, err)
+	assert.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
+	assert.Equal(t, clusterv1alpha1.ClusterReady, got.Status.State)
 }
 
 func TestClusterReconciler_EdgeMode_Credentials(t *testing.T) {
@@ -151,7 +256,8 @@ func TestClusterReconciler_EdgeMode_Credentials(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, updatedCluster.Spec.SecretRef)
 	assert.Equal(t, "cluster-creds-"+clusterName, updatedCluster.Spec.SecretRef.Name)
-	assert.Equal(t, clusterv1alpha1.ClusterReady, updatedCluster.Status.State)
+	assert.Equal(t, "https://k8s.example.com", updatedCluster.Status.APIServerURL)
+	assert.NotEqual(t, clusterv1alpha1.ClusterReady, updatedCluster.Status.State, "delivering credentials does not adopt the cluster")
 	assert.Empty(t, updatedCluster.Annotations[constants.AnnotationCredentialsToken])
 }
 
@@ -268,54 +374,4 @@ func TestClusterReconciler_HubMode_MissingRemoteSecretRejected(t *testing.T) {
 	var got clusterv1alpha1.ManagedCluster
 	assert.NoError(t, cl.Get(ctx, types.NamespacedName{Name: cluster.Name}, &got))
 	assert.Equal(t, clusterv1alpha1.ClusterRejected, got.Status.State)
-}
-
-func TestClusterReconciler_DuplicateSecret(t *testing.T) {
-	ctx := context.Background()
-	scheme := newClusterScheme(t)
-
-	secretName := "shared-secret"
-
-	// Existing cluster using the secret
-	existingCluster := &clusterv1alpha1.ManagedCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "existing-cluster"},
-		Spec: clusterv1alpha1.ManagedClusterSpec{
-			SecretRef: &corev1.LocalObjectReference{Name: secretName},
-		},
-		Status: clusterv1alpha1.ManagedClusterStatus{
-			ID:    "existing-id",
-			State: clusterv1alpha1.ClusterReady,
-		},
-	}
-
-	// New cluster trying to use the same secret
-	newCluster := &clusterv1alpha1.ManagedCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "new-cluster"},
-		Spec: clusterv1alpha1.ManagedClusterSpec{
-			SecretRef: &corev1.LocalObjectReference{Name: secretName},
-		},
-		Status: clusterv1alpha1.ManagedClusterStatus{State: clusterv1alpha1.ClusterPending},
-	}
-
-	cl := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(existingCluster, newCluster).
-		WithStatusSubresource(existingCluster, newCluster).
-		Build()
-
-	r := &ClusterReconciler{Client: cl, Scheme: scheme}
-
-	// Reconcile the new cluster
-	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: newCluster.Name}})
-	assert.NoError(t, err)
-
-	// The new cluster should be deleted, and the existing one should be updated (if needed)
-	var gotNew clusterv1alpha1.ManagedCluster
-	err = cl.Get(ctx, types.NamespacedName{Name: newCluster.Name}, &gotNew)
-	assert.True(t, errors.IsNotFound(err), "new cluster should be deleted")
-
-	var gotExisting clusterv1alpha1.ManagedCluster
-	err = cl.Get(ctx, types.NamespacedName{Name: existingCluster.Name}, &gotExisting)
-	assert.NoError(t, err)
-	assert.Equal(t, clusterv1alpha1.ClusterReady, gotExisting.Status.State)
 }

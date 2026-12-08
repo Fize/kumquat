@@ -487,6 +487,9 @@ func (e *TestEnvironment) CreateEdgeClusterOn(t *testing.T, name string, labels 
 		Spec: clusterv1alpha1.ManagedClusterSpec{
 			ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge,
 			APIServer:      edgeConfig.Host,
+			// The fixture stands for a cluster an administrator adopted;
+			// an unadopted cluster never becomes Ready.
+			Adopted: true,
 		},
 	}
 

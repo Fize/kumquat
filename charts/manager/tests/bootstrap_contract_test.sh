@@ -108,7 +108,15 @@ END {
   exit failed
 }' <<<"${manager_roles}"
 assert_absent 'name: kumquat:agent' "${output}"
-assert_absent 'system:bootstrappers:engine-agent' "${output}"
+# Agent RBAC is created per cluster by the bootstrap script, never by the
+# chart. (The agent adoption guard names the group only to select requests.)
+rbac_output="$(helm template engine-manager "${ROOT}/charts/manager" \
+  --show-only templates/clusterrole.yaml --show-only templates/clusterrolebinding.yaml \
+  --show-only templates/role.yaml --show-only templates/rolebinding.yaml)"
+assert_absent 'system:bootstrappers:engine-agent' "${rbac_output}"
+guard_output="$(helm template engine-manager "${ROOT}/charts/manager" --show-only templates/agent-adoption-guard.yaml)"
+grep -Fq "request.userInfo.groups.exists(g, g.startsWith('system:bootstrappers:engine-agent:'))" <<<"${guard_output}" || { printf 'agent adoption guard must match only agent requests\n' >&2; exit 1; }
+grep -Fq 'resources: [managedclusters]' <<<"${guard_output}" || { printf 'agent adoption guard must not match status updates\n' >&2; exit 1; }
 assert_absent 'tunnel.external.example.test' "${output}"
 certificate_output="$(helm template engine-manager "${ROOT}/charts/manager" \
   --set 'certificate.externalDNSNames[0]=tunnel.external.example.test' \
