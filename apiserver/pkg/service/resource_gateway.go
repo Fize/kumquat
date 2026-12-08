@@ -18,11 +18,11 @@ import (
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	workspacev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/workspace/v1alpha1"
-	"github.com/fize/kumquat/engine/pkg/constants"
 	enginelabels "github.com/fize/kumquat/engine/pkg/util/labels"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -157,6 +157,10 @@ type ResourceGateway struct {
 	workerStarted bool
 	workerContext context.Context
 	lastLoopError error
+	// engineNamespace holds Engine's cluster credential Secrets.
+	engineNamespace string
+	// probeCluster checks registration credentials; tests replace it.
+	probeCluster func(context.Context, *rest.Config) error
 }
 
 func NewResourceGateway(db *gorm.DB, k8s client.Client) *ResourceGateway {
@@ -272,7 +276,7 @@ func findIdempotent(db *gorm.DB, actor Principal, key, fingerprint string, op *m
 	}
 	if !actor.Admin {
 		var scoped model.Operation
-		if err := scopeDB(db.Session(&gorm.Session{NewDB: true}), actor).Where("id = ? AND actor_id = ?", op.ID, actor.UserID).First(&scoped).Error; err != nil {
+		if err := operationScope(db.Session(&gorm.Session{NewDB: true}), actor).Where("id = ? AND actor_id = ?", op.ID, actor.UserID).First(&scoped).Error; err != nil {
 			*op = model.Operation{}
 			return true, err
 		}
@@ -404,8 +408,14 @@ func (s *ResourceGateway) Delete(ctx context.Context, id, kind, idempotencyKey s
 			return e
 		}
 		var record model.ResourceRecord
-		if err := resourceActive(scopeDB(tx, actor)).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND kind = ?", id, kind).First(&record).Error; err != nil {
+		if err := resourceActive(kindScope(tx, actor, kind)).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND kind = ?", id, kind).First(&record).Error; err != nil {
 			return err
+		}
+		// Only clusters registered here can be unregistered here: an agent
+		// would re-register its cluster, and Engine-declared clusters belong
+		// to the installation.
+		if kind == model.ResourceCluster && record.Source != ClusterSourceAPI {
+			return ErrClusterNotRegistered
 		}
 		var children int64
 		if err := resourceActive(tx.Model(&model.ResourceRecord{})).Where("parent_id = ?", id).Count(&children).Error; err != nil {
@@ -546,6 +556,8 @@ func (s *ResourceGateway) ListOperations(ctx context.Context, resourceID string,
 	return ops, total, nil
 }
 
+// AdoptCluster accepts an Edge cluster its agent registered. Engine starts
+// taking its heartbeats and scheduling onto it once spec.adopted is set.
 func (s *ResourceGateway) AdoptCluster(ctx context.Context, id, key string) (*model.Operation, error) {
 	// Authorization is the cluster:write permission checked by the route.
 	actor := principalFrom(ctx)
@@ -560,11 +572,11 @@ func (s *ResourceGateway) AdoptCluster(ctx context.Context, id, key string) (*mo
 			return e
 		}
 		var r model.ResourceRecord
-		if err := tx.Where("id = ? AND kind = ?", id, model.ResourceCluster).First(&r).Error; err != nil {
+		if err := resourceActive(tx).Where("id = ? AND kind = ?", id, model.ResourceCluster).First(&r).Error; err != nil {
 			return err
 		}
 		if r.State != "discovered" {
-			return errors.New("cluster is not awaiting adoption")
+			return ErrClusterNotAwaitingAdoption
 		}
 		result := tx.Model(&model.ResourceRecord{}).Where("id = ? AND state = ? AND archived_at IS NULL", r.ID, "discovered").Updates(map[string]any{"state": "adopting", "sync_state": "pending"})
 		if result.Error != nil {
@@ -736,7 +748,7 @@ func (s *ResourceGateway) EnsureDesired(ctx context.Context) error {
 		return nil
 	}
 	var records []model.ResourceRecord
-	if err := resourceActive(s.db.WithContext(ctx)).Where("kind IN ? AND source = ? AND sync_state <> ?", []string{model.ResourceWorkspace, model.ResourceApplication}, "api", "deleting").Find(&records).Error; err != nil {
+	if err := resourceActive(s.db.WithContext(ctx)).Where("kind IN ? AND source = ? AND sync_state <> ?", []string{model.ResourceWorkspace, model.ResourceApplication, model.ResourceCluster}, "api", "deleting").Find(&records).Error; err != nil {
 		return err
 	}
 	for i := range records {
@@ -793,6 +805,9 @@ func (s *ResourceGateway) enqueueRepair(ctx context.Context, r model.ResourceRec
 }
 
 func (s *ResourceGateway) projectionDrifted(ctx context.Context, r *model.ResourceRecord) (bool, error) {
+	if r.Kind == model.ResourceCluster {
+		return s.clusterDrifted(ctx, r)
+	}
 	var desired dto.DesiredState
 	if err := json.Unmarshal([]byte(r.DesiredJSON), &desired); err != nil {
 		return false, err
@@ -1002,6 +1017,11 @@ func (s *ResourceGateway) markMissingAndRepair(ctx context.Context, r model.Reso
 	return s.enqueueRepair(ctx, r)
 }
 
+// DiscoverClusters mirrors every Engine ManagedCluster into the cluster
+// projection. Clusters without an API record are recorded as discovered with
+// their source (agent or engine) and await adoption; API-registered clusters
+// only get their observed state refreshed. Records of non-API clusters that
+// left Engine are archived.
 func (s *ResourceGateway) DiscoverClusters(ctx context.Context) error {
 	if s.k8s == nil {
 		return nil
@@ -1010,11 +1030,10 @@ func (s *ResourceGateway) DiscoverClusters(ctx context.Context) error {
 	if err := s.k8s.List(ctx, &list); err != nil {
 		return err
 	}
+	present := make([]string, 0, len(list.Items))
 	for i := range list.Items {
 		c := &list.Items[i]
-		if c.Spec.ConnectionMode != storagev1alpha1.ClusterConnectionModeEdge || c.Labels[constants.LabelRegistrationSource] != constants.RegistrationSourceAgent {
-			continue
-		}
+		present = append(present, c.Name)
 		observed, err := json.Marshal(dto.ObservedState{Cluster: pointer(clusterObserved(*c))})
 		if err != nil {
 			return err
@@ -1024,19 +1043,36 @@ func (s *ResourceGateway) DiscoverClusters(ctx context.Context) error {
 		err = resourceActive(s.db.WithContext(ctx)).Where("kind = ? AND engine_name = ?", model.ResourceCluster, c.Name).First(&r).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			key := activeIdentity(model.ResourceCluster, c.Name, "")
-			r = model.ResourceRecord{ID: newPublicID("cluster"), Kind: model.ResourceCluster, Name: c.Name, EngineName: c.Name, ActiveKey: &key, ObservedJSON: string(observed), ObservedAt: &now, SyncState: "synced", Source: "agent", State: "discovered"}
-			if err := s.db.WithContext(ctx).Create(&r).Error; err != nil {
+			r = model.ResourceRecord{ID: newPublicID("cluster"), Kind: model.ResourceCluster, Name: c.Name, EngineName: c.Name, ActiveKey: &key, ObservedJSON: string(observed), ObservedAt: &now, SyncState: "synced", Source: clusterSource(c), State: clusterLifecycle(c)}
+			if err := s.db.WithContext(ctx).Create(&r).Error; err != nil && !isUniqueConflict(err) {
 				return err
 			}
+			continue
 		} else if err != nil {
 			return err
-		} else {
-			if err := s.db.WithContext(ctx).Model(&model.ResourceRecord{}).Where("id = ?", r.ID).Updates(map[string]any{"observed_json": string(observed), "observed_at": &now}).Error; err != nil {
-				return err
+		}
+		updates := map[string]any{"observed_json": string(observed), "observed_at": &now}
+		// Engine owns clusters it did not get from this API: an agent can
+		// attach to a cluster declared in Engine beforehand, so the source
+		// follows the current registration, and adoption follows Engine,
+		// which may also have adopted the cluster directly. An adoption in
+		// flight stays adopting until its operation completes.
+		if r.Source != ClusterSourceAPI {
+			updates["source"] = clusterSource(c)
+			if lifecycle := clusterLifecycle(c); r.State != "adopting" || lifecycle != "discovered" {
+				updates["state"] = lifecycle
 			}
 		}
+		if err := s.db.WithContext(ctx).Model(&model.ResourceRecord{}).Where("id = ?", r.ID).Updates(updates).Error; err != nil {
+			return err
+		}
 	}
-	return nil
+	now := time.Now()
+	vanished := resourceActive(s.db.WithContext(ctx).Model(&model.ResourceRecord{})).Where("kind = ? AND source <> ?", model.ResourceCluster, ClusterSourceAPI)
+	if len(present) > 0 {
+		vanished = vanished.Where("engine_name NOT IN ?", present)
+	}
+	return vanished.Updates(map[string]any{"state": "archived", "archived_at": &now, "active_key": nil, "observed_json": ""}).Error
 }
 
 func (s *ResourceGateway) ReconcileOne(ctx context.Context) error {
@@ -1213,10 +1249,15 @@ func (s *ResourceGateway) project(ctx context.Context, r *model.ResourceRecord, 
 		if err := s.k8s.Get(ctx, client.ObjectKey{Name: r.EngineName}, &c); err != nil {
 			return err
 		}
-		enginelabels.AddManagedBy(&c)
+		if c.Spec.Adopted {
+			return nil
+		}
+		c.Spec.Adopted = true
 		return s.k8s.Update(ctx, &c)
 	}
 	switch r.Kind {
+	case model.ResourceCluster:
+		return s.projectCluster(ctx, r, action)
 	case model.ResourceWorkspace:
 		var obj workspacev1alpha1.Workspace
 		obj.Name = r.EngineName

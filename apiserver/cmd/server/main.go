@@ -142,6 +142,7 @@ func run(cfg *APIConfig) error {
 	server.Engine.Use(middleware.RateLimit(rateLimit, rateLimitBurst))
 
 	resourceGateway := service.NewResourceGateway(db, k8sClient.GetClient())
+	resourceGateway.SetEngineNamespace(cfg.Kubernetes.EngineNamespace)
 	clusterService := service.NewClusterService(k8sClient.GetClient(), db)
 	clusterController := handler.NewClusterController(clusterService, roleService, authMiddleware)
 	registerRoutes(server.Engine, db, authService, userService, moduleService, projectService, roleService, authMiddleware, resourceGateway, clusterController)
@@ -185,6 +186,8 @@ type APIConfig struct {
 	Kubernetes struct {
 		KubeconfigPath string `mapstructure:"kubeconfig_path"`
 		MasterURL      string `mapstructure:"master_url"`
+		// EngineNamespace is where Engine reads cluster credential Secrets.
+		EngineNamespace string `mapstructure:"engine_namespace"`
 	} `mapstructure:"kubernetes"`
 }
 
@@ -214,6 +217,9 @@ func loadConfig() (*APIConfig, error) {
 	}
 	if value := os.Getenv("KUMQUAT_API_MASTER_URL"); value != "" {
 		cfg.Kubernetes.MasterURL = value
+	}
+	if value := os.Getenv("KUMQUAT_API_ENGINE_NAMESPACE"); value != "" {
+		cfg.Kubernetes.EngineNamespace = value
 	}
 	if value := os.Getenv("KUMQUAT_API_SQL_TYPE"); value != "" {
 		cfg.SQL.Type = value

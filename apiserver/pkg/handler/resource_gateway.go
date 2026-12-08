@@ -34,7 +34,10 @@ func (c *ResourceGatewayController) Register(api *gin.RouterGroup, auth gin.Hand
 	// permission alone decides access.
 	clusters := api.Group("/clusters", auth, c.Principal())
 	clusters.GET("", authorize(model.ResourceCluster, model.ActionRead), c.list(model.ResourceCluster))
+	clusters.POST("", authorize(model.ResourceCluster, model.ActionWrite), c.registerCluster)
 	clusters.GET("/:id", authorize(model.ResourceCluster, model.ActionRead), c.get(model.ResourceCluster))
+	clusters.PUT("/:id", authorize(model.ResourceCluster, model.ActionWrite), c.updateCluster)
+	clusters.DELETE("/:id", authorize(model.ResourceCluster, model.ActionWrite), c.delete(model.ResourceCluster))
 	clusters.POST("/:id/adopt", authorize(model.ResourceCluster, model.ActionWrite), c.adopt)
 	operations := api.Group("/operations", auth, c.Principal())
 	operations.GET("", c.listOperations)
@@ -141,8 +144,38 @@ func (c *ResourceGatewayController) delete(kind string) gin.HandlerFunc {
 		ctx.JSON(http.StatusAccepted, utils.Response{Code: 0, Message: "accepted", Data: op})
 	}
 }
+
 func (c *ResourceGatewayController) adopt(ctx *gin.Context) {
 	op, err := c.svc.AdoptCluster(ctx.Request.Context(), ctx.Param("id"), ctx.GetHeader("Idempotency-Key"))
+	if err != nil {
+		c.writeError(ctx, err)
+		return
+	}
+	ctx.JSON(http.StatusAccepted, utils.Response{Code: 0, Message: "accepted", Data: op})
+}
+
+// registerCluster registers a remote cluster that Engine dials (Hub mode).
+// Agent-registered Edge clusters are discovered instead and adopted.
+func (c *ResourceGatewayController) registerCluster(ctx *gin.Context) {
+	var in service.ClusterRegistration
+	if err := ctx.ShouldBindJSON(&in); err != nil {
+		utils.BadRequest(ctx, err.Error())
+		return
+	}
+	op, err := c.svc.RegisterCluster(ctx.Request.Context(), in, ctx.GetHeader("Idempotency-Key"))
+	if err != nil {
+		c.writeError(ctx, err)
+		return
+	}
+	ctx.JSON(http.StatusAccepted, utils.Response{Code: 0, Message: "accepted", Data: op})
+}
+func (c *ResourceGatewayController) updateCluster(ctx *gin.Context) {
+	var in service.ClusterUpdate
+	if err := ctx.ShouldBindJSON(&in); err != nil {
+		utils.BadRequest(ctx, err.Error())
+		return
+	}
+	op, err := c.svc.UpdateCluster(ctx.Request.Context(), ctx.Param("id"), in, ctx.GetHeader("Idempotency-Key"))
 	if err != nil {
 		c.writeError(ctx, err)
 		return
@@ -171,6 +204,8 @@ func (c *ResourceGatewayController) writeError(ctx *gin.Context, err error) {
 	case errors.Is(err, service.ErrForbidden):
 		utils.Forbidden(ctx, err.Error())
 	case errors.Is(err, service.ErrIdempotencyConflict):
+		utils.Conflict(ctx, err.Error())
+	case errors.Is(err, service.ErrClusterExists), errors.Is(err, service.ErrClusterNotRegistered), errors.Is(err, service.ErrClusterNotAwaitingAdoption):
 		utils.Conflict(ctx, err.Error())
 	case errors.Is(err, service.ErrParentImmutable), errors.Is(err, service.ErrWorkspaceNamespaceInUse), errors.Is(err, service.ErrConcurrentModification), errors.Is(err, service.ErrParentUnavailable):
 		utils.Conflict(ctx, err.Error())

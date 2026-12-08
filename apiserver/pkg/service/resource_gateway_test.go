@@ -321,20 +321,26 @@ func TestDiscoverClustersDoesNotPersistCredentialAnnotations(t *testing.T) {
 	if err := g.DiscoverClusters(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	var record model.ResourceRecord
-	if err := db.Where("kind = ?", model.ResourceCluster).First(&record).Error; err != nil {
-		t.Fatal(err)
+	var records []model.ResourceRecord
+	requireNoError(t, db.Where("kind = ?", model.ResourceCluster).Order("engine_name").Find(&records).Error)
+	sources := map[string]string{}
+	// Self-registered Edge clusters wait for adoption; Hub clusters are
+	// managed from creation.
+	wantState := map[string]string{"edge-1": "discovered", "edge-unlabeled": "discovered", "hub": ""}
+	for _, record := range records {
+		if record.State != wantState[record.EngineName] {
+			t.Fatalf("%s state=%q, want %q", record.EngineName, record.State, wantState[record.EngineName])
+		}
+		if strings.Contains(record.ObservedJSON, "top-secret") || strings.Contains(record.ObservedJSON, "annotations") {
+			t.Fatalf("credential metadata leaked: %s", record.ObservedJSON)
+		}
+		sources[record.EngineName] = record.Source
 	}
-	if record.Source != "agent" || record.State != "discovered" {
-		t.Fatalf("source/state=%s/%s", record.Source, record.State)
-	}
-	if strings.Contains(record.ObservedJSON, "top-secret") || strings.Contains(record.ObservedJSON, "annotations") {
-		t.Fatalf("credential metadata leaked: %s", record.ObservedJSON)
-	}
-	var count int64
-	requireNoError(t, db.Model(&model.ResourceRecord{}).Where("kind = ?", model.ResourceCluster).Count(&count).Error)
-	if count != 1 {
-		t.Fatalf("discovered cluster count = %d, want 1", count)
+	// Only an Edge cluster whose agent registered it is agent-sourced; a Hub
+	// cluster carrying the agent label is still an Engine-declared cluster.
+	want := map[string]string{"edge-1": ClusterSourceAgent, "edge-unlabeled": ClusterSourceEngine, "hub": ClusterSourceEngine}
+	if fmt.Sprint(sources) != fmt.Sprint(want) {
+		t.Fatalf("sources = %v, want %v", sources, want)
 	}
 }
 
@@ -628,15 +634,32 @@ func TestResourceGatewayProjectionLifecycleObservedAndClusterAdoption(t *testing
 		t.Fatalf("application delete error = %v", err)
 	}
 
+	// A self-registered cluster waits until an administrator adopts it;
+	// adoption is recorded in Engine, which then takes its heartbeats.
 	requireNoError(t, gateway.DiscoverClusters(ctx))
 	var clusterRecord model.ResourceRecord
 	requireNoError(t, db.Where("kind = ? AND engine_name = ?", model.ResourceCluster, "edge").First(&clusterRecord).Error)
+	if clusterRecord.State != "discovered" {
+		t.Fatalf("self-registered cluster state = %q", clusterRecord.State)
+	}
 	_, err = gateway.AdoptCluster(ctx, clusterRecord.ID, "cluster-adopt")
 	requireNoError(t, err)
 	requireNoError(t, gateway.ReconcileOne(ctx))
 	requireNoError(t, k8s.Get(ctx, client.ObjectKey{Name: "edge"}, edge))
-	if edge.Labels[enginelabels.ManagedByKey] != enginelabels.ManagedByValue {
-		t.Fatalf("cluster managed-by label = %q", edge.Labels[enginelabels.ManagedByKey])
+	if !edge.Spec.Adopted {
+		t.Fatal("adoption was not recorded in Engine")
+	}
+	requireNoError(t, db.First(&clusterRecord, "id = ?", clusterRecord.ID).Error)
+	if clusterRecord.State != "adopted" {
+		t.Fatalf("adopted cluster state = %q", clusterRecord.State)
+	}
+	requireNoError(t, gateway.DiscoverClusters(ctx))
+	requireNoError(t, db.First(&clusterRecord, "id = ?", clusterRecord.ID).Error)
+	if clusterRecord.State != "adopted" {
+		t.Fatalf("discovery changed adopted cluster to %q", clusterRecord.State)
+	}
+	if _, err := gateway.AdoptCluster(ctx, clusterRecord.ID, "cluster-adopt-again"); !errors.Is(err, ErrClusterNotAwaitingAdoption) {
+		t.Fatalf("second adoption error = %v", err)
 	}
 }
 

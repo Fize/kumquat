@@ -20,6 +20,11 @@ rules:
   - apiGroups: ["apps.kumquat.io"]
     resources: ["applications"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]
+  # Credentials of clusters registered through the API (hub-creds-<name>).
+  # Engine reads them from this namespace; the API never stores them.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -54,11 +59,13 @@ rules:
   - apiGroups: ["cluster.kumquat.io"]
     resources: ["clusters"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]
-  # Agent-created Engine cluster records. Adoption adds controlled metadata;
-  # credential annotations are never copied into the API database.
+  # Engine cluster records. Agent and Engine-declared clusters are discovered
+  # and adopted (controlled metadata only); clusters registered through the
+  # API are created and deleted here. Credential annotations are never copied
+  # into the API database.
   - apiGroups: ["storage.kumquat.io"]
     resources: ["managedclusters"]
-    verbs: ["get", "list", "watch", "update", "patch"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # Applications (apps.kumquat.io) - needs cluster-scoped list
   - apiGroups: ["apps.kumquat.io"]
     resources: ["applications"]

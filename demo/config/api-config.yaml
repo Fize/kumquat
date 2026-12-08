@@ -9,4 +9,4 @@ custom:
     expire_duration: 24h
     reset_expire_duration: 10m
   security: {allowed_email_domains: []}
-  kubernetes: {kubeconfig_path: "", master_url: ""}
+  kubernetes: {kubeconfig_path: "", master_url: "", engine_namespace: kumquat-system}

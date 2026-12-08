@@ -99,6 +99,15 @@ type WorkspaceDesired struct {
 type DesiredState struct {
 	Application *ApplicationDesired `json:"application,omitempty"`
 	Workspace   *WorkspaceDesired   `json:"workspace,omitempty"`
+	Cluster     *ClusterDesired     `json:"cluster,omitempty"`
+}
+
+// ClusterDesired is the API-owned part of a cluster registered through the
+// API (source "api"). Credentials are never part of it: they live only in the
+// Engine Secret the cluster references.
+type ClusterDesired struct {
+	APIServer string            `json:"apiServer"`
+	Labels    map[string]string `json:"labels,omitempty"`
 }
 
 type ClusterApplicationStatus struct {
@@ -130,8 +139,13 @@ type WorkspaceObserved struct {
 }
 
 type ClusterObserved struct {
+	// ConnectionMode is Hub (Engine dials the cluster) or Edge (the cluster's
+	// agent dials Engine through a tunnel).
 	ConnectionMode string `json:"connectionMode"`
 	State          string `json:"state"`
+	// APIServer is the endpoint Engine reaches the cluster at. "in-cluster://"
+	// means the cluster hosting Engine itself.
+	APIServer string `json:"apiServer,omitempty"`
 	// Labels are the cluster's labels as matched by workspace cluster
 	// selectors (clusterMatchLabels / clusterSelector).
 	Labels            map[string]string `json:"labels,omitempty"`

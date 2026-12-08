@@ -270,5 +270,13 @@ func clusterObserved(in storagev1alpha1.ManagedCluster) dto.ClusterObserved {
 			labels[k] = v
 		}
 	}
-	return dto.ClusterObserved{ConnectionMode: string(in.Spec.ConnectionMode), State: string(in.Status.State), Labels: labels, KubernetesVersion: in.Status.KubernetesVersion, AgentVersion: in.Status.AgentVersion, LastKeepAliveTime: keepalive}
+	mode := in.Spec.ConnectionMode
+	if mode == "" {
+		mode = storagev1alpha1.ClusterConnectionModeHub
+	}
+	apiServer := in.Spec.APIServer
+	if mode == storagev1alpha1.ClusterConnectionModeEdge && in.Status.APIServerURL != "" {
+		apiServer = in.Status.APIServerURL
+	}
+	return dto.ClusterObserved{ConnectionMode: string(mode), State: string(in.Status.State), APIServer: apiServer, Labels: labels, KubernetesVersion: in.Status.KubernetesVersion, AgentVersion: in.Status.AgentVersion, LastKeepAliveTime: keepalive}
 }

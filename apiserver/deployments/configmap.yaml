@@ -38,3 +38,5 @@ data:
       kubernetes:
         kubeconfig_path: ""
         master_url: ""
+        # Namespace where Engine reads cluster credential Secrets.
+        engine_namespace: kumquat-system
