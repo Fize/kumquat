@@ -35,6 +35,7 @@ Kumquat 采用 Hub-Spoke 架构来高效管理多集群环境。
 | **隧道服务器** | Engine | 基于 WebSocket 的反向隧道，用于 Edge 集群连接 |
 | **API** | API | 用户入口、认证授权、项目/模块和资源操作 |
 | **Kumctl** | Kumctl | 命令行运维工具 |
+| **Web 控制台** | Web | 基于 Web 的可视化多集群资源管理仪表盘 |
 
 ### 连接模式
 
@@ -51,6 +52,7 @@ Kumquat 采用 Hub-Spoke 架构来高效管理多集群环境。
 | [armory/](armory/) | Armory | 基础 Docker 镜像构建（Alpine、Go、Node） |
 | [apiserver/](apiserver/) | API | 面向用户的 API Gateway：管理身份、项目/模块和资源操作 |
 | [kumctl/](kumctl/) | Kumctl | 仅通过 API 交互的用户与 Agent 命令行入口 |
+| [web/](web/) | Web Dashboard | 基于 React + TypeScript 的可视化控制台前端 |
 
 ## 快速开始
 

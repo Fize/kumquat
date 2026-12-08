@@ -36,6 +36,7 @@ manages member clusters through either direct Hub access or Edge tunnels.
 | **Tunnel Server** | Engine | WebSocket-based reverse tunnel for Edge cluster connectivity |
 | **API** | API | User entry point for auth, projects/modules, and resource operations |
 | **Kumctl** | Kumctl | Command-line tool for cluster management |
+| **Web Dashboard** | Web | React-based visual dashboard for multi-cluster management |
 
 ### Connection Modes
 
@@ -52,6 +53,7 @@ manages member clusters through either direct Hub access or Edge tunnels.
 | [armory/](armory/) | Armory | Base Docker image builds (Alpine, Go, Node) |
 | [apiserver/](apiserver/) | API | User-facing API gateway for identity, projects/modules, and resource operations |
 | [kumctl/](kumctl/) | Kumctl | API-only command-line entry point for users and agents |
+| [web/](web/) | Web Dashboard | React + TypeScript web console for Kumquat |
 
 ## Quick Start
 

@@ -14,7 +14,7 @@ Kumquat is organized into four layers:
 
 | Layer | Responsibility |
 |-------|----------------|
-| User entry points | Users and automation manage applications, clusters, workspaces, and project resources through `kumctl` or HTTP APIs |
+| User entry points | Users and automation manage applications, clusters, workspaces, and project resources through `kumctl`, Web Dashboard, or HTTP APIs |
 | Kumquat API | Handles authentication, authorization, project/module organization, idempotent operations, and user-facing resource APIs |
 | Engine control plane | Runs in the Hub cluster and handles scheduling, distribution, Addon coordination, and status aggregation |
 | Member clusters | Run the actual workloads; Hub clusters are accessed directly, while Edge clusters connect back through an Agent tunnel |
@@ -141,9 +141,9 @@ Agent runs in Edge clusters and actively connects back to the Hub-side Manager.
 Addon Manager installs and coordinates optional multi-cluster capabilities.
 
 **Built-in Capabilities:**
-- MCS/Submariner cross-cluster service discovery and networking
+- MCS/Submariner cross-cluster service discovery and networking (Hub Broker + Edge Operator)
 - Kruise Rollout progressive delivery coordination
-- VictoriaMetrics multi-cluster monitoring integration
+- VictoriaMetrics multi-cluster monitoring integration (Hub VictoriaMetrics Single + Edge vmagent remoteWrite)
 - Custom Addon extension points
 
 ### 9. StatusReconciler

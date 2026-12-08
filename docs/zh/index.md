@@ -10,7 +10,10 @@
 |------|------|----------|
 | [架构设计](architecture.md) | 用户入口、API、Engine 和成员集群的职责边界 | 开发者、架构师 |
 | [调度器设计](scheduler.md) | 多集群调度框架、插件机制 | 开发者 |
-| [Addon 扩展设计](addon.md) | 插件机制、Submariner 集成、自定义 Addon 开发 | 开发者、架构师 |
+| [Addon 扩展设计](addon.md) | 插件机制、自定义 Addon 开发 | 开发者、架构师 |
+| [mcs-lighthouse](addons/mcs-lighthouse.md) | 跨集群服务发现与 Submariner 配置 | 运维、开发者 |
+| [kruise-rollout](addons/kruise-rollout.md) | Rollout adapter、Kruise 配置与使用 | 开发者、运维 |
+| [VictoriaMetrics](addons/victoriametrics.md) | Hub 存储与成员集群指标采集 | 运维、开发者 |
 | [拓扑分布指南](topology_spread.md) | 跨区域工作负载分布插件详解 | 开发者、运维 |
 | [Edge 集群管理](edge.md) | 隧道连接、Bootstrap Token、Agent 部署 | 运维、开发者 |
 | [API 参考](api.md) | CRD 规范、字段说明、使用示例 | 所有用户 |
@@ -30,7 +33,7 @@
 想要进一步理解 Kumquat 的关键机制：
 
 1. **[调度器设计](scheduler.md)** - 理解多集群调度的核心算法
-2. **[Addon 扩展设计](addon.md)** - 学习插件机制和 Submariner 集成
+2. **[Addon 扩展设计](addon.md)** - 学习插件机制和自定义 Addon 开发
 3. **[拓扑分布指南](topology_spread.md)** - 学习跨区域高可用部署
 
 ### 常见场景
@@ -43,7 +46,9 @@
 | 接入 NAT 后的边缘集群 | [Edge 集群管理](edge.md) |
 | 配置跨区域高可用 | [拓扑分布指南](topology_spread.md) |
 | 理解调度决策 | [调度器设计](scheduler.md) |
-| 集成 Submariner | [Addon 扩展设计](addon.md#submariner-接入实现) |
+| 集成 Submariner | [mcs-lighthouse](addons/mcs-lighthouse.md) |
+| 配置渐进式发布 | [kruise-rollout](addons/kruise-rollout.md) |
+| 配置多集群监控 | [VictoriaMetrics](addons/victoriametrics.md) |
 | 开发自定义 Addon | [Addon 扩展设计](addon.md#开发自定义-addon) |
 
 ## 项目链接

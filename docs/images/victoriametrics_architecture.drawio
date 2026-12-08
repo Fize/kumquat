@@ -1,103 +1,121 @@
 <mxfile host="Electron" agent="Mozilla/5.0" version="24.4.4" type="device">
   <diagram id="vm_arch" name="VictoriaMetrics Architecture">
-    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="700" math="0" shadow="0">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="720" math="0" shadow="0" defaultFontFamily="Noto Sans JP">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
 
-        <!-- Edge Cluster 1 Box -->
-        <mxCell id="edge1_box" value="Edge Cluster 1 (Spoke)" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontSize=16;fontStyle=1;fillColor=#e1d5e7;strokeColor=#9673a6;align=left;spacingLeft=10;spacingTop=10;" vertex="1" parent="1">
-          <mxGeometry x="60" y="60" width="300" height="260" as="geometry" />
+        <!-- Title -->
+        <mxCell id="title" value="VictoriaMetrics Addon Multi-Cluster Architecture" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=22;fontStyle=1;fontFamily=Noto Sans JP;" parent="1" vertex="1">
+          <mxGeometry x="320" y="15" width="480" height="35" as="geometry" />
         </mxCell>
-        
+
+        <!-- Edge Cluster 1 Box -->
+        <mxCell id="edge1_box" value="Edge Cluster 1 (Spoke)" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontSize=16;fontStyle=1;fillColor=#e1d5e7;strokeColor=#9673a6;align=left;spacingLeft=12;spacingTop=10;" parent="1" vertex="1">
+          <mxGeometry x="40" y="60" width="340" height="295" as="geometry" />
+        </mxCell>
+
+        <mxCell id="edge1_vmagent" value="vmagent (Metrics Collector)&lt;br&gt;&lt;font color=&quot;#555555&quot;&gt;victoria-metrics-agent chart&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;fontStyle=1;" parent="1" vertex="1">
+          <mxGeometry x="65" y="110" width="290" height="60" as="geometry" />
+        </mxCell>
+
+        <mxCell id="edge1_targets" value="Scrape Targets&lt;br&gt;&lt;b&gt;App Pods / Kubelet / Node Exporter&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;dashed=1;" parent="1" vertex="1">
+          <mxGeometry x="65" y="235" width="290" height="85" as="geometry" />
+        </mxCell>
+
         <!-- Edge Cluster 2 Box -->
-        <mxCell id="edge2_box" value="Edge Cluster 2 (Spoke)" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontSize=16;fontStyle=1;fillColor=#e1d5e7;strokeColor=#9673a6;align=left;spacingLeft=10;spacingTop=10;" vertex="1" parent="1">
-          <mxGeometry x="60" y="360" width="300" height="260" as="geometry" />
+        <mxCell id="edge2_box" value="Edge Cluster 2 (Spoke)" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontSize=16;fontStyle=1;fillColor=#e1d5e7;strokeColor=#9673a6;align=left;spacingLeft=12;spacingTop=10;" parent="1" vertex="1">
+          <mxGeometry x="40" y="380" width="340" height="295" as="geometry" />
+        </mxCell>
+
+        <mxCell id="edge2_vmagent" value="vmagent (Metrics Collector)&lt;br&gt;&lt;font color=&quot;#555555&quot;&gt;victoria-metrics-agent chart&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=13;fontStyle=1;" parent="1" vertex="1">
+          <mxGeometry x="65" y="430" width="290" height="60" as="geometry" />
+        </mxCell>
+
+        <mxCell id="edge2_targets" value="Scrape Targets&lt;br&gt;&lt;b&gt;App Pods / Kubelet / Node Exporter&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=13;dashed=1;" parent="1" vertex="1">
+          <mxGeometry x="65" y="555" width="290" height="85" as="geometry" />
         </mxCell>
 
         <!-- Hub Cluster Box -->
-        <mxCell id="hub_box" value="Hub Cluster (Global View)" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontSize=18;fontStyle=1;fillColor=#f5f5f5;strokeColor=#666666;align=left;spacingLeft=10;spacingTop=10;" vertex="1" parent="1">
-          <mxGeometry x="540" y="60" width="360" height="560" as="geometry" />
+        <mxCell id="hub_box" value="Hub Cluster (Central Storage &amp; View)" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;fontSize=16;fontStyle=1;fillColor=#f5f5f5;strokeColor=#666666;align=left;spacingLeft=12;spacingTop=10;" parent="1" vertex="1">
+          <mxGeometry x="440" y="60" width="420" height="615" as="geometry" />
         </mxCell>
 
         <!-- Hub Components -->
-        <mxCell id="vmauth" value="vmauth / vmui&lt;br&gt;(Authentication &amp;amp; UI)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=14;" vertex="1" parent="1">
-          <mxGeometry x="580" y="120" width="280" height="60" as="geometry" />
+        <mxCell id="hub_manager" value="Engine Manager (Addon Controller)&lt;br&gt;&lt;font color=&quot;#555555&quot;&gt;- Deploys VictoriaMetrics Single via Helm&lt;br&gt;- Auto-writes victoriametricsURL to ManagedCluster&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=12;align=left;spacingLeft=10;" parent="1" vertex="1">
+          <mxGeometry x="470" y="110" width="360" height="70" as="geometry" />
         </mxCell>
 
-        <mxCell id="vmselect" value="vmselect&lt;br&gt;(Query Nodes)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
-          <mxGeometry x="580" y="240" width="280" height="60" as="geometry" />
+        <mxCell id="hub_vm_single" value="VictoriaMetrics Single Server&lt;br&gt;&lt;font color=&quot;#555555&quot;&gt;(victoria-metrics-single chart)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;verticalAlign=top;spacingTop=8;fontSize=15;fontStyle=1;" parent="1" vertex="1">
+          <mxGeometry x="470" y="215" width="360" height="430" as="geometry" />
         </mxCell>
 
-        <mxCell id="vmstorage" value="vmstorage&lt;br&gt;(Long-term Storage)" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;" vertex="1" parent="1">
-          <mxGeometry x="630" y="360" width="180" height="100" as="geometry" />
+        <mxCell id="vm_ingest" value="Data Ingestion API&lt;br&gt;&lt;b&gt;POST /api/v1/write&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#555555&quot;&gt;(Prometheus remoteWrite protocol)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#82b366;fontSize=12;" parent="1" vertex="1">
+          <mxGeometry x="495" y="265" width="310" height="70" as="geometry" />
         </mxCell>
 
-        <mxCell id="vminsert" value="vminsert&lt;br&gt;(Write Nodes)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=14;" vertex="1" parent="1">
-          <mxGeometry x="580" y="520" width="280" height="60" as="geometry" />
+        <mxCell id="vm_storage" value="Integrated TSDB Engine&lt;br&gt;&lt;font color=&quot;#555555&quot;&gt;High-efficiency compression &amp; persistence&lt;br&gt;(EmptyDir or PersistentVolume)&lt;/font&gt;" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=15;fillColor=#ffe6cc;strokeColor=#d79b00;fontSize=12;fontStyle=1;" parent="1" vertex="1">
+          <mxGeometry x="540" y="365" width="220" height="110" as="geometry" />
         </mxCell>
 
-        <!-- Edge 1 Components -->
-        <mxCell id="edge1_vmagent" value="vmagent&lt;br&gt;(Metrics Collector)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;" vertex="1" parent="1">
-          <mxGeometry x="100" y="120" width="220" height="60" as="geometry" />
-        </mxCell>
-        <mxCell id="edge1_targets" value="App Pods / Kubelet / Nodes" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=14;dashed=1;" vertex="1" parent="1">
-          <mxGeometry x="100" y="240" width="220" height="50" as="geometry" />
+        <mxCell id="vm_query" value="Query API &amp; UI&lt;br&gt;&lt;b&gt;GET /api/v1/query &amp; vmui&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#555555&quot;&gt;PromQL / MetricsQL Compatible (Port 8428)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#82b366;fontSize=12;" parent="1" vertex="1">
+          <mxGeometry x="495" y="505" width="310" height="70" as="geometry" />
         </mxCell>
 
-        <!-- Edge 2 Components -->
-        <mxCell id="edge2_vmagent" value="vmagent&lt;br&gt;(Metrics Collector)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=14;" vertex="1" parent="1">
-          <mxGeometry x="100" y="420" width="220" height="60" as="geometry" />
-        </mxCell>
-        <mxCell id="edge2_targets" value="App Pods / Kubelet / Nodes" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontSize=14;dashed=1;" vertex="1" parent="1">
-          <mxGeometry x="100" y="540" width="220" height="50" as="geometry" />
+        <!-- User / Grafana -->
+        <mxCell id="grafana" value="User / Grafana&lt;br&gt;(Dashboards)" style="ellipse;shape=cloud;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=13;fontStyle=1;" parent="1" vertex="1">
+          <mxGeometry x="910" y="235" width="160" height="100" as="geometry" />
         </mxCell>
 
-        <!-- Grafana User -->
-        <mxCell id="grafana" value="Grafana" style="ellipse;shape=cloud;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontSize=14;" vertex="1" parent="1">
-          <mxGeometry x="1000" y="110" width="120" height="80" as="geometry" />
+        <mxCell id="kumctl_user" value="Web Dashboard /&lt;br&gt;kumctl CLI" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=13;" parent="1" vertex="1">
+          <mxGeometry x="920" y="490" width="150" height="60" as="geometry" />
         </mxCell>
 
         <!-- Arrows -->
-        <mxCell id="arrow_grafana" value="Query Metrics" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.16;exitY=0.55;exitDx=0;exitDy=0;exitPerimeter=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;fontSize=13;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="grafana" target="vmauth">
+        <mxCell id="arrow_targets1_vmagent" value="Scrape" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;entryX=0.5;entryY=1;entryDx=0;entryDy=0;fontSize=11;strokeWidth=2;strokeColor=#666666;dashed=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="edge1_targets" target="edge1_vmagent">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
 
-        <mxCell id="arrow_vmauth" value="Route Query" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;fontSize=13;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="vmauth" target="vmselect">
+        <mxCell id="arrow_targets2_vmagent" value="Scrape" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;entryX=0.5;entryY=1;entryDx=0;entryDy=0;fontSize=11;strokeWidth=2;strokeColor=#666666;dashed=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="edge2_targets" target="edge2_vmagent">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
 
-        <mxCell id="arrow_vmselect" value="Fetch Data" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;entryPerimeter=0;fontSize=13;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="vmselect" target="vmstorage">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-
-        <mxCell id="arrow_vminsert" value="Write Data" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;entryPerimeter=0;fontSize=13;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="vminsert" target="vmstorage">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-
-        <mxCell id="arrow_agent1_insert" value="remoteWrite (Push)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.25;entryDx=0;entryDy=0;fontSize=13;fontColor=#006600;strokeColor=#006600;strokeWidth=2;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="edge1_vmagent" target="vminsert">
+        <mxCell id="arrow_edge1_hub" value="remoteWrite (Push)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;entryX=0;entryY=0.5;entryDx=0;entryDy=0;fontSize=12;fontStyle=1;fontColor=#006600;strokeColor=#006600;strokeWidth=2;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="edge1_vmagent" target="vm_ingest">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
-              <mxPoint x="440" y="150" />
-              <mxPoint x="440" y="535" />
+              <mxPoint x="410" y="140" />
+              <mxPoint x="410" y="300" />
             </Array>
           </mxGeometry>
         </mxCell>
 
-        <mxCell id="arrow_agent2_insert" value="remoteWrite (Push)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.75;entryDx=0;entryDy=0;fontSize=13;fontColor=#006600;strokeColor=#006600;strokeWidth=2;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="edge2_vmagent" target="vminsert">
+        <mxCell id="arrow_edge2_hub" value="remoteWrite (Push)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;entryX=0;entryY=0.5;entryDx=0;entryDy=0;fontSize=12;fontStyle=1;fontColor=#006600;strokeColor=#006600;strokeWidth=2;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="edge2_vmagent" target="vm_ingest">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
-              <mxPoint x="480" y="450" />
-              <mxPoint x="480" y="565" />
+              <mxPoint x="410" y="460" />
+              <mxPoint x="410" y="300" />
             </Array>
           </mxGeometry>
         </mxCell>
 
-        <mxCell id="arrow_targets1" value="Scrape" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;fontSize=13;dashed=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="edge1_targets" target="edge1_vmagent">
+        <mxCell id="arrow_ingest_storage" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;strokeColor=#666666;" edge="1" parent="1" source="vm_ingest" target="vm_storage">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
 
-        <mxCell id="arrow_targets2" value="Scrape" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;fontSize=13;dashed=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="edge2_targets" target="edge2_vmagent">
+        <mxCell id="arrow_storage_query" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeWidth=2;strokeColor=#666666;" edge="1" parent="1" source="vm_storage" target="vm_query">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="arrow_grafana_query" value="PromQL Queries" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;entryX=1;entryY=0.25;entryDx=0;entryDy=0;fontSize=12;strokeWidth=2;strokeColor=#b85450;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="grafana" target="vm_query">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="880" y="285" />
+              <mxPoint x="880" y="523" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <mxCell id="arrow_ui_query" value="Query / View" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;entryX=1;entryY=0.75;entryDx=0;entryDy=0;fontSize=12;strokeWidth=2;strokeColor=#6c8ebf;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="kumctl_user" target="vm_query">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
 

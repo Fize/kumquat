@@ -14,7 +14,7 @@ Kumquat 的结构分为四层：
 
 | 层级 | 职责 |
 |------|------|
-| 用户入口 | 用户和自动化系统通过 `kumctl` 或 HTTP API 管理应用、集群、工作空间和项目资源 |
+| 用户入口 | 用户和自动化系统通过 `kumctl`、Web 控制台或 HTTP API 管理应用、集群、工作空间和项目资源 |
 | Kumquat API | 负责认证授权、项目/模块组织、操作幂等和面向用户的资源接口 |
 | Engine 控制平面 | 运行在 Hub 集群中，负责调度、分发、Addon 协调和状态聚合 |
 | 成员集群 | 运行实际工作负载；Hub 模式由 Manager 直连，Edge 模式由 Agent 主动连接 Manager |
@@ -132,9 +132,9 @@ Agent 运行在 Edge 集群中，用于主动连接 Hub 侧 Manager。
 Addon Manager 负责为多集群场景安装和协调可选能力。
 
 **内置能力：**
-- MCS/Submariner 跨集群服务发现和网络互通
+- MCS/Submariner 跨集群服务发现和网络互通（Hub 端 Broker 与 Edge 端 Operator）
 - Kruise Rollout 渐进式发布协调
-- VictoriaMetrics 多集群监控集成
+- VictoriaMetrics 多集群监控集成（Hub 端 VictoriaMetrics Single 与 Edge 端 vmagent remoteWrite 采集）
 - 自定义 Addon 扩展点
 
 ### 9. 状态聚合器 (StatusReconciler)
