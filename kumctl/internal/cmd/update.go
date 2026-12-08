@@ -29,6 +29,7 @@ Supported resources:
   - workspaces
   - applications
   - users
+  - clusters (register, update and unregister kubeconfig-registered clusters)
   - cluster addons
 
 Examples:
@@ -81,7 +82,7 @@ func (o *UpdateOptions) Run(ctx context.Context, args []string) error {
 	// 2. Standard resource update
 	validUpdate := map[string]bool{
 		"users": true, "modules": true, "projects": true,
-		"workspaces": true, "applications": true,
+		"workspaces": true, "applications": true, "clusters": true,
 	}
 	if !validUpdate[canonical] {
 		return fmt.Errorf("update is not supported for %s", canonical)

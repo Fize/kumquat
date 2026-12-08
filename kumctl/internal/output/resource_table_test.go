@@ -35,7 +35,7 @@ func TestPrintResourceApplicationSummary(t *testing.T) {
 func TestPrintResourceSchemas(t *testing.T) {
 	tests := []struct{ resource, input, want string }{
 		{"workspaces", `{"items":[{"name":"team","id":"workspace_1","desired":{"workspace":{"namespace":"team-ns"}},"observed":{"workspace":{"ready":false}},"syncState":"pending"}]}`, "NAME ID NAMESPACE READY SYNC\nteam workspace_1 team-ns false pending"},
-		{"clusters", `{"id":"cluster_1","name":"hub","observed":{"cluster":{"connectionMode":"Hub","state":"Online","kubernetesVersion":"v1.29.2"}},"syncState":"synced"}`, "NAME ID MODE STATE VERSION SYNC\nhub cluster_1 Hub Online v1.29.2 synced"},
+		{"clusters", `{"id":"cluster_1","name":"hub","observed":{"cluster":{"connectionMode":"Hub","state":"Online","kubernetesVersion":"v1.29.2"}},"syncState":"synced","source":"api"}`, "NAME ID MODE SOURCE STATE VERSION SYNC\nhub cluster_1 Hub api Online v1.29.2 synced"},
 		{"modules", `[{"id":"module_1","name":"team","level":1,"path":"/team","children":[{"name":"hidden"}]}]`, "NAME ID LEVEL PATH\nteam module_1 1 /team"},
 		{"projects", `{"list":[{"id":"project_1","name":"demo","moduleId":"module_1","config":{"secret":"hidden"}}],"total":1}`, "NAME ID MODULE\ndemo project_1 module_1"},
 		{"users", `{"list":[{"id":"user_2","username":"alice","email":"a@example.test","roleId":"role_3","role":{"name":"guest"}}]}`, "USERNAME ID EMAIL ROLE\nalice user_2 a@example.test guest"},

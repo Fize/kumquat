@@ -37,8 +37,34 @@ kumctl delete project prj_123
 ```
 
 Read-only API resources are intentionally read-only in kumctl as well:
-`roles` support `list`/`get`, `operations` support `get`, and `clusters`
-support `list`/`get` plus `adopt`.
+`roles` support `list`/`get` and `operations` support `get`.
+
+Clusters join in one of two ways, shown in the `SOURCE` column of
+`kumctl get clusters`:
+
+- **Registered (`api`, Hub mode)**: register a remote cluster with its
+  kubeconfig and Engine dials it. The current context must embed its CA and a
+  token or client certificate. The API verifies the credentials against the
+  cluster first, stores them only in an Engine Secret and never returns them.
+- **Self-registered (`agent`, Edge mode)**: the cluster's agent dials Engine.
+  These are discovered awaiting adoption: until an administrator adopts them,
+  Engine takes no heartbeat from them and schedules nothing onto them.
+
+Clusters registered with a kubeconfig, and Hub clusters declared directly in
+Engine such as the Engine host cluster (source `engine`), are connected by
+Engine with credentials an administrator supplied and are managed from
+creation.
+
+Only `api` clusters can be updated or unregistered through the API; remove an
+agent cluster by uninstalling its agent.
+
+```bash
+jq -n --arg kc "$(cat prod-east.kubeconfig)" \
+  '{name: "prod-east", kubeconfig: $kc, labels: {region: "east"}}' > cluster.json
+kumctl --file cluster.json --wait create clusters
+kumctl --file cluster-update.json update cluster cluster_123   # {"labels": {...}, "kubeconfig": "..."} (kubeconfig optional)
+kumctl delete cluster cluster_123
+```
 
 API-specific read and adoption actions are also available:
 

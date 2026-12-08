@@ -30,10 +30,12 @@ Supported resources:
   - workspaces
   - applications
   - users
+  - clusters (register, update and unregister kubeconfig-registered clusters)
 
 Examples:
   kumctl create modules -f module.json
-  kumctl create -f application.json`,
+  kumctl create -f application.json
+  kumctl create clusters -f cluster.json   # {"name","kubeconfig","labels"}`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return opts.Run(cmd.Context(), args)
 		},
@@ -79,7 +81,7 @@ func (o *CreateOptions) Run(ctx context.Context, args []string) error {
 
 	validCreate := map[string]bool{
 		"users": true, "modules": true, "projects": true,
-		"workspaces": true, "applications": true,
+		"workspaces": true, "applications": true, "clusters": true,
 	}
 	if !validCreate[targetResource] {
 		return fmt.Errorf("create is not supported for %s", targetResource)

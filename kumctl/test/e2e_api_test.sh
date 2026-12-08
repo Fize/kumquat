@@ -319,8 +319,8 @@ else
 fi
 
 # The API discovers only agent-registered Edge clusters. Create one with a
-# deliberately non-sensitive test Secret so the cluster CRUD/adopt routes have
-# a real Engine object to exercise; the EXIT trap removes both fixtures.
+# deliberately non-sensitive test Secret so the cluster read/adopt/addon routes
+# have a real Engine object to exercise; the EXIT trap removes both fixtures.
 kubectl --context "${HUB_CONTEXT}" -n "${NAMESPACE}" create secret generic "${EDGE_CLUSTER_NAME}-credentials" \
   --from-literal=token=e2e-token --from-literal=caData=e2e-ca --dry-run=client -o yaml | \
   kubectl --context "${HUB_CONTEXT}" -n "${NAMESPACE}" apply -f - >/dev/null
@@ -341,7 +341,7 @@ CLUSTER_ID="$(await_resource_id clusters "${EDGE_CLUSTER_NAME}" 2>/dev/null || t
 case_run 'GET /clusters' run_cli list clusters
 if [[ -n "${CLUSTER_ID}" ]]; then
   case_run 'GET /clusters/{id}' run_cli get clusters "${CLUSTER_ID}"
-  assert_json 'cluster identity' '.id == $id and .name == $name and .observed.cluster.connectionMode == "Edge"' --arg id "${CLUSTER_ID}" --arg name "${EDGE_CLUSTER_NAME}"
+  assert_json 'self-registered cluster awaits adoption' '.id == $id and .name == $name and .source == "agent" and .state == "discovered" and .observed.cluster.connectionMode == "Edge"' --arg id "${CLUSTER_ID}" --arg name "${EDGE_CLUSTER_NAME}"
   case_run 'POST /clusters/{id}/adopt' run_cli adopt clusters "${CLUSTER_ID}" --wait
   assert_json 'adopt cluster --wait final state' '.state == "succeeded" and (.id | type == "string" and length > 0)'
   case_run 'GET /clusters/{id}/addons' run_cli --addons get cluster "${CLUSTER_ID}"

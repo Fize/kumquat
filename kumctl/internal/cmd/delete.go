@@ -28,6 +28,7 @@ Supported resources:
   - workspaces
   - applications
   - users
+  - clusters (register, update and unregister kubeconfig-registered clusters)
 
 Examples:
   kumctl delete module mod_123
@@ -55,7 +56,7 @@ func (o *DeleteOptions) Run(ctx context.Context, args []string) error {
 
 	validDelete := map[string]bool{
 		"users": true, "modules": true, "projects": true,
-		"workspaces": true, "applications": true,
+		"workspaces": true, "applications": true, "clusters": true,
 	}
 	if !validDelete[canonical] {
 		return fmt.Errorf("delete is not supported for %s", canonical)

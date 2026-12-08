@@ -20,16 +20,20 @@ func NewAdoptCmd(rootOpts *RootOptions) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "adopt <resource> <name> [-f <file>]",
-		Short: "Adopt existing infrastructure resources",
-		Long: `Adopt existing clusters, workspaces, or applications into Kumquat management.
+		Short: "Adopt discovered clusters, workspaces, or applications",
+		Long: `Bring resources discovered in Engine under Kumquat management.
+
+Clusters registered by their agent (Edge mode) wait for adoption: until then
+Engine takes no heartbeat from them and schedules nothing onto them. Clusters
+registered with a kubeconfig are managed from creation.
 
 Supported resources:
-  - clusters (no file required)
+  - clusters (no file required; agent-registered clusters only)
   - workspaces (requires -f with projectId)
   - applications (requires -f with workspaceId/projectId)
 
 Examples:
-  kumctl adopt cluster kube-hub
+  kumctl adopt cluster cluster_123
   kumctl adopt workspace ws_123 -f adopt.json
   kumctl adopt application app_123 -f adopt.json`,
 		Args: cobra.ExactArgs(2),

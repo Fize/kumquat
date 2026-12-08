@@ -81,12 +81,36 @@ kumctl delete module mod_123
 kumctl delete application app_123
 ```
 
-### 4. 纳管已有资源 (adopt)
-```bash
-# 纳管集群
-kumctl adopt cluster kube-hub
+### 4. 集群接入：注册与纳管
 
-# 纳管工作空间 / 应用
+集群有两种接入方式，`kumctl get clusters` 的 `SOURCE` 列显示来源：
+
+- **注册（`api`，Hub 模式）**：用 kubeconfig 注册远程集群，Engine 主动连接它。kubeconfig 当前上下文必须内嵌 CA 和 token（或客户端证书）；API 会先用它实际访问一次集群，凭证只存入 Engine 的 Secret，不落库也不回显。
+- **自注册（`agent`，Edge 模式）**：集群里的 Agent 主动连接 Engine。这类集群被发现后处于待纳管状态：纳管前 Engine 不接收它的心跳，也不会向它调度，管理员纳管（adopt）后才开始工作。
+
+通过 kubeconfig 注册的集群，以及 Engine 宿主集群这类在 Engine 里直接声明的 Hub 集群（来源 `engine`），由管理员提供凭证、Engine 主动连接，创建即为已纳管状态。
+
+只有 `api` 来源的集群可以通过 API 更新或注销；Agent 集群要在成员集群侧卸载 Agent。
+
+```bash
+# 注册
+jq -n --arg kc "$(cat prod-east.kubeconfig)" \
+  '{name: "prod-east", kubeconfig: $kc, labels: {region: "east"}}' > cluster.json
+kumctl create clusters -f cluster.json --wait
+
+# 替换标签；带上 kubeconfig 则同时轮换端点和凭证
+kumctl update cluster cluster_123 -f cluster-update.json   # {"labels": {...}, "kubeconfig": "..."}
+
+# 注销
+kumctl delete cluster cluster_123
+```
+
+### 5. 纳管 (adopt)
+```bash
+# 纳管 Agent 自注册的集群
+kumctl adopt cluster cluster_123
+
+# 把 Engine 中已有的工作空间 / 应用归入项目或工作空间
 kumctl adopt workspace ws_123 -f adopt.json
 kumctl adopt application app_123 -f adopt.json
 ```
