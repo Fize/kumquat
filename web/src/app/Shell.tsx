@@ -47,7 +47,9 @@ export function Shell() {
   const {t} = useI18n();
   const {user} = useSession();
   const location = useLocation();
-  useEffect(() => window.scrollTo(0, 0), [location.pathname]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [location.pathname]);
   const readOnly = !can(user, 'application', 'write') && !can(user, 'workspace', 'write');
 
   return (

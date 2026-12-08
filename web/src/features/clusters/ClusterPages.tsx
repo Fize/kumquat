@@ -278,7 +278,7 @@ function AdoptCluster({cluster, open, onOpenChange}: {cluster: ClusterResource; 
   );
 }
 
-const knownAddons = ['mcs-lighthouse', 'victoriametrics'];
+const knownAddons = ['kruise-rollout', 'mcs-lighthouse', 'victoriametrics'];
 
 // AddonsPanel edits the complete add-on list. The API replaces the list on
 // save, so add-ons removed here are uninstalled.

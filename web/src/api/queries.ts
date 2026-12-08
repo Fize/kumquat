@@ -68,8 +68,8 @@ export const useProjects = (paging: Paging, moduleId?: PublicID, enabled = true)
     queryFn: () => (moduleId ? endpoints.listProjectsByModule(moduleId, paging) : endpoints.listProjects(paging)),
     enabled,
   });
-export const useProject = (id: PublicID | undefined) =>
-  useQuery({queryKey: [...keys.projects, id], queryFn: () => endpoints.getProject(id!), enabled: !!id});
+export const useProject = (id: PublicID | undefined, enabled = true) =>
+  useQuery({queryKey: [...keys.projects, id], queryFn: () => endpoints.getProject(id!), enabled: enabled && !!id});
 
 // useAllProjects pages through the full project list for selectors.
 export const useAllProjects = (enabled = true) =>

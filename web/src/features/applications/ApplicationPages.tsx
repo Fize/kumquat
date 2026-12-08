@@ -24,7 +24,7 @@ import {
 } from '../../design';
 import {useSession} from '../../app/session';
 import {useScope} from '../../app/scope';
-import {AdoptDialog, DeleteResource, IdLink, JsonBlock, LifecycleBadge, OperationsTable, SyncHealth} from '../resources/shared';
+import {AdoptDialog, DeleteResource, IdLink, JsonBlock, ProjectLink, LifecycleBadge, OperationsTable, SyncHealth} from '../resources/shared';
 
 const replicaText = (app: ApplicationResource) => {
   const o = app.observed.application;
@@ -215,7 +215,9 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
                     <dt>{t('Workspace')}</dt>
                     <dd>{workspace ? <Link to={`/workspaces/${workspace.id}`}>{workspace.name}</Link> : <IdLink id={app.parentId} />}</dd>
                     <dt>{t('Project')}</dt>
-                    <dd>{app.projectId ? <Link to={`/organization/projects?selected=${app.projectId}`}>{app.projectId}</Link> : '—'}</dd>
+                    <dd>
+                      <ProjectLink id={app.projectId} />
+                    </dd>
                     <dt>{t('Workload')}</dt>
                     <dd>{desired.workload.kind}</dd>
                     <dt>{t('Images')}</dt>

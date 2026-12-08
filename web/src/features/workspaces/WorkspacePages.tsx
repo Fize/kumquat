@@ -23,7 +23,7 @@ import {
 } from '../../design';
 import {useSession} from '../../app/session';
 import {useScope} from '../../app/scope';
-import {AdoptDialog, DeleteResource, IdLink, JsonBlock, LifecycleBadge, OperationsTable, SyncHealth} from '../resources/shared';
+import {AdoptDialog, DeleteResource, IdLink, JsonBlock, ModuleLink, ProjectLink, LifecycleBadge, OperationsTable, SyncHealth} from '../resources/shared';
 
 export function SelectorSummary({ws}: {ws: WorkspaceResource}) {
   const {t} = useI18n();
@@ -224,9 +224,13 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
                       <code>{ws.desired.workspace.namespace}</code>
                     </dd>
                     <dt>{t('Project')}</dt>
-                    <dd>{ws.projectId ? <Link to={`/organization/projects?selected=${ws.projectId}`}>{ws.projectId}</Link> : '—'}</dd>
+                    <dd>
+                      <ProjectLink id={ws.projectId} />
+                    </dd>
                     <dt>{t('Module')}</dt>
-                    <dd>{ws.moduleId ? <Link to={`/organization/modules?selected=${ws.moduleId}`}>{ws.moduleId}</Link> : '—'}</dd>
+                    <dd>
+                      <ModuleLink id={ws.moduleId} />
+                    </dd>
                     <dt>{t('Cluster selection')}</dt>
                     <dd>
                       <SelectorSummary ws={ws} />

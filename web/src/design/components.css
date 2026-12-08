@@ -636,6 +636,7 @@ code,
   border-block-end: 1px solid var(--color-stroke-2);
   margin-block-end: var(--spacing-l);
   overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .tabs__trigger {

@@ -1,6 +1,6 @@
 import {useState, type ReactNode} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
-import {useOperations, useSubmit} from '../../api/queries';
+import {useOperations, useProject, useSubmit} from '../../api/queries';
 import type {Operation, Resource} from '../../api/types';
 import {useI18n} from '../../i18n';
 import {formatTime, resourcePath} from '../../lib/format';
@@ -22,6 +22,10 @@ import {
   type Option,
 } from '../../design';
 import {useTrack} from '../../app/activity';
+import {useScope} from '../../app/scope';
+import {useSession} from '../../app/session';
+import {can} from '../../lib/permissions';
+import {moduleLabel} from '../../lib/modules';
 
 // useAccepted returns the onAccepted handler shared by every async write:
 // track the operation in the activity tray.
@@ -232,4 +236,19 @@ export function IdLink({id, fallback}: {id?: string; fallback?: ReactNode}) {
   ) : (
     <code>{id}</code>
   );
+}
+
+// ProjectLink and ModuleLink show names for parent references, falling back
+// to the public ID when the caller cannot read the parent.
+export function ProjectLink({id}: {id?: string}) {
+  const {user} = useSession();
+  const project = useProject(id, can(user, 'project', 'read'));
+  if (!id) return <>—</>;
+  return <Link to={`/organization/projects?selected=${id}`}>{project.data?.name ?? id}</Link>;
+}
+
+export function ModuleLink({id}: {id?: string}) {
+  const {modules} = useScope();
+  if (!id) return <>—</>;
+  return <Link to={`/organization/modules?selected=${id}`}>{moduleLabel(modules, id)}</Link>;
 }
