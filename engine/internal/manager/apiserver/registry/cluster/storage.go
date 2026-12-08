@@ -248,7 +248,7 @@ func (r *ProxyREST) Connect(ctx context.Context, name string, options runtime.Ob
 		}), nil
 	}
 
-	return nil, fmt.Errorf("Hub mode proxy not implemented")
+	return nil, fmt.Errorf("hub mode proxy not implemented")
 }
 
 type proxyErrorResponder struct{}

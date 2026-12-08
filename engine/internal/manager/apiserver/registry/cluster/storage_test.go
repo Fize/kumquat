@@ -216,8 +216,8 @@ func TestProxyRESTConnect(t *testing.T) {
 	_ = c.Create(ctx, hubMc)
 
 	_, err = r.Connect(ctx, "hub-cluster", nil, nil)
-	if err == nil || err.Error() != "Hub mode proxy not implemented" {
-		t.Errorf("expected 'Hub mode proxy not implemented' error, got %v", err)
+	if err == nil || err.Error() != "hub mode proxy not implemented" {
+		t.Errorf("expected 'hub mode proxy not implemented' error, got %v", err)
 	}
 }
 

@@ -51,7 +51,7 @@ func (pl *VolumeRestriction) Filter(ctx context.Context, state *framework.CycleS
 	// 2. Scaling/Re-scheduling (Placement exists): Restricted to existing clusters ONLY.
 	//    This ensures that HPA or manual scaling only increases replicas on the specific
 	//    clusters where the PVCs (and their data) are bound, maintaining topology stickiness.
-	if app.Status.Placement.Topology != nil && len(app.Status.Placement.Topology) > 0 {
+	if len(app.Status.Placement.Topology) > 0 {
 		for _, topology := range app.Status.Placement.Topology {
 			if topology.Name == cluster.Name {
 				return framework.NewStatus(framework.Success, "")

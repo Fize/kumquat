@@ -12,7 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-var ErrHelmUninstallFailed = errors.New("Helm uninstall did not complete")
+var ErrHelmUninstallFailed = errors.New("helm uninstall did not complete")
 
 const OwnershipKey = "addons.kumquat.io/owner-release"
 

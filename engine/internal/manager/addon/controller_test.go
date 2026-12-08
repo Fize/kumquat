@@ -754,7 +754,7 @@ func TestAddonReconciler_MergesOnlyChangedStatusesFromAuthoritativeObject(t *tes
 	require.NoError(t, backend.Get(ctx, client.ObjectKeyFromObject(latest), latest))
 	cached := latest.DeepCopy()
 	cached.Status.AddonStatus = []storagev1alpha1.AddonStatus{{Name: "vm", State: "Pending", Message: "cached"}, {Name: "other", State: "Failed", Message: "cached"}}
-	cli := interceptor.NewClient(backend.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	cli := interceptor.NewClient(backend, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 		*obj.(*storagev1alpha1.ManagedCluster) = *cached.DeepCopy()
 		return nil
 	}})
@@ -782,12 +782,12 @@ func TestAddonReconciler_PrerequisiteDisableBeforePersistenceAborts(t *testing.T
 	require.NoError(t, backend.Get(ctx, client.ObjectKeyFromObject(latest), latest))
 	cached := latest.DeepCopy()
 	cached.Spec.Addons[0].Enabled = true
-	cli := interceptor.NewClient(backend.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	cli := interceptor.NewClient(backend, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 		*obj.(*storagev1alpha1.ManagedCluster) = *cached.DeepCopy()
 		return nil
 	}})
 	reads := 0
-	reader := interceptor.NewClient(backend.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	reader := interceptor.NewClient(backend, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 		if err := c.Get(ctx, key, obj, opts...); err != nil {
 			return err
 		}

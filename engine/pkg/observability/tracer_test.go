@@ -49,7 +49,7 @@ func TestTracerStartSpan(t *testing.T) {
 	InitTracer(cfg)
 
 	ctx := context.Background()
-	ctx, span := Tracer().Start(ctx, "test-span")
+	_, span := Tracer().Start(ctx, "test-span")
 	defer span.End()
 
 	assert.NotNil(t, span)

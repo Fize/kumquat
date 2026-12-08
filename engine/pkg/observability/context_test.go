@@ -15,7 +15,7 @@ func TestTracerStartWithAttributes(t *testing.T) {
 	InitTracer(cfg)
 
 	ctx := context.Background()
-	ctx, span := Tracer().Start(ctx, "test-span")
+	_, span := Tracer().Start(ctx, "test-span")
 	defer span.End()
 
 	// Even with noop tracer, span should not be nil
@@ -33,7 +33,7 @@ func TestTracerNestedSpans(t *testing.T) {
 	ctx, parentSpan := Tracer().Start(ctx, "parent-span")
 	defer parentSpan.End()
 
-	ctx, childSpan := Tracer().Start(ctx, "child-span")
+	_, childSpan := Tracer().Start(ctx, "child-span")
 	defer childSpan.End()
 
 	// Both spans should exist

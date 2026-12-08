@@ -192,13 +192,13 @@ func TestCreateOnlyCallerPassesAuthenticatedTLSPeerProbe(t *testing.T) {
 		probe, err := handler.NewPeerCheckRequest(r, peer.URL+"/internal/check?cluster="+clusterName)
 		if err != nil {
 			t.Error(err)
-			http.Error(w, "probe construction failed", 500)
+			http.Error(w, "probe construction failed", http.StatusInternalServerError)
 			return
 		}
 		response, err := peerClient.Do(probe)
 		if err != nil {
 			t.Error(err)
-			http.Error(w, "verified TLS probe failed", 503)
+			http.Error(w, "verified TLS probe failed", http.StatusServiceUnavailable)
 			return
 		}
 		defer response.Body.Close()
