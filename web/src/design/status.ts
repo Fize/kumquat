@@ -65,7 +65,7 @@ const addon: Record<string, StatusStyle> = {
 };
 
 const lifecycle: Record<string, StatusStyle> = {
-  discovered: {tone: 'brand', icon: 'adopt', label: 'Discovered'},
+  discovered: {tone: 'brand', icon: 'adopt', label: 'Awaiting adoption'},
   unassigned: {tone: 'brand', icon: 'adopt', label: 'Unassigned'},
   adopting: {tone: 'info', icon: 'clock', label: 'Adopting'},
   adopted: {tone: 'success', icon: 'success', label: 'Adopted'},

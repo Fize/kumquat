@@ -2,8 +2,8 @@ import {useState} from 'react';
 import {Link, useNavigate, useParams} from 'react-router-dom';
 import {endpoints} from '../../api/endpoints';
 import {keys, useApplications, useCluster, useClusterAddons, useClusters, useSave, useSubmit, useWorkspaces} from '../../api/queries';
-import type {ClusterAddon, ClusterAddons, ClusterResource} from '../../api/types';
-import {useI18n} from '../../i18n';
+import type {ClusterAddon, ClusterAddons, ClusterResource, ClusterSource} from '../../api/types';
+import {useI18n, type MessageKey} from '../../i18n';
 import {can} from '../../lib/permissions';
 import {formatTime, relativeTime} from '../../lib/format';
 import {
@@ -25,10 +25,35 @@ import {
   StatusBadge,
   Switch,
   Tabs,
+  Textarea,
   useToast,
 } from '../../design';
 import {useSession} from '../../app/session';
-import {JsonBlock, LifecycleBadge, OperationsTable, SubmitError, useAccepted} from '../resources/shared';
+import {DeleteResource, JsonBlock, LifecycleBadge, OperationsTable, SubmitError, useAccepted} from '../resources/shared';
+
+// A cluster joins in one of two ways. Registered clusters (source api) are
+// dialled by Kumquat with the kubeconfig given here and are managed from this
+// console from creation. Agent clusters dial Kumquat themselves and wait as
+// discovered until an administrator adopts them: until then Engine takes no
+// heartbeat from them and schedules nothing onto them.
+const sourceLabel: Record<ClusterSource, MessageKey> = {api: 'Registered', agent: 'Agent', engine: 'Engine'};
+const sourceHint: Record<ClusterSource, MessageKey> = {
+  api: 'Registered here with a kubeconfig; Kumquat connects to the cluster.',
+  agent: 'Registered by its agent, which connects to Kumquat.',
+  engine: 'Declared in Engine directly, such as the cluster hosting Kumquat.',
+};
+
+function SourceBadge({source}: {source: ClusterSource}) {
+  const {t} = useI18n();
+  return <Badge tone={source === 'api' ? 'brand' : 'neutral'}>{t(sourceLabel[source])}</Badge>;
+}
+
+function ApiServer({value}: {value?: string}) {
+  const {t} = useI18n();
+  if (!value) return <>—</>;
+  if (value === 'in-cluster://') return <>{t('Cluster hosting Kumquat')}</>;
+  return <code>{value}</code>;
+}
 
 function Labels({labels}: {labels?: Record<string, string>}) {
   const entries = Object.entries(labels ?? {});
@@ -46,12 +71,24 @@ function Labels({labels}: {labels?: Record<string, string>}) {
 
 export function ClusterListPage() {
   const {t, locale} = useI18n();
+  const {user} = useSession();
   const navigate = useNavigate();
   const query = useClusters();
   const [search, setSearch] = useState('');
+  const [registering, setRegistering] = useState(false);
   return (
     <>
-      <PageHeader title={t('Clusters')} description={t('Member clusters registered with the hub. Labels decide which workspaces land on them.')} />
+      <PageHeader
+        title={t('Clusters')}
+        description={t('Register a cluster with its kubeconfig, or install the agent on it to have it register itself. Labels decide which workspaces land on a cluster.')}
+        actions={
+          can(user, 'cluster', 'write') && (
+            <Button variant="primary" icon="plus" onClick={() => setRegistering(true)}>
+              {t('Register cluster')}
+            </Button>
+          )
+        }
+      />
       <div className="toolbar">
         <Field label={t('Search')}>
           <Input type="search" value={search} placeholder={t('Name, label or ID')} onChange={(e) => setSearch(e.target.value)} />
@@ -101,6 +138,7 @@ export function ClusterListPage() {
                     ),
                   },
                   {key: 'mode', header: t('Connection'), render: (c) => c.observed.cluster?.connectionMode ?? '—'},
+                  {key: 'source', header: t('Source'), sortValue: (c) => c.source, render: (c) => <SourceBadge source={c.source} />},
                   {key: 'version', header: t('Kubernetes'), render: (c) => c.observed.cluster?.kubernetesVersion ?? '—'},
                   {key: 'labels', header: t('Labels'), render: (c) => <Labels labels={c.observed.cluster?.labels} />},
                   {
@@ -115,6 +153,7 @@ export function ClusterListPage() {
           }}
         </QueryState>
       </Card>
+      {registering && <ClusterForm onClose={() => setRegistering(false)} />}
     </>
   );
 }
@@ -130,6 +169,10 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
   const {user} = useSession();
   const navigate = useNavigate();
   const [adopting, setAdopting] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const writable = can(user, 'cluster', 'write');
+  const registered = cluster.source === 'api';
   const apps = useApplications(can(user, 'application', 'read'));
   const workspaces = useWorkspaces(can(user, 'workspace', 'read'));
   const observed = cluster.observed.cluster;
@@ -149,11 +192,24 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
         }
         description={<code>{cluster.id}</code>}
         actions={
-          cluster.state === 'discovered' &&
-          can(user, 'cluster', 'write') && (
-            <Button variant="primary" icon="adopt" onClick={() => setAdopting(true)}>
-              {t('Adopt cluster')}
-            </Button>
+          writable && (
+            <>
+              {cluster.state === 'discovered' && (
+                <Button variant="primary" icon="adopt" onClick={() => setAdopting(true)}>
+                  {t('Adopt cluster')}
+                </Button>
+              )}
+              {registered && (
+                <>
+                  <Button icon="edit" disabled={cluster.syncState === 'deleting'} onClick={() => setEditing(true)}>
+                    {t('Edit')}
+                  </Button>
+                  <Button icon="trash" disabled={cluster.syncState === 'deleting'} onClick={() => setRemoving(true)}>
+                    {t('Unregister')}
+                  </Button>
+                </>
+              )}
+            </>
           )
         }
       />
@@ -171,8 +227,17 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
                     <dd>
                       <StatusBadge kind="cluster" value={observed?.state} />
                     </dd>
+                    <dt>{t('Source')}</dt>
+                    <dd className="stack" style={{gap: 2}}>
+                      <SourceBadge source={cluster.source} />
+                      <span className="text-small text-secondary">{t(sourceHint[cluster.source])}</span>
+                    </dd>
                     <dt>{t('Connection')}</dt>
                     <dd>{observed?.connectionMode ?? '—'}</dd>
+                    <dt>{t('API server')}</dt>
+                    <dd>
+                      <ApiServer value={observed?.apiServer ?? cluster.desired.cluster?.apiServer} />
+                    </dd>
                     <dt>{t('Kubernetes')}</dt>
                     <dd>{observed?.kubernetesVersion ?? '—'}</dd>
                     <dt>{t('Agent')}</dt>
@@ -187,8 +252,12 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
                 </Card>
                 <Card title={t('Labels')}>
                   <div className="stack stack--s">
-                    <Labels labels={observed?.labels} />
-                    <span className="field__hint">{t('Workspaces select clusters by these labels. Labels are managed on the cluster itself.')}</span>
+                    <Labels labels={registered ? cluster.desired.cluster?.labels : observed?.labels} />
+                    <span className="field__hint">
+                      {registered
+                        ? t('Workspaces select clusters by these labels. Edit the cluster to change them.')
+                        : t('Workspaces select clusters by these labels. Labels are managed on the cluster itself.')}
+                    </span>
                   </div>
                 </Card>
               </div>
@@ -248,7 +317,83 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
         ]}
       />
       <AdoptCluster cluster={cluster} open={adopting} onOpenChange={setAdopting} />
+      {editing && <ClusterForm existing={cluster} onClose={() => setEditing(false)} />}
+      <DeleteResource resource={cluster} open={removing} onOpenChange={setRemoving} remove={endpoints.unregisterCluster} listPath="/clusters" />
     </>
+  );
+}
+
+const clusterName = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
+
+// ClusterForm registers a cluster with its kubeconfig, or edits a registered
+// one: labels are replaced, and a new kubeconfig rotates the credentials.
+// Credentials are write-only; the API never returns them.
+function ClusterForm({existing, onClose}: {existing?: ClusterResource; onClose: () => void}) {
+  const {t} = useI18n();
+  const navigate = useNavigate();
+  const [name, setName] = useState(existing?.name ?? '');
+  const [kubeconfig, setKubeconfig] = useState('');
+  const [labels, setLabels] = useState<Record<string, string>>(existing?.desired.cluster?.labels ?? {});
+  const submit = useSubmit<void>(
+    (_, key) =>
+      existing
+        ? endpoints.updateCluster(existing.id, {labels, ...(kubeconfig.trim() ? {kubeconfig} : {})}, key)
+        : endpoints.registerCluster({name, kubeconfig, labels}, key),
+    {
+      invalidate: [keys.clusters],
+      onAccepted: useAccepted((op) => {
+        onClose();
+        if (!existing) navigate(`/clusters/${op.resourceId}`);
+      }),
+    },
+  );
+  const nameInvalid = !existing && name !== '' && (!clusterName.test(name) || name.length > 63);
+  const invalid = !existing && (!name || nameInvalid || !kubeconfig.trim());
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => !open && !submit.isPending && onClose()}
+      title={existing ? t('Edit {name}', {name: existing.name}) : t('Register cluster')}
+      description={
+        existing
+          ? undefined
+          : t('Kumquat connects to the cluster with this kubeconfig. Clusters running the Kumquat agent register themselves and appear in the list for adoption instead.')
+      }
+      actions={
+        <>
+          <Button onClick={onClose} disabled={submit.isPending}>
+            {t('Cancel')}
+          </Button>
+          <Button variant="primary" disabled={invalid || submit.isPending} onClick={() => submit.submit(undefined)}>
+            {submit.isPending ? t('Checking connection…') : existing ? t('Save') : t('Register')}
+          </Button>
+        </>
+      }
+    >
+      <Field
+        label={t('Name')}
+        required
+        hint={existing ? t('The name cannot be changed.') : t('Lowercase letters, digits and hyphens; at most 63 characters.')}
+        error={nameInvalid ? t('Lowercase letters, digits and hyphens; at most 63 characters.') : undefined}
+      >
+        <Input value={name} disabled={!!existing} maxLength={63} onChange={(e) => setName(e.target.value.trim())} autoComplete="off" />
+      </Field>
+      <Field
+        label={existing ? t('New kubeconfig') : t('Kubeconfig')}
+        required={!existing}
+        hint={
+          existing
+            ? t('Leave empty to keep the current credentials. A new kubeconfig is checked against the cluster before it replaces them.')
+            : t('The current context must embed the CA certificate and a token or client certificate. It is checked against the cluster, stored only in Engine and never shown again.')
+        }
+      >
+        <Textarea code rows={8} value={kubeconfig} spellCheck={false} autoComplete="off" onChange={(e) => setKubeconfig(e.target.value)} />
+      </Field>
+      <Fieldset legend={t('Labels')} hint={t('Workspaces select clusters by these labels.')}>
+        <KeyValueEditor value={labels} onChange={setLabels} addLabel={t('Add label')} />
+      </Fieldset>
+      <SubmitError submit={submit} />
+    </Dialog>
   );
 }
 
@@ -263,7 +408,7 @@ function AdoptCluster({cluster, open, onOpenChange}: {cluster: ClusterResource; 
       open={open}
       onOpenChange={onOpenChange}
       title={t('Adopt {name}', {name: cluster.name})}
-      description={t('Adopting a discovered cluster lets workspaces and applications be placed on it.')}
+      description={t('Until it is adopted, Kumquat takes no heartbeat from this cluster and schedules nothing onto it.')}
       actions={
         <>
           <Button onClick={() => onOpenChange(false)}>{t('Cancel')}</Button>

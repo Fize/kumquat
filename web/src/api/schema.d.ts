@@ -361,7 +361,8 @@ export interface paths {
         };
         get: operations["listClusters"];
         put?: never;
-        post?: never;
+        /** @description Registers a remote cluster that Engine dials directly (connectionMode Hub, source api). The kubeconfig's current context must embed its CA and a token or client certificate; the API verifies the credentials against the cluster before accepting them (they must be able to list namespaces, nodes and pods in all namespaces, which Engine reads to observe the cluster), stores them only in an Engine Secret and never returns them. Agent-registered clusters are discovered instead. */
+        post: operations["registerCluster"];
         delete?: never;
         options?: never;
         head?: never;
@@ -378,9 +379,11 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getCluster"];
-        put?: never;
+        /** @description Replaces the labels of an API-registered cluster; a kubeconfig, when given, rotates its endpoint and credentials after the same verification as registration. 409 for agent and engine clusters. */
+        put: operations["updateCluster"];
         post?: never;
-        delete?: never;
+        /** @description Removes an API-registered cluster and its stored credentials from Engine. 409 for agent and engine clusters, which are removed where they were registered. */
+        delete: operations["unregisterCluster"];
         options?: never;
         head?: never;
         patch?: never;
@@ -397,6 +400,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Adopts an Edge cluster its agent registered (state discovered). Engine then takes its heartbeats and schedules onto it. 409 for any other cluster; Hub clusters are managed from creation. */
         post: operations["adoptCluster"];
         delete?: never;
         options?: never;
@@ -699,10 +703,37 @@ export interface components {
             appliedClusters?: string[];
             failedClusters?: components["schemas"]["WorkspaceClusterError"][];
         };
+        /** @description Kubernetes label syntax. Matched by workspace clusterMatchLabels / clusterSelector. kumquat.io/registration-source and app.kubernetes.io/managed-by are reserved. */
+        ClusterLabels: {
+            [key: string]: string;
+        };
+        ClusterRegistration: {
+            name: string;
+            /** @description Kubeconfig whose current context embeds certificate-authority-data and a token or client-certificate-data/client-key-data. File references, exec/auth-provider plugins, basic auth and insecure-skip-tls-verify are rejected. */
+            kubeconfig: string;
+            labels?: components["schemas"]["ClusterLabels"];
+        };
+        ClusterUpdate: {
+            /** @description Optional; rotates endpoint and credentials. */
+            kubeconfig?: string;
+            labels: components["schemas"]["ClusterLabels"];
+        };
+        ClusterDesired: {
+            apiServer: string;
+            labels?: components["schemas"]["ClusterLabels"];
+        };
+        ClusterDesiredState: {
+            cluster: components["schemas"]["ClusterDesired"];
+        };
         ClusterObserved: {
-            /** @enum {string} */
-            connectionMode: "Edge";
+            /**
+             * @description Hub: Engine dials the cluster. Edge: the cluster agent dials Engine.
+             * @enum {string}
+             */
+            connectionMode: "Hub" | "Edge";
             state: string;
+            /** @description Endpoint Engine reaches the cluster at; in-cluster:// is the Engine host cluster. */
+            apiServer?: string;
             /** @description Cluster labels matched by workspace clusterMatchLabels / clusterSelector. */
             labels?: {
                 [key: string]: string;
@@ -761,7 +792,8 @@ export interface components {
         ClusterResource: components["schemas"]["ResourceBase"] & {
             /** @enum {string} */
             kind?: "cluster";
-            desired: components["schemas"]["EmptyDesiredState"];
+            /** @description ClusterDesiredState for source api; empty for discovered agent and engine clusters. */
+            desired: components["schemas"]["ClusterDesiredState"] | components["schemas"]["EmptyDesiredState"];
         } & {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -1202,6 +1234,16 @@ export interface components {
         ClusterAddonsUpdate: {
             content: {
                 "application/json": components["schemas"]["ClusterAddonsUpdate"];
+            };
+        };
+        ClusterRegistration: {
+            content: {
+                "application/json": components["schemas"]["ClusterRegistration"];
+            };
+        };
+        ClusterUpdate: {
+            content: {
+                "application/json": components["schemas"]["ClusterUpdate"];
             };
         };
     };
@@ -1768,6 +1810,23 @@ export interface operations {
             200: components["responses"]["ResourceList"];
         };
     };
+    registerCluster: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["ClusterRegistration"];
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
     getCluster: {
         parameters: {
             query?: never;
@@ -1781,6 +1840,43 @@ export interface operations {
         responses: {
             200: components["responses"]["Resource"];
             404: components["responses"]["Error"];
+        };
+    };
+    updateCluster: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["ClusterUpdate"];
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    unregisterCluster: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: components["responses"]["Accepted"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
         };
     };
     adoptCluster: {
