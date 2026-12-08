@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/fize/kumquat/kumctl/internal/resource"
 	"github.com/spf13/cobra"
@@ -14,6 +15,7 @@ type GetOptions struct {
 	*RootOptions
 
 	ModuleID    string
+	ResourceID  string
 	Children    bool
 	Permissions bool
 	Page        int
@@ -54,14 +56,17 @@ Examples:
   kumctl get projects --module mod_root
 
   # Get role permissions
-  kumctl get role 1 permissions
+  kumctl get role role_0a1b2c permissions
 
   # Get cluster addons
   kumctl get cluster kube-hub addons
 
+  # List async operations, optionally for one resource
+  kumctl get operations --resource-id workspace_0a1b2c
+
   # Get async operation details
   kumctl get operation op_123`,
-		Args: cobra.MinimumNArgs(1),
+		Args: cobra.RangeArgs(1, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return opts.Run(cmd.Context(), args)
 		},
@@ -69,6 +74,7 @@ Examples:
 
 	cmd.Flags().StringVarP(&opts.ModuleID, "module", "m", "", "Module public ID to filter projects")
 	cmd.Flags().StringVar(&opts.ModuleID, "module-id", "", "Module public ID (alias for --module)")
+	cmd.Flags().StringVar(&opts.ResourceID, "resource-id", "", "Resource public ID to filter operations")
 	cmd.Flags().BoolVar(&opts.Children, "children", false, "List module children")
 	cmd.Flags().BoolVar(&opts.Permissions, "permissions", false, "List role permissions")
 	cmd.Flags().IntVar(&opts.Page, "page", 0, "Page number")
@@ -93,8 +99,41 @@ func (o *GetOptions) Run(ctx context.Context, args []string) error {
 		subResource = args[2]
 	}
 
-	// 1. Handle subresources (either via positional argument or via legacy flags)
-	if subResource == "children" || o.Children {
+	if subResource != "" && subResource != "children" && subResource != "permissions" && subResource != "addons" {
+		return fmt.Errorf("unsupported get subresource %q", subResource)
+	}
+	selected := subResource
+	for _, flag := range []struct {
+		enabled bool
+		name    string
+	}{{o.Children, "children"}, {o.Permissions, "permissions"}, {o.Addons, "addons"}} {
+		if flag.enabled {
+			if selected != "" && selected != flag.name {
+				return fmt.Errorf("conflicting subresources %q and %q", selected, flag.name)
+			}
+			selected = flag.name
+		}
+	}
+	if canonical == "addons" || canonical == "cluster-addons" {
+		if selected != "" && selected != "addons" {
+			return fmt.Errorf("conflicting addons subresource")
+		}
+		selected = "addons"
+	}
+	if o.ModuleID != "" && (canonical != "projects" || name != "" || selected != "") {
+		return fmt.Errorf("--module is only valid for listing projects")
+	}
+	if o.ResourceID != "" && (canonical != "operations" || name != "" || selected != "") {
+		return fmt.Errorf("--resource-id is only valid for listing operations")
+	}
+	if (o.Page != 0 || o.Size != 0) && (name != "" || selected != "") {
+		return fmt.Errorf("pagination is only valid for listing resources")
+	}
+	if o.Page < 0 || o.Size < 0 {
+		return fmt.Errorf("pagination values must not be negative")
+	}
+	// 1. Handle validated subresources.
+	if selected == "children" {
 		if canonical != "modules" || name == "" {
 			return fmt.Errorf("children subresource is only valid for 'get module <name> children'")
 		}
@@ -102,7 +141,7 @@ func (o *GetOptions) Run(ctx context.Context, args []string) error {
 		return o.DoRequest(ctx, http.MethodGet, path, nil, false)
 	}
 
-	if subResource == "permissions" || o.Permissions {
+	if selected == "permissions" {
 		if canonical != "roles" || name == "" {
 			return fmt.Errorf("permissions subresource is only valid for 'get role <id> permissions'")
 		}
@@ -110,7 +149,10 @@ func (o *GetOptions) Run(ctx context.Context, args []string) error {
 		return o.DoRequest(ctx, http.MethodGet, path, nil, false)
 	}
 
-	if subResource == "addons" || o.Addons || canonical == "addons" || canonical == "cluster-addons" {
+	if selected == "addons" {
+		if canonical != "clusters" && canonical != "addons" && canonical != "cluster-addons" {
+			return fmt.Errorf("addons subresource is only valid for clusters")
+		}
 		if name == "" {
 			return fmt.Errorf("cluster name/id is required to get addons")
 		}
@@ -125,10 +167,6 @@ func (o *GetOptions) Run(ctx context.Context, args []string) error {
 	}
 
 	// 3. List resources
-	if canonical == "operations" {
-		return fmt.Errorf("list is not supported for operations; use 'kumctl get operation <id>'")
-	}
-
 	path := "/" + canonical
 	if canonical == "projects" && o.ModuleID != "" {
 		path = "/projects/module/" + url.PathEscape(o.ModuleID)
@@ -137,5 +175,12 @@ func (o *GetOptions) Run(ctx context.Context, args []string) error {
 	}
 
 	path = AddPagination(path, o.Page, o.Size)
+	if o.ResourceID != "" {
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		path += sep + "resourceId=" + url.QueryEscape(o.ResourceID)
+	}
 	return o.DoRequest(ctx, http.MethodGet, path, nil, false)
 }

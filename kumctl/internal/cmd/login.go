@@ -24,6 +24,7 @@ func NewLoginCmd(rootOpts *RootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "login",
 		Short: "Authenticate with Kumquat API and store credentials",
+		Args:  cobra.NoArgs,
 		Long: `Authenticate with the Kumquat platform and store the returned token in config.
 
 Examples:
@@ -41,6 +42,12 @@ Examples:
 }
 
 func (o *LoginOptions) Run(ctx context.Context) error {
+	if o.Addons {
+		return fmt.Errorf("--addons is only valid for getting or updating cluster addons")
+	}
+	if o.File != "" && (o.Username != "" || o.Password != "") {
+		return fmt.Errorf("use either --file or --username and --password for login")
+	}
 	var body []byte
 	var err error
 
@@ -62,7 +69,10 @@ func (o *LoginOptions) Run(ctx context.Context) error {
 	}
 
 	server, _ := config.ResolveEndpoint(o.Settings, o.Context, o.Server, "")
-	cli := o.GetClient()
+	cli, err := o.GetClient()
+	if err != nil {
+		return err
+	}
 
 	env, err := cli.Do(ctx, http.MethodPost, "/auth/login", body, "")
 	if err != nil {
@@ -73,29 +83,32 @@ func (o *LoginOptions) Run(ctx context.Context) error {
 	var resp struct {
 		Token string `json:"token"`
 	}
-	if err := json.Unmarshal(env.Data, &resp); err == nil && resp.Token != "" {
-		// Update configuration
-		if o.Settings == nil {
-			o.Settings = &config.Settings{Contexts: make(map[string]config.Endpoint)}
-		}
-		ctxName := o.Context
-		if ctxName == "" {
-			ctxName = o.Settings.CurrentContext
-		}
-		if ctxName == "" {
-			ctxName = "default"
-		}
-		o.Settings.CurrentContext = ctxName
-		o.Settings.Contexts[ctxName] = config.Endpoint{
-			Server: server,
-			Token:  resp.Token,
-		}
-		if saveErr := config.Save(o.Settings); saveErr != nil {
-			fmt.Fprintf(o.ErrOut, "Warning: failed to save login context: %v\n", saveErr)
-		} else {
-			fmt.Fprintf(o.ErrOut, "Logged in successfully to context %q (%s)\n", ctxName, server)
-		}
+	if err := json.Unmarshal(env.Data, &resp); err != nil || resp.Token == "" {
+		return fmt.Errorf("login response did not contain a valid token")
 	}
+	// Update configuration
+	if o.Settings == nil {
+		o.Settings = &config.Settings{Contexts: make(map[string]config.Endpoint)}
+	}
+	ctxName := o.Context
+	if ctxName == "" {
+		ctxName = o.Settings.CurrentContext
+	}
+	if ctxName == "" {
+		ctxName = "default"
+	}
+	if o.Settings.Contexts == nil {
+		o.Settings.Contexts = make(map[string]config.Endpoint)
+	}
+	o.Settings.CurrentContext = ctxName
+	o.Settings.Contexts[ctxName] = config.Endpoint{
+		Server: server,
+		Token:  resp.Token,
+	}
+	if saveErr := config.Save(o.Settings); saveErr != nil {
+		return fmt.Errorf("failed to save login context: %w", saveErr)
+	}
+	fmt.Fprintf(o.ErrOut, "Logged in successfully to context %q (%s)\n", ctxName, server)
 
 	return o.Print(env.Data)
 }

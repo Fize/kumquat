@@ -21,6 +21,7 @@ func NewCreateCmd(rootOpts *RootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create [resource] -f <file>",
 		Short: "Create a resource from a file",
+		Args:  cobra.MaximumNArgs(1),
 		Long: `Create a Kumquat resource from a JSON file.
 
 Supported resources:
@@ -42,6 +43,9 @@ Examples:
 }
 
 func (o *CreateOptions) Run(ctx context.Context, args []string) error {
+	if o.Addons {
+		return fmt.Errorf("--addons is only valid for getting or updating cluster addons")
+	}
 	if o.File == "" {
 		return fmt.Errorf("create requires --file/-f")
 	}

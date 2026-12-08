@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -65,5 +66,26 @@ func TestResolveEndpoint(t *testing.T) {
 	server, token = ResolveEndpoint(s, "prod", "https://override.test", "custom-tok")
 	if server != "https://override.test" || token != "custom-tok" {
 		t.Errorf("got %s, %s; want override endpoint", server, token)
+	}
+}
+
+func TestSaveTightensExistingPermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("KUMQUAT_CONFIG", path)
+	if err := os.WriteFile(path, []byte(`{}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(&Settings{Contexts: map[string]Endpoint{"test": {Token: "fixture-token"}}}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("config permissions = %o, want 600", info.Mode().Perm())
 	}
 }

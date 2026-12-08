@@ -35,7 +35,7 @@ Examples:
   kumctl update module mod_123 -f module.json
   kumctl update cluster kube-hub addons -f addons.json
   kumctl update cluster-addons kube-hub -f addons.json`,
-		Args: cobra.MinimumNArgs(2),
+		Args: cobra.RangeArgs(2, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return opts.Run(cmd.Context(), args)
 		},
@@ -56,6 +56,9 @@ func (o *UpdateOptions) Run(ctx context.Context, args []string) error {
 		subResource = args[2]
 	}
 
+	if subResource != "" && subResource != "addons" {
+		return fmt.Errorf("unsupported update subresource %q", subResource)
+	}
 	canonical := resource.Canonical(rawResource)
 	if canonical == "" {
 		return fmt.Errorf("unsupported resource %q", rawResource)

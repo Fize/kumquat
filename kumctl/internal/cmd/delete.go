@@ -42,6 +42,9 @@ Examples:
 }
 
 func (o *DeleteOptions) Run(ctx context.Context, args []string) error {
+	if o.Addons {
+		return fmt.Errorf("--addons is only valid for getting or updating cluster addons")
+	}
 	rawResource := args[0]
 	name := args[1]
 

@@ -35,8 +35,3 @@ var canonicalMap = map[string]string{
 func Canonical(name string) string {
 	return canonicalMap[strings.ToLower(strings.TrimSpace(name))]
 }
-
-// IsValid checks if the given name is a known resource or alias.
-func IsValid(name string) bool {
-	return Canonical(name) != ""
-}

@@ -36,15 +36,9 @@ func TestCanonicalMapping(t *testing.T) {
 		if got := Canonical(input); got != expected {
 			t.Errorf("Canonical(%q) = %q, want %q", input, got, expected)
 		}
-		if !IsValid(input) {
-			t.Errorf("IsValid(%q) = false, want true", input)
-		}
 	}
 
 	if Canonical("unknown-resource") != "" {
 		t.Errorf("Canonical(unknown) should be empty")
-	}
-	if IsValid("unknown-resource") {
-		t.Errorf("IsValid(unknown) should be false")
 	}
 }

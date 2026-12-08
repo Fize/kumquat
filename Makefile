@@ -1,4 +1,4 @@
-.PHONY: build test test-api-mysql test-kumctl-e2e demo-up demo-test demo-down clean help engine armory
+.PHONY: build test test-api-mysql test-kumctl test-kumctl-e2e demo-up demo-test demo-down clean help engine armory
 
 help: ## Show this help
 	@echo "Usage: make [target]"
@@ -15,7 +15,12 @@ test: ## Run engine tests
 test-api-mysql: ## Run all API tests against an isolated Docker MySQL 8
 	$(MAKE) -C apiserver test-mysql
 
-test-kumctl-e2e: ## Run one independent kumctl case for every included API operation
+test-kumctl: ## Run CLI Go, terminal, and cleanup regression tests (Linux/macOS)
+	cd kumctl && GOWORK=off go test ./...
+	python3 kumctl/test/terminal_test.py
+	bash kumctl/test/e2e_cleanup_test.sh
+
+test-kumctl-e2e: ## Verify included API operations, returned data, wait results and deletion
 	bash kumctl/test/e2e_api_test.sh
 
 demo-up: ## Build and deploy the local Kind demo with MySQL

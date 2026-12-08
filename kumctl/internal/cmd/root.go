@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	api "github.com/fize/kumquat/kumctl/internal/client"
@@ -29,9 +30,10 @@ type RootOptions struct {
 	File           string
 	Addons         bool
 
-	Settings *config.Settings
-	Out      io.Writer
-	ErrOut   io.Writer
+	configErr error
+	Settings  *config.Settings
+	Out       io.Writer
+	ErrOut    io.Writer
 }
 
 func NewRootOptions(out, errOut io.Writer) *RootOptions {
@@ -41,18 +43,34 @@ func NewRootOptions(out, errOut io.Writer) *RootOptions {
 	if errOut == nil {
 		errOut = os.Stderr
 	}
-	s, _ := config.Load()
+	s, err := config.Load()
 	return &RootOptions{
-		Settings: s,
-		Timeout:  2 * time.Minute,
-		Out:      out,
-		ErrOut:   errOut,
+		Settings:  s,
+		configErr: err,
+		Timeout:   2 * time.Minute,
+		Out:       out,
+		ErrOut:    errOut,
 	}
 }
 
-func (o *RootOptions) GetClient() *api.Client {
+func (o *RootOptions) GetClient() (*api.Client, error) {
+	if o.configErr != nil {
+		return nil, o.configErr
+	}
+	selected := o.Context
+	if selected == "" && o.Settings != nil {
+		selected = o.Settings.CurrentContext
+	}
+	if selected != "" {
+		if o.Settings == nil {
+			return nil, fmt.Errorf("context %q does not exist", selected)
+		}
+		if _, ok := o.Settings.Contexts[selected]; !ok {
+			return nil, fmt.Errorf("context %q does not exist", selected)
+		}
+	}
 	server, token := config.ResolveEndpoint(o.Settings, o.Context, o.Server, o.Token)
-	return api.New(server, token)
+	return api.New(server, token), nil
 }
 
 func (o *RootOptions) EnsureIdempotencyKey() string {
@@ -65,7 +83,10 @@ func (o *RootOptions) EnsureIdempotencyKey() string {
 }
 
 func (o *RootOptions) DoRequest(ctx context.Context, method, path string, body []byte, mutation bool) error {
-	cli := o.GetClient()
+	cli, err := o.GetClient()
+	if err != nil {
+		return err
+	}
 	key := ""
 	if mutation {
 		key = o.EnsureIdempotencyKey()
@@ -100,10 +121,21 @@ func (o *RootOptions) DoRequest(ctx context.Context, method, path string, body [
 		}
 	}
 
-	return o.Print(result)
+	resourcePath, _, _ := strings.Cut(path, "?")
+	parts := strings.Split(strings.Trim(resourcePath, "/"), "/")
+	resource := parts[0]
+	if len(parts) == 3 && ((resource == "roles" && parts[2] == "permissions") ||
+		(resource == "clusters" && parts[2] == "addons")) {
+		resource = parts[2]
+	}
+	return o.print(result, resource)
 }
 
 func (o *RootOptions) Print(data []byte) error {
+	return o.print(data, "")
+}
+
+func (o *RootOptions) print(data []byte, resource string) error {
 	format := o.Output
 	if format == "" {
 		format = "table"
@@ -113,7 +145,10 @@ func (o *RootOptions) Print(data []byte) error {
 			}
 		}
 	}
-	return output.Print(o.Out, format, data)
+	if resource == "" {
+		return output.Print(o.Out, format, data)
+	}
+	return output.PrintResource(o.Out, format, resource, data)
 }
 
 func AddPagination(path string, page, size int) string {

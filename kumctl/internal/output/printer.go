@@ -10,10 +10,6 @@ import (
 	"text/tabwriter"
 )
 
-type Printer interface {
-	Print(out io.Writer, data []byte) error
-}
-
 func Print(out io.Writer, format string, data []byte) error {
 	switch strings.ToLower(format) {
 	case "table", "":
@@ -102,10 +98,10 @@ func renderSlice(w *tabwriter.Writer, list []any) error {
 
 	// Priority headers for standard cloud-native readability
 	priority := []string{
-		"id", "public_id", "name", "username", "email", "role_id", "role",
+		"id", "name", "username", "email", "roleId", "role",
 		"resource", "action", "effect",
-		"workspace_id", "project_id", "module_id", "cluster",
-		"state", "status", "phase", "kind", "created_at", "updated_at",
+		"workspaceId", "projectId", "moduleId", "parentId", "cluster",
+		"state", "status", "phase", "kind", "createdAt", "updatedAt",
 	}
 
 	var headers []string
