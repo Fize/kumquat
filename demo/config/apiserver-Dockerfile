@@ -13,7 +13,7 @@ COPY apiserver/pkg/ ./pkg/
 COPY apiserver/config/ ./config/
 COPY apiserver/openapi/ ./openapi/
 RUN GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux go build -a -o kumquat-api ./cmd/server
-FROM debian:bullseye-slim
+FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /workspace/apiserver/kumquat-api .

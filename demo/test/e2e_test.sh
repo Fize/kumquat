@@ -154,8 +154,9 @@ print('')" <"${TMP_DIR}/addon-${addon_name}-status.json")"
 JSON
   "${KUMCTL}" --server "${API_URL}" --token "${TOKEN}" --file "${TMP_DIR}/addon-${addon_name}-disable.json" --addons update cluster "${HUB_CLUSTER}" >/dev/null
 
+  # Submariner teardown (mcs-lighthouse) takes well over a minute on Kind.
   local disabled=false
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 90); do
     "${KUMCTL}" --server "${API_URL}" --token "${TOKEN}" --addons get cluster "${HUB_CLUSTER}" >"${TMP_DIR}/addon-${addon_name}-status2.json"
     local state="$(python3 -c "import json,sys
 try:
@@ -180,6 +181,8 @@ print('')" <"${TMP_DIR}/addon-${addon_name}-status2.json")"
 
 test_addon_lifecycle "kruise-rollout" "deployment" "kruise-rollout-controller-manager" "kruise-rollout"
 test_addon_lifecycle "victoriametrics" "service" "victoria-metrics-victoria-metrics-single-server" "victoriametrics"
+# mcs-lighthouse requires an explicitly designated Submariner gateway node.
+kubectl --context "${HUB_CONTEXT}" label node "${HUB_CLUSTER}-control-plane" submariner.io/gateway=true --overwrite >/dev/null
 test_addon_lifecycle "mcs-lighthouse" "secret" "submariner-k8s-broker-client-token" "submariner-k8s-broker"
 
 log "PASS: all cluster addons (kruise-rollout, victoriametrics, mcs-lighthouse) lifecycle via kumctl"
