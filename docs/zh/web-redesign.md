@@ -92,7 +92,7 @@
 | | `createApplication` / `updateApplication` / `deleteApplication` | 应用表单 |
 | | `adoptExistingApplication` | 详情页“接管已有对象”（仅管理员） |
 | 集群 | `listClusters` / `getCluster` | 列表 / 详情（显示 labels） |
-| | `adoptCluster` | 集群详情“纳管” |
+| | `adoptCluster` | 集群详情“纳管”（仅 Agent 自注册、待纳管的集群） |
 | | `getClusterAddons` / `updateClusterAddons` | 集群详情 › 插件：开关、配置 KV、移除（提交完整列表） |
 | 操作 | `listOperations` | 操作页、活动托盘、资源详情“操作”标签（`resourceId` 过滤） |
 | | `getOperation` | 操作详情、托盘轮询 |

@@ -36,7 +36,10 @@ This document focuses on Edge mode's tunnel connection mechanism, the Kumquat En
    └── Wait for connection confirmation
 
 3. Maintain Connection
-   ├── Send heartbeat every 60 seconds (1 minute)
+   ├── Wait for adoption: until an administrator adopts the cluster
+   │   (spec.adopted: true) it stays Pending, sends no heartbeat and
+   │   receives no workloads
+   ├── Once adopted, send heartbeat every 60 seconds (1 minute)
    ├── Monitor connection status
    └── Auto reconnect on failure (exponential backoff)
 
@@ -56,6 +59,20 @@ Run `./charts/manager/scripts/create-bootstrap-secrets.sh` to automatically gene
 
 1. **Hub Bootstrap Token**: Secret with cluster-derived ID and claim, bound to RBAC group `system:bootstrappers:engine-agent:<cluster>`.
 2. **Edge Credential Secret**: Contains `token`, `hub-ca.crt`, and `tunnel-ca.crt` for strict dual-TLS verification.
+
+#### Adoption Guard
+
+An agent must update its own `ManagedCluster` (it publishes credentials there), and RBAC cannot restrict fields. The manager therefore serves an admission check (chart value `agentAdoptionGuard`, on by default) that confines requests authenticated as an agent (group `system:bootstrappers:engine-agent:<cluster>`) to what an agent writes:
+
+- It may change only its credential annotations (`cluster.kumquat.io/credentials-*`, `cluster.kumquat.io/apiserver-url`) and the `kumquat.io/registration-source` label (to `agent`).
+- It cannot change any `spec` field: not adopt itself (`spec.adopted`, or switch to Hub mode, which counts as adopted), and not change the fields the manager acts on (`spec.secretRef`, `spec.apiServer`, `spec.taints`, `spec.addons`). Otherwise an agent could make the manager send another cluster's credentials through its tunnel, or shed the taints an administrator set.
+- It cannot change other labels (workspaces and placement select clusters by label), other annotations, or finalizers.
+- It registers only an unadopted cluster whose spec is just `connectionMode: Edge`.
+
+- Only agent requests reach the check (webhook `matchConditions`); the API, the manager, administrators and the host cluster's agent never go through it.
+- Only the main resource is checked, never `/status`, so heartbeats are unaffected. Because an agent writes its own status, the scheduler checks `spec.adopted` in addition to `state`, and the heartbeat merge-patches only its own fields, never the `state` the manager owns.
+- It fails closed (`failurePolicy: Fail`): while the manager is unavailable an agent cannot change its `ManagedCluster`, which delays credential rotation until the manager returns.
+- Requires Kubernetes 1.28 or later (`matchConditions`).
 
 #### Agent RBAC (Least Privilege)
 

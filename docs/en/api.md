@@ -209,9 +209,23 @@ Beyond Kubernetes CRDs, Kumquat provides a northbound HTTP REST API through the 
 
 Conventions:
 
-- **Identifiers**: every ID in requests and responses is a prefixed public string (`user_…`, `role_…`, `module_…`, `project_…`, `workspace_…`, `application_…`, `op_…`). Numeric database IDs are never exposed.
+- **Identifiers**: every ID in requests and responses is a prefixed public string (`user_…`, `role_…`, `module_…`, `project_…`, `workspace_…`, `application_…`, `cluster_…`, `op_…`). Numeric database IDs are never exposed.
 - **Field names**: all JSON fields are camelCase (`roleId`, `moduleId`, `parentId`, `createdAt`).
 - **Authorization**: every route is checked against the caller's role permission table (`resource × action`, `*` wildcard, deny wins); the only role-name check is adopting existing Kubernetes objects, which stays admin-only. Non-admin callers are further confined to their module subtree: modules, projects, users, workspaces, applications and operations outside it return 403/404. Clusters are shared infrastructure and are not module-scoped.
+- **Cluster onboarding**: a cluster's `source` records how it joined, which decides who owns its lifecycle:
+  - `api` (Hub mode): an administrator posts a name, kubeconfig and labels to `POST /clusters`, and Engine dials the cluster. The API first verifies the kubeconfig against the cluster, then stores the credentials only in the Secret `hub-creds-<name>` in Engine's namespace; they are never persisted in the database or returned. `PUT /clusters/{id}` replaces labels or rotates credentials, `DELETE /clusters/{id}` unregisters. No agent runs in these clusters; the Engine manager runs one heartbeat goroutine per such cluster that aggregates nodes, resources and version from the cluster's informer cache, so they carry the same status fields as agent clusters.
+
+  The credential's identity in the member cluster needs the permissions Engine uses to deliver workloads. At registration the API checks at least that it can list namespaces, nodes and pods in all namespaces (Engine derives cluster capacity from them). For example:
+
+  ```bash
+  kubectl -n kube-system create serviceaccount kumquat-engine
+  kubectl create clusterrolebinding kumquat-engine --clusterrole=cluster-admin --serviceaccount=kube-system:kumquat-engine
+  kubectl -n kube-system create token kumquat-engine --duration=8760h   # use as user.token in the kubeconfig
+  ```
+  - `agent` (Edge mode): the member cluster's agent registers itself and dials Engine. The API discovers it as `discovered` (awaiting adoption); it is usable only after an administrator adopts it with `POST /clusters/{id}/adopt`. Until then the cluster stays Pending in Engine: the agent sends no heartbeat, the manager evaluates none, and neither the scheduler nor workspaces use it. Adoption is recorded in Engine as `ManagedCluster.spec.adopted`, and the API follows Engine.
+  - `engine`: clusters declared directly in Engine, such as the Engine host cluster (`apiServer: in-cluster://`). Hub-mode ones are managed from creation like `api` clusters; an Edge cluster declared this way needs adoption like an agent cluster.
+  - Hub-mode clusters are connected by Engine with credentials an administrator supplied, so they are managed from creation; adopting one returns 409. The scheduler places only onto Ready clusters: adopted, with a fresh heartbeat.
+  - Only `api` clusters can be updated or unregistered through the API; others return 409. Records of `agent`/`engine` clusters removed from Engine are archived automatically.
 
 For full REST API schema, see the OpenAPI contract:
 - [`apiserver/openapi/openapi.yaml`](../../apiserver/openapi/openapi.yaml)

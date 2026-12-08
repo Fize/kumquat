@@ -22,8 +22,9 @@ Kumquat Engine 支持两种集群连接模式：
 1. **Agent 启动**：Agent 读取配置和 Secret 凭据，准备连接到 Manager
 2. **建立连接**：Agent 向 Manager 的 `/connect` 端点发起 WebSocket 隧道连接
 3. **身份验证**：Manager 验证 Agent 提供的 Bootstrap Token / ServiceAccount 凭据
-4. **维持心跳**：连接建立后，Agent 每 60 秒发送一次心跳保活
-5. **请求转发**：Manager 的 API 请求通过隧道转发到 Edge 集群
+4. **等待纳管**：Agent 自注册的集群在管理员纳管（`spec.adopted: true`）前保持 Pending，Agent 不发送心跳，Engine 不会向它调度
+5. **维持心跳**：纳管后，Agent 每 60 秒发送一次心跳；超过 `--heartbeat-timeout` 没有心跳则变为 Offline，心跳恢复后回到 Ready
+6. **请求转发**：Manager 的 API 请求通过隧道转发到 Edge 集群
 
 ## 部署 Agent
 
@@ -168,6 +169,20 @@ Kumquat Engine 推荐使用外部管理的 Bootstrap 材料（详见 [Remote Age
 
 1. **Hub 侧 Token**：生成具有特定 cluster claim 的 Bootstrap Secret，赋予专属 RBAC 组（`system:bootstrappers:engine-agent:<cluster>`），仅能访问该集群对应的 `ManagedCluster` 资源。
 2. **Edge 侧凭证 Secret**：包含 `token`、`hub-ca.crt`、`tunnel-ca.crt`，保证 Agent 双向 TLS 连接的安全校验。
+
+#### 纳管保护
+
+Agent 需要更新自己的 `ManagedCluster`（用来上报凭证），而 RBAC 无法限制到字段级别。Manager 为此提供准入校验（chart 参数 `agentAdoptionGuard`，默认开启），把以 Agent 身份（`system:bootstrappers:engine-agent:<cluster>` 组）发起的请求限制在 Agent 本来就会做的写入上：
+
+- 只能修改凭证注解（`cluster.kumquat.io/credentials-*`、`cluster.kumquat.io/apiserver-url`）和 `kumquat.io/registration-source` 标签（取值只能为 `agent`）。
+- 不能修改 `spec` 的任何字段：既不能自行纳管（`spec.adopted`，或改为天然已纳管的 Hub 模式），也不能改 Manager 据以行动的字段（`spec.secretRef`、`spec.apiServer`、`spec.taints`、`spec.addons`）。否则 Agent 可以让 Manager 用别的集群的凭证经它的隧道发请求，或绕过管理员设置的污点。
+- 不能修改其他标签（工作空间和调度按标签选集群）、其他注解和 finalizer。
+- 注册时只能创建 `spec` 仅含 `connectionMode: Edge` 的未纳管集群。
+
+- 只有 Agent 身份的请求会被送到校验器（webhook 的 `matchConditions`），API、Manager、管理员和宿主集群 Agent 的请求都不经过它。
+- 只校验主资源，不校验 `/status`，心跳不受影响。Agent 可以写自己的 status，因此调度器在 `state` 之外还会单独检查 `spec.adopted`；心跳也只以 merge patch 写心跳相关字段，不覆盖 Manager 维护的 `state`。
+- 校验失败时拒绝（`failurePolicy: Fail`）：Manager 不可用期间，Agent 无法修改自己的 `ManagedCluster`，凭证轮换会推迟到 Manager 恢复后进行。
+- 需要 Kubernetes 1.28 及以上版本（`matchConditions`）。
 
 ### Agent RBAC 权限（最小权限原则）
 

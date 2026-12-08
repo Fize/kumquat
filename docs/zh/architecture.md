@@ -91,7 +91,9 @@ Manager ────────────────────────
            HTTPS (kubeconfig/token)
 ```
 
-Manager 通过 kubeconfig 或 ServiceAccount Token 直接访问集群的 API Server。
+Manager 通过 kubeconfig 或 ServiceAccount Token 直接访问集群的 API Server。远程 Hub 集群一般由管理员通过 API 提交 kubeconfig 注册，凭证只保存在 Engine 命名空间的 Secret 中。
+
+这类集群里没有 Agent，所以由 Manager 代为发送心跳：Manager 为每个远程 Hub 集群启动一个独立的 goroutine，相当于在 Manager 内运行的 Agent。节点和 Pod 数据来自该集群的 informer 缓存（与 Agent 一样，启动时 LIST 一次，之后只接收 watch 事件，缓存对象去掉了 `managedFields`），因此每次心跳只在内存中汇总，不会全量 LIST 成员集群。缓存在集群不可达时仍保留旧对象，所以每次心跳先用一次带鉴权的请求确认 API Server 可达，再从缓存汇总。每隔 `--hub-status-interval`（默认 1 分钟）写回与 Agent 心跳相同的状态字段（`lastKeepAliveTime`、`resourceSummary`、`nodeSummary`、`kubernetesVersion`）；失败的心跳不写任何字段。集群状态由 Cluster 控制器按与 Edge 集群相同的规则判定：首次心跳前保持 Pending，心跳新鲜时为 Ready，超过 `--heartbeat-timeout`（默认 5 分钟）没有心跳则变为 Offline。这些 goroutine 只在选主成功的 Manager 上运行，集群删除或转为其他模式时随之停止。调度器的容量过滤依赖这些状态。Engine 宿主集群（`apiServer: in-cluster://`）仍由本地上报模式的 Agent 推送状态。
 
 **Edge 模式连接：**
 
@@ -114,8 +116,9 @@ Agent 主动建立到 Manager 的 WebSocket 连接，Manager 的请求通过此�
 
 1. **Agent 连接**：Agent 启动后主动连接 Manager 的 WebSocket 端点 (`/connect`)
 2. **身份验证**：Manager 验证 Agent 的 Bootstrap Token 或 ServiceAccount Token
-3. **维持心跳**：连接建立后，Agent 每 60 秒发送一次心跳保活
-4. **请求转发**：Manager 需要访问 Edge 集群时，通过隧道转发请求
+3. **等待纳管**：Agent 自注册的集群在管理员纳管前保持 Pending，不发送心跳、不参与调度
+4. **维持心跳**：纳管后，Agent 每 60 秒发送一次心跳保活
+5. **请求转发**：Manager 需要访问 Edge 集群时，通过隧道转发请求
 
 ### 7. Agent
 
@@ -179,6 +182,8 @@ Addon Manager 负责为多集群场景安装和协调可选能力。
 | **适用场景** | 同一 VPC、VPN 连通的集群 | NAT/防火墙后的集群 |
 | **认证方式** | kubeconfig 或 ServiceAccount Token | Bootstrap Token 或 ServiceAccount Token |
 | **是否需要 Agent** | 否 | 是 |
+| **接入方式** | 通过 API 提交 kubeconfig 注册 | Agent 自注册，API 发现后纳管 |
+| **状态上报** | Manager 内每集群一个心跳 goroutine（informer 缓存） | Agent 心跳推送 |
 | **延迟** | 低 | 略高（隧道转发） |
 
 ## 高可用设计

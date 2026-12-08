@@ -616,9 +616,23 @@ spec:
 
 约定：
 
-- **标识符**：请求与响应中的 ID 一律是带前缀的公开字符串（`user_…`、`role_…`、`module_…`、`project_…`、`workspace_…`、`application_…`、`op_…`），数据库数字 ID 不对外暴露。
+- **标识符**：请求与响应中的 ID 一律是带前缀的公开字符串（`user_…`、`role_…`、`module_…`、`project_…`、`workspace_…`、`application_…`、`cluster_…`、`op_…`），数据库数字 ID 不对外暴露。
 - **字段命名**：JSON 字段统一 camelCase（`roleId`、`moduleId`、`parentId`、`createdAt`）。
 - **授权**：所有路由按调用者角色的权限表（`resource × action`，支持 `*` 通配，deny 优先）校验，唯一按角色名判断的是接管（adopt）已有 Kubernetes 对象，仅限管理员。非管理员还受模块子树约束：子树外的模块、项目、用户、工作空间、应用和操作返回 403/404。集群是共享基础设施，不按模块限定。
+- **集群接入**：集群的 `source` 字段记录它的接入方式，也决定谁管理它的生命周期：
+  - `api`（Hub 模式）：管理员通过 `POST /clusters` 提交名称、kubeconfig 和标签，Engine 主动连接集群。API 先用 kubeconfig 实际访问一次集群，凭证只写入 Engine 命名空间下的 Secret `hub-creds-<name>`，不落库也不回显。这类集群可以通过 `PUT /clusters/{id}` 替换标签或轮换凭证，通过 `DELETE /clusters/{id}` 注销。集群里没有 Agent，Engine Manager 为每个这样的集群运行一个心跳 goroutine，从该集群的 informer 缓存汇总节点、资源和版本，状态字段与 Agent 集群一致。
+
+  成员集群中的凭证身份需要 Engine 下发工作负载所需的权限。注册时 API 至少会校验它能列出 namespaces、nodes 和全部命名空间的 pods（Engine 用这些计算集群容量）。例如：
+
+  ```bash
+  kubectl -n kube-system create serviceaccount kumquat-engine
+  kubectl create clusterrolebinding kumquat-engine --clusterrole=cluster-admin --serviceaccount=kube-system:kumquat-engine
+  kubectl -n kube-system create token kumquat-engine --duration=8760h   # 写入 kubeconfig 的 user.token
+  ```
+  - `agent`（Edge 模式）：成员集群中的 Agent 自行注册并主动连接 Engine。API 将其发现为 `discovered`（待纳管），管理员通过 `POST /clusters/{id}/adopt` 纳管后才可使用。纳管前 Engine 中集群保持 Pending：Agent 不发送心跳，Manager 不做心跳判定，调度器和工作空间都不会使用它。纳管结果记录在 Engine 的 `ManagedCluster.spec.adopted`，API 状态以 Engine 为准。
+  - `engine`：在 Engine 中直接声明的集群，例如 `apiServer: in-cluster://` 的 Engine 宿主集群。Hub 模式的这类集群与 `api` 集群一样创建即纳管；直接声明的 Edge 集群与 Agent 集群一样需要纳管。
+  - Hub 模式的集群由管理员提供凭证、Engine 主动连接，创建即为已纳管状态，没有纳管步骤，对它调用纳管接口返回 409。调度器只选择 Ready 状态的集群：已纳管且心跳新鲜。
+  - 只有 `api` 来源的集群能通过 API 更新或注销，其余返回 409。已从 Engine 中移除的 `agent`/`engine` 集群，其记录会被自动归档。
 
 完整的 REST API 契约定义与入参出参结构，请查阅 OpenAPI 规范文件：
 - [`apiserver/openapi/openapi.yaml`](../../apiserver/openapi/openapi.yaml)

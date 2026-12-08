@@ -96,6 +96,10 @@ Manager ────────────────────────
          HTTPS (kubeconfig/token)
 ```
 
+Remote Hub clusters are usually registered by an administrator through the API with a kubeconfig; the credentials are kept only in a Secret in Engine's namespace.
+
+No agent runs in these clusters, so the manager sends their heartbeats: it runs one goroutine per remote Hub cluster, an agent living inside the manager. Node and pod data come from that cluster's informer cache (like the agent: one LIST at start, then watch events only, with `managedFields` stripped from cached objects), so a heartbeat aggregates in memory instead of listing the member cluster. The cache keeps serving old objects while a cluster is unreachable, so each heartbeat first proves the API server answers an authenticated request, then aggregates from the cache. Every `--hub-status-interval` (default 1m) it writes the status fields an agent heartbeat writes (`lastKeepAliveTime`, `resourceSummary`, `nodeSummary`, `kubernetesVersion`); a failed heartbeat writes nothing. The cluster controller derives the state by the Edge rules: Pending until the first heartbeat, Ready while it is fresh, and Offline when none has arrived for `--heartbeat-timeout` (default 5m). The goroutines run only on the elected leader and stop when a cluster is deleted or changes mode. The scheduler's capacity filter depends on this status. The Engine host cluster (`apiServer: in-cluster://`) is still reported by an agent in local-reporter mode.
+
 **Edge Mode Connection:**
 
 ```
@@ -189,6 +193,8 @@ StatusReconciler collects workload status from member clusters and aggregates up
 | **Best fit** | Clusters connected through the same VPC or VPN | Clusters behind NAT or firewall |
 | **Authentication** | kubeconfig or ServiceAccount Token | Bootstrap Token or ServiceAccount Token |
 | **Agent required** | No | Yes |
+| **Onboarding** | Registered through the API with a kubeconfig | Agent registers itself; discovered and adopted through the API |
+| **Status reporting** | One heartbeat goroutine per cluster in the manager (informer cache) | Pushed by agent heartbeats |
 | **Latency** | Low | Slightly higher because requests traverse the tunnel |
 
 ## High Availability
