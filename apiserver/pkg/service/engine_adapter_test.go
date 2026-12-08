@@ -83,3 +83,39 @@ func TestProviderNeutralRolloutAdapterStrictRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// Kubernetes stores the raw template re-serialized with sorted keys, so the
+// drift check must not compare bytes; otherwise every application is
+// "repaired" on each reconcile tick.
+func TestApplicationSpecEqualIgnoresTemplateSerialization(t *testing.T) {
+	replicas := int32(3)
+	expected, err := applicationSpec(dto.ApplicationDesired{
+		Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"},
+		Replicas: &replicas,
+		Template: dto.PodTemplate{Containers: []dto.Container{{Name: "app", Image: "nginx:1.27-alpine"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := expected
+	live.Template = runtime.RawExtension{Raw: []byte(`{"metadata":{"creationTimestamp":null},"spec":{"containers":[{"image":"nginx:1.27-alpine","name":"app","resources":{}}]}}`)}
+	if string(live.Template.Raw) == string(expected.Template.Raw) {
+		t.Fatal("test needs differently serialized templates")
+	}
+	equal, err := applicationSpecEqual(live, expected)
+	if err != nil || !equal {
+		t.Fatalf("semantically equal specs reported as drifted: equal=%v err=%v", equal, err)
+	}
+
+	changed := expected
+	changed.Template = runtime.RawExtension{Raw: []byte(`{"spec":{"containers":[{"image":"nginx:1.28","name":"app"}]}}`)}
+	if equal, _ := applicationSpecEqual(changed, expected); equal {
+		t.Fatal("image change not detected")
+	}
+	more := int32(4)
+	scaled := live
+	scaled.Replicas = &more
+	if equal, _ := applicationSpecEqual(scaled, expected); equal {
+		t.Fatal("replica change not detected")
+	}
+}

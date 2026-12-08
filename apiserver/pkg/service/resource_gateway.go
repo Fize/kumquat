@@ -823,7 +823,11 @@ func (s *ResourceGateway) projectionDrifted(ctx context.Context, r *model.Resour
 		if err != nil {
 			return false, err
 		}
-		return !reflect.DeepEqual(current.Spec, expected) || !businessLabelsMatch(current.Labels, s.businessLabels(r)), nil
+		equal, err := applicationSpecEqual(current.Spec, expected)
+		if err != nil {
+			return false, err
+		}
+		return !equal || !businessLabelsMatch(current.Labels, s.businessLabels(r)), nil
 	}
 	return false, nil
 }

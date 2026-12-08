@@ -145,6 +145,21 @@ func applicationSpec(in dto.ApplicationDesired) (appsv1alpha1.ApplicationSpec, e
 	return spec, nil
 }
 
+// applicationSpecEqual compares specs semantically. The template is a raw
+// JSON extension that Kubernetes stores re-serialized (keys sorted, empty
+// values pruned), so its bytes never match what the API marshaled.
+func applicationSpecEqual(live, expected appsv1alpha1.ApplicationSpec) (bool, error) {
+	var liveTemplate, expectedTemplate corev1.PodTemplateSpec
+	if err := json.Unmarshal(live.Template.Raw, &liveTemplate); err != nil {
+		return false, nil
+	}
+	if err := json.Unmarshal(expected.Template.Raw, &expectedTemplate); err != nil {
+		return false, err
+	}
+	live.Template, expected.Template = runtime.RawExtension{}, runtime.RawExtension{}
+	return apiequality.Semantic.DeepEqual(liveTemplate, expectedTemplate) && apiequality.Semantic.DeepEqual(live, expected), nil
+}
+
 func applicationDesired(in appsv1alpha1.ApplicationSpec) (dto.ApplicationDesired, error) {
 	var template corev1.PodTemplateSpec
 	if err := json.Unmarshal(in.Template.Raw, &template); err != nil {
