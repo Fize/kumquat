@@ -1,0 +1,354 @@
+import {useEffect, useMemo, useRef, useState, type KeyboardEvent} from 'react';
+import {Link, useSearchParams} from 'react-router-dom';
+import {endpoints} from '../../api/endpoints';
+import {keys, useModule, useModuleChildren, useModules, useProjects, useSave} from '../../api/queries';
+import type {Module} from '../../api/types';
+import {useI18n} from '../../i18n';
+import {can} from '../../lib/permissions';
+import {formatTime} from '../../lib/format';
+import {flattenModules, moduleLabel} from '../../lib/modules';
+import {
+  Button,
+  Card,
+  ConfirmDelete,
+  CopyId,
+  DataTable,
+  Dialog,
+  Empty,
+  ErrorMessage,
+  Field,
+  Icon,
+  Input,
+  NumberInput,
+  PageHeader,
+  QueryState,
+  Select,
+} from '../../design';
+import {useSession} from '../../app/session';
+
+export function ModulesPage() {
+  const {t} = useI18n();
+  const {user} = useSession();
+  const query = useModules();
+  const [params, setParams] = useSearchParams();
+  const selected = params.get('selected') ?? '';
+  const select = (id: string) => setParams(id ? {selected: id} : {});
+  const [creating, setCreating] = useState<{parentId: string} | null>(null);
+  const flat = useMemo(() => flattenModules(query.data ?? []), [query.data]);
+  const writable = can(user, 'module', 'write');
+
+  return (
+    <>
+      <PageHeader
+        title={t('Modules')}
+        description={t('Modules form the organization tree. Users bound to a module manage everything beneath it.')}
+        actions={
+          writable && (
+            <Button variant="primary" icon="plus" onClick={() => setCreating({parentId: ''})}>
+              {t('New top-level module')}
+            </Button>
+          )
+        }
+      />
+      <div className="split">
+        <Card title={t('Module tree')}>
+          <QueryState query={query}>
+            {() => (flat.length ? <ModuleTree flat={flat} selected={selected} onSelect={select} /> : <Empty title={t('No modules yet')} />)}
+          </QueryState>
+        </Card>
+        {selected ? (
+          <ModuleDetail key={selected} id={selected} flat={flat} onSelect={select} onAddChild={(parentId) => setCreating({parentId})} />
+        ) : (
+          <Card>
+            <Empty title={t('Select a module')}>{t('Pick a module in the tree to see its projects and sub-modules.')}</Empty>
+          </Card>
+        )}
+      </div>
+      {creating && (
+        <ModuleDialog
+          flat={flat}
+          parentId={creating.parentId}
+          onClose={(created) => {
+            setCreating(null);
+            if (created) select(created.id);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+// ModuleTree implements the WAI-ARIA tree pattern with roving focus.
+function ModuleTree({flat, selected, onSelect}: {flat: Module[]; selected: string; onSelect: (id: string) => void}) {
+  const {t} = useI18n();
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(flat.filter((m) => !m.parentId).map((m) => m.id)));
+  const refs = useRef(new Map<string, HTMLDivElement>());
+  const childrenOf = (id?: string) => flat.filter((m) => (m.parentId ?? '') === (id ?? '') || (!id && m.parentId && !flat.some((p) => p.id === m.parentId)));
+
+  // Reveal the selected module by expanding its ancestors.
+  useEffect(() => {
+    let node = flat.find((m) => m.id === selected);
+    const open = new Set(expanded);
+    while (node?.parentId) {
+      open.add(node.parentId);
+      node = flat.find((m) => m.id === node!.parentId);
+    }
+    if (open.size !== expanded.size) setExpanded(open);
+  }, [selected, flat]);
+
+  const visible: Module[] = [];
+  const walk = (parent?: string) => {
+    for (const m of childrenOf(parent)) {
+      visible.push(m);
+      if (expanded.has(m.id)) walk(m.id);
+    }
+  };
+  walk();
+  const focusId = visible.some((m) => m.id === selected) ? selected : visible[0]?.id;
+  const toggle = (id: string, open?: boolean) =>
+    setExpanded((s) => {
+      const next = new Set(s);
+      if (open ?? !next.has(id)) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  const move = (id?: string) => id && refs.current.get(id)?.focus();
+
+  const onKey = (e: KeyboardEvent, m: Module, i: number) => {
+    const hasChildren = childrenOf(m.id).length > 0;
+    switch (e.key) {
+      case 'ArrowDown':
+        move(visible[i + 1]?.id);
+        break;
+      case 'ArrowUp':
+        move(visible[i - 1]?.id);
+        break;
+      case 'ArrowRight':
+        if (hasChildren && !expanded.has(m.id)) toggle(m.id, true);
+        else move(childrenOf(m.id)[0]?.id);
+        break;
+      case 'ArrowLeft':
+        if (hasChildren && expanded.has(m.id)) toggle(m.id, false);
+        else move(m.parentId);
+        break;
+      case 'Enter':
+      case ' ':
+        onSelect(m.id);
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+  };
+
+  return (
+    <div className="tree" role="tree" aria-label={t('Module tree')}>
+      {visible.map((m, i) => {
+        const hasChildren = childrenOf(m.id).length > 0;
+        const depth = (m.path?.split('/').filter(Boolean).length ?? 1) - 1;
+        return (
+          <div
+            key={m.id}
+            ref={(el) => {
+              if (el) refs.current.set(m.id, el);
+              else refs.current.delete(m.id);
+            }}
+            className="tree__item"
+            role="treeitem"
+            aria-level={depth + 1}
+            aria-selected={m.id === selected}
+            aria-expanded={hasChildren ? expanded.has(m.id) : undefined}
+            tabIndex={m.id === focusId ? 0 : -1}
+            style={{paddingInlineStart: `calc(${depth} * var(--spacing-l))`}}
+            onClick={() => onSelect(m.id)}
+            onKeyDown={(e) => onKey(e, m, i)}
+          >
+            <span
+              className="tree__toggle"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (hasChildren) toggle(m.id);
+              }}
+            >
+              {hasChildren && <Icon name={expanded.has(m.id) ? 'chevronDown' : 'chevronRight'} />}
+            </span>
+            <span className="grow">{m.name}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function ModuleDetail({
+  id,
+  flat,
+  onSelect,
+  onAddChild,
+}: {
+  id: string;
+  flat: Module[];
+  onSelect: (id: string) => void;
+  onAddChild: (parentId: string) => void;
+}) {
+  const {t, locale} = useI18n();
+  const {user} = useSession();
+  const query = useModule(id);
+  const children = useModuleChildren(id);
+  const projects = useProjects({page: 1, size: 50}, id, can(user, 'project', 'read'));
+  const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const writable = can(user, 'module', 'write');
+  const remove = useSave((moduleId: string) => endpoints.deleteModule(moduleId), [keys.modules], () => {
+    setDeleting(false);
+    onSelect('');
+  });
+
+  return (
+    <QueryState query={query}>
+      {(m) => (
+        <div className="stack">
+          <Card
+            title={m.name}
+            actions={
+              writable && (
+                <>
+                  <Button icon="plus" onClick={() => onAddChild(m.id)}>
+                    {t('Add sub-module')}
+                  </Button>
+                  <Button icon="edit" onClick={() => setEditing(true)}>
+                    {t('Edit')}
+                  </Button>
+                  <Button icon="trash" onClick={() => setDeleting(true)}>
+                    {t('Delete')}
+                  </Button>
+                </>
+              )
+            }
+          >
+            <dl className="meta">
+              <dt>{t('ID')}</dt>
+              <dd>
+                <CopyId value={m.id} />
+              </dd>
+              <dt>{t('Path')}</dt>
+              <dd>{m.path}</dd>
+              <dt>{t('Parent module')}</dt>
+              <dd>{m.parentId ? <Link to={`?selected=${m.parentId}`}>{moduleLabel(flat, m.parentId)}</Link> : t('None (top level)')}</dd>
+              <dt>{t('Level')}</dt>
+              <dd>{m.level}</dd>
+              <dt>{t('Sort order')}</dt>
+              <dd>{m.sort}</dd>
+              <dt>{t('Created')}</dt>
+              <dd>{formatTime(m.createdAt, locale)}</dd>
+            </dl>
+          </Card>
+          <Card title={t('Sub-modules')} flush>
+            <QueryState query={children}>
+              {(list) => (
+                <DataTable
+                  caption={t('Sub-modules')}
+                  rows={list}
+                  rowKey={(c) => c.id}
+                  onRowClick={(c) => onSelect(c.id)}
+                  empty={<Empty title={t('No sub-modules')} />}
+                  columns={[
+                    {key: 'name', header: t('Name'), sortValue: (c) => c.name, render: (c) => c.name},
+                    {key: 'sort', header: t('Sort order'), sortValue: (c) => c.sort, render: (c) => c.sort},
+                    {key: 'id', header: t('ID'), render: (c) => <code>{c.id}</code>},
+                  ]}
+                />
+              )}
+            </QueryState>
+          </Card>
+          {can(user, 'project', 'read') && (
+            <Card title={t('Projects in this module')} flush actions={<Link to={`/organization/projects?module=${m.id}`}>{t('Manage projects')}</Link>}>
+              <QueryState query={projects}>
+                {(page) => (
+                  <DataTable
+                    caption={t('Projects in this module')}
+                    rows={page.list}
+                    rowKey={(p) => p.id}
+                    empty={<Empty title={t('No projects in this module')} />}
+                    columns={[
+                      {key: 'name', header: t('Name'), render: (p) => <Link to={`/organization/projects?selected=${p.id}`}>{p.name}</Link>},
+                      {key: 'module', header: t('Module'), render: (p) => moduleLabel(flat, p.moduleId)},
+                    ]}
+                  />
+                )}
+              </QueryState>
+            </Card>
+          )}
+          {editing && <ModuleDialog flat={flat} existing={m} onClose={() => setEditing(false)} />}
+          <ConfirmDelete
+            open={deleting}
+            onOpenChange={setDeleting}
+            name={m.name}
+            description={t('Modules with sub-modules or projects cannot be deleted.')}
+            onConfirm={() => remove.mutate(m.id)}
+            pending={remove.isPending}
+            error={remove.error}
+          />
+        </div>
+      )}
+    </QueryState>
+  );
+}
+
+function ModuleDialog({
+  flat,
+  existing,
+  parentId = '',
+  onClose,
+}: {
+  flat: Module[];
+  existing?: Module;
+  parentId?: string;
+  onClose: (created?: Module) => void;
+}) {
+  const {t} = useI18n();
+  const [name, setName] = useState(existing?.name ?? '');
+  const [parent, setParent] = useState(existing?.parentId ?? parentId);
+  const [sort, setSort] = useState<number | undefined>(existing?.sort);
+  const save = useSave(
+    () =>
+      existing
+        ? endpoints.updateModule(existing.id, {name: name.trim(), ...(sort !== undefined ? {sort} : {})})
+        : endpoints.createModule({name: name.trim(), ...(parent ? {parentId: parent} : {}), ...(sort !== undefined ? {sort} : {})}),
+    [keys.modules],
+    (m) => onClose(existing ? undefined : m),
+  );
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => !open && !save.isPending && onClose()}
+      title={existing ? t('Edit {name}', {name: existing.name}) : t('New module')}
+      actions={
+        <>
+          <Button onClick={() => onClose()} disabled={save.isPending}>
+            {t('Cancel')}
+          </Button>
+          <Button variant="primary" disabled={!name.trim() || save.isPending} onClick={() => save.mutate(undefined)}>
+            {save.isPending ? t('Saving…') : t('Save')}
+          </Button>
+        </>
+      }
+    >
+      <Field label={t('Name')} required>
+        <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+      </Field>
+      <Field label={t('Parent module')} hint={existing ? t('The parent cannot be changed after creation.') : undefined}>
+        <Select
+          value={parent}
+          onChange={setParent}
+          disabled={!!existing}
+          options={[{value: '', label: t('None (top level)')}, ...flat.map((m) => ({value: m.id, label: m.path || m.name}))]}
+        />
+      </Field>
+      <Field label={t('Sort order')} hint={t('Lower numbers are listed first.')}>
+        <NumberInput value={sort} onChange={setSort} />
+      </Field>
+      <ErrorMessage error={save.error} />
+    </Dialog>
+  );
+}

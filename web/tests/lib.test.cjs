@@ -1,0 +1,133 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const desired = require('../.test-build/lib/desired.js');
+const {can, isAdmin, canSeeOrganization} = require('../.test-build/lib/permissions.js');
+const {flattenModules, descendants, moduleLabel} = require('../.test-build/lib/modules.js');
+const {resourcePath} = require('../.test-build/lib/format.js');
+
+const allow = (resource, action) => ({resource, action, effect: 'allow'});
+const deny = (resource, action) => ({resource, action, effect: 'deny'});
+
+test('can: exact, wildcard and deny-wins', () => {
+  const user = {permissions: [allow('application', 'read'), allow('workspace', '*'), allow('*', 'read'), deny('user', '*')]};
+  assert.equal(can(user, 'application', 'read'), true);
+  assert.equal(can(user, 'application', 'write'), false);
+  assert.equal(can(user, 'workspace', 'write'), true);
+  assert.equal(can(user, 'cluster', 'read'), true);
+  assert.equal(can(user, 'user', 'read'), false);
+  assert.equal(can(null, 'application', 'read'), false);
+  assert.equal(can({permissions: undefined}, 'application', 'read'), false);
+});
+
+test('organization visibility and admin', () => {
+  assert.equal(canSeeOrganization({permissions: [allow('application', '*')]}), false);
+  assert.equal(canSeeOrganization({permissions: [allow('role', 'read')]}), true);
+  assert.equal(isAdmin({role: {name: 'admin'}}), true);
+  assert.equal(isAdmin({role: {name: 'operator'}}), false);
+});
+
+test('setWorkloadKind drops fields the new kind does not accept', () => {
+  const app = {...desired.defaultApplication(), schedule: '* * * * *', jobAttributes: {completions: 1}};
+  const job = desired.setWorkloadKind(app, 'Job');
+  assert.deepEqual(job.workload, {kind: 'Job', apiVersion: 'batch/v1'});
+  assert.equal(job.replicas, undefined);
+  assert.equal(job.schedule, undefined);
+  assert.deepEqual(job.jobAttributes, {completions: 1});
+  const cron = desired.setWorkloadKind({...job, schedule: '*/5 * * * *'}, 'CronJob');
+  assert.equal(cron.schedule, '*/5 * * * *');
+  const deploy = desired.setWorkloadKind(cron, 'Deployment');
+  assert.equal(deploy.replicas, 1);
+  assert.equal(deploy.jobAttributes, undefined);
+  assert.equal(deploy.schedule, undefined);
+  assert.equal(app.workload.kind, 'Deployment', 'input is not mutated');
+});
+
+test('validateApplication', () => {
+  const ok = desired.defaultApplication();
+  ok.template.containers[0].image = 'nginx';
+  assert.deepEqual(desired.validateApplication(ok), []);
+
+  const bad = desired.clone(ok);
+  bad.template.containers.push({name: 'app', image: ''});
+  bad.replicas = -1;
+  bad.resiliency = {minAvailable: '50', maxUnavailable: '25%'};
+  bad.selector = {matchExpressions: [{key: 'tier', operator: 'Exists', values: ['x']}]};
+  const paths = desired.validateApplication(bad).map((e) => `${e.path}:${e.message}`);
+  assert.ok(paths.includes('template.containers.1.name:Container names must be unique'));
+  assert.ok(paths.includes('template.containers.1.image:Required'));
+  assert.ok(paths.includes('replicas:Must be a non-negative integer'));
+  assert.ok(paths.includes('resiliency.minAvailable:Must be an integer or a percentage'));
+  assert.ok(!paths.some((p) => p.startsWith('resiliency.maxUnavailable')));
+  assert.ok(paths.includes('selector.matchExpressions.0.values:Values must be empty for Exists and DoesNotExist'));
+
+  const cron = desired.setWorkloadKind(ok, 'CronJob');
+  assert.ok(desired.validateApplication(cron).some((e) => e.path === 'schedule'));
+});
+
+test('validateWorkspace rejects an empty cluster selector', () => {
+  const ws = desired.defaultWorkspace();
+  const messages = desired.validateWorkspace(ws).map((e) => e.message);
+  assert.ok(messages.includes('Required'));
+  assert.ok(messages.includes('Add at least one label or expression to select clusters'));
+  assert.deepEqual(desired.validateWorkspace({namespace: 'team-a', clusterMatchLabels: {env: 'prod'}}), []);
+  const expr = {namespace: 'team-a', clusterSelector: {matchExpressions: [{key: 'env', operator: 'In', values: []}]}};
+  assert.ok(desired.validateWorkspace(expr).some((e) => e.message === 'Values are required for In and NotIn'));
+});
+
+test('effectiveSelector prefers clusterSelector and treats empty as null', () => {
+  assert.equal(desired.effectiveSelector({namespace: 'a', clusterMatchLabels: {}}), null);
+  assert.equal(desired.effectiveSelector({namespace: 'a', clusterMatchLabels: {env: 'prod'}, clusterSelector: {}}), null);
+  assert.deepEqual(desired.effectiveSelector({namespace: 'a', clusterMatchLabels: {env: 'prod'}}), {matchLabels: {env: 'prod'}});
+});
+
+test('selectorMatches follows Kubernetes semantics; null matches nothing', () => {
+  const labels = {env: 'prod', region: 'eu'};
+  assert.equal(desired.selectorMatches(null, labels), false);
+  assert.equal(desired.selectorMatches({matchLabels: {env: 'prod'}}, labels), true);
+  assert.equal(desired.selectorMatches({matchLabels: {env: 'dev'}}, labels), false);
+  const expr = (operator, values) => ({matchExpressions: [{key: 'region', operator, values}]});
+  assert.equal(desired.selectorMatches(expr('In', ['eu', 'us']), labels), true);
+  assert.equal(desired.selectorMatches(expr('NotIn', ['eu']), labels), false);
+  assert.equal(desired.selectorMatches(expr('Exists'), labels), true);
+  assert.equal(desired.selectorMatches(expr('DoesNotExist'), labels), false);
+  assert.equal(desired.selectorMatches(expr('NotIn', ['eu']), {}), true);
+});
+
+test('compact omits blank optional sections', () => {
+  const input = {a: 1, b: undefined, c: [], d: {}, e: {f: {g: []}}, h: [{i: undefined, j: 'x'}], k: ''};
+  assert.deepEqual(desired.compact(input), {a: 1, h: [{j: 'x'}], k: ''});
+});
+
+test('diff lists leaf changes', () => {
+  const changes = desired.diff({replicas: 1, template: {containers: [{image: 'a'}]}}, {replicas: 2, template: {containers: [{image: 'b'}]}, suspend: true});
+  assert.deepEqual(
+    changes.map((c) => c.path),
+    ['replicas', 'suspend', 'template.containers[0].image'],
+  );
+  assert.deepEqual(desired.diff({a: 1}, {a: 1}), []);
+});
+
+test('parseJsonObject accepts only objects', () => {
+  assert.deepEqual(desired.parseJsonObject('{"a":1}'), {a: 1});
+  assert.throws(() => desired.parseJsonObject('[1]'));
+  assert.throws(() => desired.parseJsonObject('null'));
+});
+
+test('modules: flatten, descendants, label', () => {
+  const tree = [{id: 'module_a', name: 'a', children: [{id: 'module_b', name: 'b', children: [{id: 'module_c', name: 'c'}]}]}, {id: 'module_d', name: 'd'}];
+  const flat = flattenModules(tree);
+  assert.deepEqual(flat.map((m) => m.path), ['/a', '/a/b', '/a/b/c', '/d']);
+  assert.equal(flat[2].parentId, 'module_b');
+  assert.deepEqual([...descendants('module_a', flat)].sort(), ['module_a', 'module_b', 'module_c']);
+  assert.equal(moduleLabel(flat, 'module_c'), '/a/b/c');
+  assert.equal(moduleLabel(flat, 'module_x'), 'module_x');
+  assert.equal(moduleLabel(flat, undefined), '');
+});
+
+test('resourcePath maps public IDs by prefix', () => {
+  assert.equal(resourcePath('application_abc123'), '/applications/application_abc123');
+  assert.equal(resourcePath(' op_9z '), '/operations/op_9z');
+  assert.equal(resourcePath('module_x1'), '/organization/modules?selected=module_x1');
+  assert.equal(resourcePath('42'), null);
+  assert.equal(resourcePath('secret_abc'), null);
+});

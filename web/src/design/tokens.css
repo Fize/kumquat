@@ -1,0 +1,130 @@
+/*
+ * Kumquat design tokens — Fluent 2 with the Kumquat orange brand ramp.
+ * Components reference these variables only; no raw colors elsewhere.
+ */
+:root {
+  /* Brand (contrast on white >= 4.5:1 for rest/hover/pressed) */
+  --color-brand-rest: #c2410c;
+  --color-brand-hover: #a9360a;
+  --color-brand-pressed: #8d2f0a;
+  --color-brand-subtle: #fff4ed;
+  --color-brand-stroke: #fdba8c;
+  --color-on-brand: #ffffff;
+
+  /* Neutral foreground */
+  --color-fg-1: #242424;
+  --color-fg-2: #424242;
+  --color-fg-3: #616161;
+  --color-fg-disabled: #bdbdbd;
+
+  /* Neutral background */
+  --color-bg-1: #ffffff;
+  --color-bg-2: #fafafa;
+  --color-bg-3: #f5f5f5;
+  --color-bg-hover: #f5f5f5;
+  --color-bg-pressed: #e0e0e0;
+  --color-bg-selected: #ebebeb;
+  --color-bg-disabled: #f0f0f0;
+  --color-bg-inverted: #292929;
+
+  /* Strokes */
+  --color-stroke-1: #d1d1d1;
+  --color-stroke-2: #e0e0e0;
+  --color-stroke-accessible: #616161;
+  --color-focus-outer: #000000;
+  --color-focus-inner: #ffffff;
+
+  /* Status: foreground / background / stroke */
+  --color-success-fg: #0e700e;
+  --color-success-bg: #f1faf1;
+  --color-success-stroke: #9fd89f;
+  --color-warning-fg: #8a3707;
+  --color-warning-bg: #fff9f5;
+  --color-warning-stroke: #fdcfb4;
+  --color-danger-fg: #b10e1c;
+  --color-danger-bg: #fdf3f4;
+  --color-danger-stroke: #eeacb2;
+  --color-info-fg: #0f548c;
+  --color-info-bg: #ebf3fc;
+  --color-info-stroke: #b4d6fa;
+  --color-neutral-fg: #424242;
+  --color-neutral-bg: #f5f5f5;
+  --color-neutral-stroke: #d1d1d1;
+
+  /* Typography */
+  --font-base: 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei',
+    Roboto, 'Helvetica Neue', sans-serif;
+  --font-mono: 'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'Segoe UI', monospace;
+  --font-size-100: 10px;
+  --font-size-200: 12px;
+  --font-size-300: 14px;
+  --font-size-400: 16px;
+  --font-size-500: 20px;
+  --font-size-600: 24px;
+  --font-size-700: 28px;
+  --line-height-200: 16px;
+  --line-height-300: 20px;
+  --line-height-400: 22px;
+  --line-height-500: 28px;
+  --line-height-600: 32px;
+  --line-height-700: 36px;
+  --font-weight-regular: 400;
+  --font-weight-semibold: 600;
+
+  /* Spacing (4px grid) */
+  --spacing-xxs: 2px;
+  --spacing-xs: 4px;
+  --spacing-s: 8px;
+  --spacing-m: 12px;
+  --spacing-l: 16px;
+  --spacing-xl: 20px;
+  --spacing-xxl: 24px;
+  --spacing-xxxl: 32px;
+  --spacing-section: 48px;
+
+  /* Radius */
+  --radius-small: 2px;
+  --radius-medium: 4px;
+  --radius-large: 6px;
+  --radius-xlarge: 8px;
+  --radius-circular: 9999px;
+
+  /* Elevation */
+  --shadow-2: 0 0 2px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.14);
+  --shadow-4: 0 0 2px rgba(0, 0, 0, 0.12), 0 2px 4px rgba(0, 0, 0, 0.14);
+  --shadow-8: 0 0 2px rgba(0, 0, 0, 0.12), 0 4px 8px rgba(0, 0, 0, 0.14);
+  --shadow-16: 0 0 2px rgba(0, 0, 0, 0.12), 0 8px 16px rgba(0, 0, 0, 0.14);
+  --shadow-64: 0 0 8px rgba(0, 0, 0, 0.12), 0 32px 64px rgba(0, 0, 0, 0.14);
+
+  /* Sizes */
+  --size-control: 32px;
+  --size-control-large: 40px;
+  --size-icon: 16px;
+  --size-icon-large: 20px;
+  --size-sidebar: 240px;
+  --size-topbar: 48px;
+  --size-drawer: 560px;
+  --size-content-max: 1440px;
+
+  /* Motion */
+  --duration-fast: 100ms;
+  --duration-normal: 200ms;
+  --duration-slow: 300ms;
+  --curve-easy-ease: cubic-bezier(0.33, 0, 0.67, 1);
+  --curve-decelerate: cubic-bezier(0.1, 0.9, 0.2, 1);
+}
+
+@media (pointer: coarse) {
+  :root {
+    --size-control: 44px;
+    --size-control-large: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration-normal: 0ms;
+    --duration-slow: 0ms;
+  }
+}

@@ -1,6 +1,6 @@
 # Kumquat Web Console
 
-Production React 18 / TypeScript / Vite / Axios client for the current `/api/v1` API. On first visit, the console uses the first supported language in the browser preference list (English or Simplified Chinese), falling back to English. An explicit saved language always wins; automatic detection does not save a preference. Existing saved English/Chinese values are retained. API messages and resource names are displayed verbatim as diagnostic data.
+React 18 / TypeScript / Vite console for the `/api/v1` API. Every API operation has a page or action in the console; `npm test` enforces that. The design follows Microsoft Fluent 2 (dense desktop layout, 4px grid, Segoe UI) with the Kumquat orange brand ramp. English and Simplified Chinese are supported.
 
 ## Run and check
 
@@ -9,40 +9,57 @@ cd web
 npm ci
 VITE_API_PROXY_TARGET=http://127.0.0.1:31080 npm run dev -- --host 127.0.0.1
 # http://127.0.0.1:5173
-npm test
-npm run build
+npm test        # unit + contract tests (Node test runner)
+npm run build   # tsc + vite build → dist/
+npm run gen:api # regenerate src/api/schema.d.ts from apiserver/openapi/openapi.yaml
 ```
 
-Use an existing API with its Engine, database, and a connected member cluster. The default Vite proxy target is `http://localhost:8080`; `VITE_API_PROXY_TARGET` changes only the dev proxy. Keep `VITE_API_BASE_URL` blank for same-origin deployment. Set it to an API origin only when its CORS and TLS configuration intentionally support a separate origin. `.env.example` documents both variables. Never put credentials into Vite variables: they are public build configuration.
+The dev proxy defaults to `http://localhost:8080`; `VITE_API_PROXY_TARGET` only changes the proxy. Keep `VITE_API_BASE_URL` blank for same-origin deployment (see `.env.example`). Vite variables are public build configuration, so never put credentials in them.
 
-`npm test` compiles the pure TypeScript contracts to temporary CommonJS and runs Node's built-in test runner, compatible with the Docker build's Node 20. It checks desired-state preservation, six workloads, Secret-reference environment rules, validation, immutable retry snapshots and keys, role restrictions, operation scoping, dictionary parity and approved color contrast. These tests do not replace real API / Engine E2E.
+## Dependencies
 
-## Real-backend browser verification
+| Package | Why |
+| --- | --- |
+| `radix-ui` | Accessible headless primitives (dialog, select, dropdown menu, popover, tooltip, tabs, switch). All styling is ours. |
+| `@tanstack/react-query` | Server state: caching, invalidation, polling of operations. |
+| `axios` | HTTP client and envelope unwrapping. |
+| `openapi-typescript` (dev) | Generates `src/api/schema.d.ts` from the OpenAPI spec. |
 
-Use disposable names with a unique suffix and accounts whose module scopes are already known. Do not use production resources for destructive checks. Keep the browser network panel open; all state below must come from successful API responses, not local fixtures.
+There is no CSS framework, form library, table library or icon library.
 
-1. **Sign-in and language:** with no saved preference, verify Chinese/English browser preferences and English fallback for unsupported languages. Use the upper-right language menu with arrows, Home/End, Enter, Escape and Tab; an explicit choice must survive reload. Then sign in using real credentials. Confirm `/auth/login` returns `{token,user}`, then reload and confirm `GET /auth/me` restores the session. Switch to Chinese, navigate through Account, forms, errors and confirmations, reload, then switch back to English. A 503 from `/auth/me` must offer Retry without deleting the token; a 401 must return to sign-in. Sign out is local and makes no `/auth/logout` request.
-2. **Setup and deployment:** as admin, Settings → Modules → Add module; select it in Projects → Add project. Workspaces → Create workspace, select that project, set a namespace and real cluster labels (or advanced selector/constraints). Review the full request before submission. Record the returned operation ID and wait for its API terminal state. Deploy an application within the workspace, choose a supported workload and a registry image available to the member cluster. Wait for operation success, then separately inspect workspace applied/failed clusters and application scheduling, ready replicas, per-cluster messages and `observedAt`. Deployment is verified only once the Engine reports the expected observed health/readiness.
-3. **Workload and preservation:** create/read/update suitable Deployment, StatefulSet, DaemonSet, ReplicaSet, Job and CronJob configurations using supported Engine policies. Import/export full request JSON. Add an extra container, commands, overrides, affinities and job attributes through advanced JSON; edit the first container's image through basic controls and verify unrelated desired fields remain in the PUT body and subsequent GET. Scale a supported replicated workload and confirm it uses the full desired-state PUT, never a guessed `/scale` URL. Invalid JSON, negative replicas and inline environment values must be rejected with the draft retained.
-4. **Troubleshooting and retry:** deploy an unavailable image in a disposable application, inspect actual observed health and per-cluster messages, and follow Related operations to inspect any sync failure separately. Correct the image in Edit and submit a new update; verify actual readiness recovers. For async synchronization failure use a configuration that the Engine rejects, read `op.error`, correct it and submit again. Interrupt the response to a mutation after it reaches the API: the UI must report an uncertain outcome, and “Retry identical request” must resend the same body and Idempotency-Key. Double-clicking submit must produce a single in-flight mutation. An abandoned retry does not cancel a server-accepted operation.
-5. **Maintenance:** inspect discovered clusters and adopt one; inspect unassigned workspaces/applications and adopt using valid existing parents. Configure an addon using its supported name and string-valued config map; other addon entries must remain in the PUT. The synchronous acknowledgement must remain separate from observed addon state, which refreshes every 10 seconds or manually. Refresh errors retain the last snapshot and show stale/error feedback.
-6. **Administration and account:** create/update/delete a disposable user with a verified numeric module database ID, inspect roles/permissions and module children, filter projects by module and exercise pagination. Member can mutate scoped applications/workspaces but cannot access cluster management or admin CRUD; guest is read-only. Unscoped non-admin 403s must be surfaced honestly. On Account, test mismatched confirmation and incorrect old password, then change a disposable account's password successfully, verify all password inputs are cleared and sign in with the new password. Passwords must not appear in JSON review, localStorage, operation history, toasts or console logs.
-7. **Cleanup and accessibility:** delete the test applications before workspaces, then projects/modules/users. Workspace deletion and namespace edits are blocked while child applications exist; server conflicts remain visible without losing drafts. Confirm deletion requires the exact resource name. Test dialogs with Tab / Shift+Tab / Escape and focus restoration; test 1440px desktop, 390px narrow layout, 200% text zoom and reduced motion. Tables scroll within their containers. Inspect the browser for uncaught errors.
+## Structure
 
-The upstream orchestrator records actual environment-specific E2E results separately. This README specifies reproducible checks; it does not claim they have passed.
+```
+src/
+  api/        schema.d.ts (generated), types.ts, client.ts, endpoints.ts (one function per operationId), queries.ts (hooks)
+  design/     tokens.css, components.css, layout.css, primitives, data (table, pagination, tabs), overlays, editors, status, icons
+  app/        session, module scope, activity tray (async operations), shell, login, routes
+  features/   applications, workspaces, clusters, operations, overview, organization (modules, projects, users, roles), account
+  i18n/       provider and the Chinese dictionary (English keys are the English copy)
+  lib/        pure logic: permissions, desired-state helpers, modules, formatting
+tests/        lib.test.cjs, i18n.test.cjs, api-coverage.test.cjs
+```
 
-## API boundaries and resilience
+## Behaviour
 
-Every identifier the API returns is a prefixed public string (`user_…`, `role_…`, `module_…`, `project_…`, `workspace_…`, `op_…`); numeric database IDs are never exposed. All JSON fields are camelCase. The user form picks role and module from their lists; on update an empty module clears the assignment. Navigation and settings tabs follow the signed-in user's permission table (`/auth/me`), not role names, and the operations page lists `GET /operations` within the user's module scope.
+- **Authorization** follows the signed-in user's permission table from `/auth/me` (`resource × read|write`, `*` wildcards, deny wins); deletes need `write`. Navigation, buttons and routes are hidden or guarded accordingly. Adopting existing Kubernetes objects is admin-only, as in the API.
+- **Module scope**: the top bar scope selector filters lists to a module and its sub-modules. Non-admin users only see resources inside their own module; without a module they see none.
+- **Asynchronous changes**: workspace/application create, update, delete and adopt, and cluster adopt, return `202` with an operation. The console shows the operation in the activity tray, polls it to a terminal state, and refreshes affected data. Each submission carries an `Idempotency-Key`; when the connection fails before a response, “Retry safely” resends the same body with the same key. Operation success means the engine accepted the change — runtime health is shown separately on the resource.
+- **Desired-state forms** cover every field of the API contract with a form/JSON toggle, a diff against the current version and a request preview. Free-form objects (`clusterAffinity`, `rolloutStrategy`, override resources, resource constraints) are edited as JSON.
+- **Workspaces** select clusters by labels or a label selector; an empty selector selects no cluster and is rejected. The form previews which clusters match.
+- **Cluster add-ons** are saved synchronously and replace the whole list; removing an add-on uninstalls it.
+- **ID jump**: paste any public ID (`application_…`, `op_…`, `module_…`) in the top bar to open it.
 
-Workspace/application create/update/delete/adoption and cluster adoption return real 202 operation IDs. The client captures IDs, polls until terminal state with capped backoff, stops on unmount and exposes refresh after repeated errors. Known IDs are scoped to API origin and user, capped at 50, cleared on sign-out, and contain no request bodies or passwords. Browser storage failures never turn an acknowledged mutation into a new submission. Resource and addon observed state refreshes separately; success never fabricates readiness or timestamps. There is no global operation listing, operation cancellation/retry endpoint, cluster create/delete/approval, pod log/exec, or rollback control.
+## Tests
 
-Every mutation has a fresh idempotency key and immediate submit guard; an explicit retry after an uncertain response retains the identical immutable request. Server deduplication is implemented by the asynchronous resource endpoints. Synchronous administration/addon/password routes do not provide durable idempotency: inspect their current state before abandoning/repeating an uncertain change. Bodies and credentials remain in component memory only.
+`npm test` compiles `src/lib` and the dictionary to temporary CommonJS and runs Node's test runner:
 
-## UI and production serving
+- `lib.test.cjs` — permissions, workload-kind switching, validation, selector semantics, compaction, diff, module tree and ID routing.
+- `i18n.test.cjs` — translations keep placeholders; no unused entries. Unknown keys are a type error (`t()` takes a `MessageKey`).
+- `api-coverage.test.cjs` — `endpoints.ts` defines exactly the spec's `operationId`s, and each is called from the console.
 
-Approved custom Kumquat orange tokens and Material interaction semantics, with explicit dense desktop adaptation: 40px controls, 32px compact controls, 8px control radii, 16px native dialogs, 48px coarse-pointer targets, visible focus and reduced-motion support. Light mode is the approved scope. Native dialogs provide modal focus containment, Escape and focus restoration. All visible dropdowns use the shared custom listbox, including language, filters, deployment forms and settings. Its hidden native control preserves form values, change events and required/disabled validation. The popup stays inside an active dialog, supports arrows, Home/End, typeahead and Enter/Space, closes on Escape/outside pointer/Tab, and uses the same brand tokens. Checkboxes use custom checked/disabled/focus styling; file upload already uses a custom visible entry. Number/text fields retain native keyboard and validation behavior. Body/status text and interactive input borders have automated WCAG AA contrast checks. The generic Material linter flags brand colors/dense targets and icon/decorative dimensions; these are documented adaptations, not claims of default Material visual conformity.
+These do not replace end-to-end checks against a real API, engine and member cluster.
 
-`npm run build` emits `dist`. `nginx.conf` serves SPA routes and proxies `/api/` to `api.kumquat-system.svc.cluster.local:8080`. The existing multistage Dockerfile builds using Node 20 and serves nginx. `.dockerignore` excludes local dependencies, generated builds and private environment files. No new runtime framework or dependency was introduced.
+## Serving
 
-For rollback before commit, restore the original `web/` snapshot and root `.gitignore` backup recorded by the implementing session. After commit, revert the Web change commit and rebuild/redeploy the previous Web image; no backend schema or data migration is part of this change.
+`npm run build` emits `dist`. `nginx.conf` serves SPA routes and proxies `/api/` to `api.kumquat-system.svc.cluster.local:8080`; the multistage Dockerfile builds with Node 20 and serves with nginx.

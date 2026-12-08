@@ -1,0 +1,383 @@
+import {useMemo, useState} from 'react';
+import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
+import {endpoints} from '../../api/endpoints';
+import {keys, useApplication, useSubmit, useWorkspaces} from '../../api/queries';
+import type {ApplicationDesired, ApplicationResource, Container, PolicyOverride, WorkloadKind} from '../../api/types';
+import {useI18n} from '../../i18n';
+import {
+  clone,
+  compact,
+  defaultApplication,
+  kindTraits,
+  setWorkloadKind,
+  validateApplication,
+  workloadKinds,
+} from '../../lib/desired';
+import {
+  Button,
+  EnvEditor,
+  Field,
+  Fieldset,
+  IconButton,
+  Input,
+  JsonObjectEditor,
+  KeyValueEditor,
+  NumberInput,
+  PageHeader,
+  QueryState,
+  Select,
+  SelectorEditor,
+  StringListEditor,
+  Switch,
+  TolerationsEditor,
+} from '../../design';
+import {DesiredForm, errorFor, type Section} from '../resources/DesiredForm';
+import {SubmitError, useAccepted} from '../resources/shared';
+
+export function ApplicationCreatePage() {
+  return <ApplicationForm />;
+}
+
+export function ApplicationEditPage() {
+  const {id} = useParams();
+  const query = useApplication(id);
+  return <QueryState query={query}>{(app) => <ApplicationForm key={app.id} existing={app} />}</QueryState>;
+}
+
+const jobFields = [
+  ['completions', 'Completions'],
+  ['parallelism', 'Parallelism'],
+  ['backoffLimit', 'Backoff limit'],
+  ['ttlSecondsAfterFinished', 'TTL after finished (s)'],
+  ['successfulJobsHistoryLimit', 'Successful jobs history'],
+  ['failedJobsHistoryLimit', 'Failed jobs history'],
+] as const;
+
+const parseIntOrPercent = (text: string): number | string | undefined => {
+  if (text.trim() === '') return undefined;
+  return /^\d+$/.test(text.trim()) ? Number(text.trim()) : text.trim();
+};
+
+function ApplicationForm({existing}: {existing?: ApplicationResource}) {
+  const {t} = useI18n();
+  const navigate = useNavigate();
+  const editing = !!existing;
+  const original = useMemo(() => (existing ? clone(existing.desired.application) : undefined), [existing]);
+  const [name, setName] = useState(existing?.name ?? '');
+  const [params] = useSearchParams();
+  const [workspaceId, setWorkspaceId] = useState(existing?.parentId ?? params.get('workspaceId') ?? '');
+  const [desired, setDesired] = useState<ApplicationDesired>(() => original ?? defaultApplication());
+  const [freeformValid, setFreeformValid] = useState<Record<string, boolean>>({});
+  const [touched, setTouched] = useState(false);
+  const workspaces = useWorkspaces(!editing);
+
+  const errors = validateApplication(desired);
+  const basicsError = !editing && (!name.trim() ? 'name' : !workspaceId ? 'workspace' : '');
+  const err = (path: string) => (touched ? errorFor(errors, path, t) : undefined);
+  const patch = (p: Partial<ApplicationDesired>) => setDesired((d) => ({...d, ...p}));
+  const traits = kindTraits(desired.workload.kind);
+  const containers = desired.template?.containers ?? [];
+  const setContainer = (i: number, c: Partial<Container>) =>
+    patch({template: {...desired.template, containers: containers.map((x, j) => (j === i ? {...x, ...c} : x))}});
+  const overrides = desired.overrides ?? [];
+  const setOverride = (i: number, o: Partial<PolicyOverride>) =>
+    patch({overrides: overrides.map((x, j) => (j === i ? {...x, ...o} : x))});
+
+  const body = compact(desired);
+  const request = editing ? {desired: {application: body}} : {name: name.trim(), workspaceId, desired: {application: body}};
+
+  const accepted = useAccepted((op) => navigate(`/applications/${op.resourceId}`));
+  const submit = useSubmit<void>(
+    (_, key) =>
+      editing
+        ? endpoints.updateApplication(existing.id, {desired: {application: body}}, key)
+        : endpoints.createApplication({name: name.trim(), workspaceId, desired: {application: body}}, key),
+    {invalidate: [keys.applications], onAccepted: accepted},
+  );
+  const blocked = errors.length > 0 || !!basicsError || Object.values(freeformValid).some((v) => !v);
+  const onSubmit = () => {
+    setTouched(true);
+    if (!blocked) submit.submit();
+  };
+  const validity = (field: string) => (valid: boolean) => setFreeformValid((v) => ({...v, [field]: valid}));
+
+  const sections: Section[] = [
+    {
+      id: 'basics',
+      title: 'Basics',
+      content: (
+        <div className="grid-2">
+          <Field label={t('Name')} required hint={editing ? t('The name cannot be changed.') : t('Lowercase letters, digits and hyphens.')} error={touched && !editing && !name.trim() ? t('Required') : undefined}>
+            <Input value={name} disabled={editing} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <Field label={t('Workspace')} required hint={editing ? t('The workspace cannot be changed.') : undefined} error={touched && !editing && !workspaceId ? t('Required') : undefined}>
+            {editing ? (
+              <Input value={existing.parentId ?? ''} disabled />
+            ) : (
+              <Select
+                value={workspaceId}
+                onChange={setWorkspaceId}
+                placeholder={t('Select…')}
+                options={(workspaces.data ?? [])
+                  .filter((w) => w.state !== 'unassigned' && w.syncState !== 'deleting')
+                  .map((w) => ({value: w.id, label: `${w.name} (${w.desired.workspace.namespace ?? ''})`}))}
+              />
+            )}
+          </Field>
+        </div>
+      ),
+    },
+    {
+      id: 'workload',
+      title: 'Workload',
+      content: (
+        <>
+          <div className="grid-2">
+            <Field label={t('Workload kind')} required>
+              <Select
+                value={desired.workload.kind}
+                onChange={(v) => setDesired(setWorkloadKind(desired, v as WorkloadKind))}
+                options={workloadKinds.map((k) => ({value: k, label: k}))}
+              />
+            </Field>
+            {traits.replicas && (
+              <Field label={t('Replicas')} required hint={t('Total replicas across all clusters.')} error={err('replicas')}>
+                <NumberInput min={0} value={desired.replicas} onChange={(replicas) => patch({replicas})} />
+              </Field>
+            )}
+          </div>
+          {traits.schedule && (
+            <div className="grid-2">
+              <Field label={t('Schedule')} required hint={t('Cron expression, e.g. */5 * * * *')} error={err('schedule')}>
+                <Input value={desired.schedule ?? ''} onChange={(e) => patch({schedule: e.target.value})} />
+              </Field>
+              <Fieldset legend={t('Suspend')}>
+                <Switch label={t('Suspend')} checked={!!desired.suspend} onChange={(suspend) => patch({suspend: suspend || undefined})} />
+              </Fieldset>
+            </div>
+          )}
+          {traits.job && (
+            <div className="grid-3">
+              {jobFields.map(([f, label]) => (
+                <Field key={f} label={t(label)} error={err(`jobAttributes.${f}`)}>
+                  <NumberInput
+                    min={0}
+                    value={desired.jobAttributes?.[f]}
+                    onChange={(v) => patch({jobAttributes: {...desired.jobAttributes, [f]: v}})}
+                  />
+                </Field>
+              ))}
+            </div>
+          )}
+        </>
+      ),
+    },
+    {
+      id: 'containers',
+      title: 'Containers',
+      content: (
+        <>
+          {err('template.containers') && <span className="field__error">{err('template.containers')}</span>}
+          {containers.map((c, i) => (
+            <div className="subcard" key={i}>
+              <div className="row row--between">
+                <strong>{t('Container {n}', {n: i + 1})}</strong>
+                <IconButton
+                  label={t('Remove container')}
+                  icon="trash"
+                  disabled={containers.length <= 1}
+                  onClick={() => patch({template: {...desired.template, containers: containers.filter((_, j) => j !== i)}})}
+                />
+              </div>
+              <div className="grid-2">
+                <Field label={t('Container name')} required error={err(`template.containers.${i}.name`)}>
+                  <Input value={c.name} onChange={(e) => setContainer(i, {name: e.target.value})} />
+                </Field>
+                <Field label={t('Image')} required error={err(`template.containers.${i}.image`)}>
+                  <Input value={c.image} placeholder="registry/app:1.0.0" onChange={(e) => setContainer(i, {image: e.target.value})} />
+                </Field>
+              </div>
+              <div className="grid-2">
+                <Fieldset legend={t('Command')} hint={t('Overrides the image entrypoint.')}>
+                  <StringListEditor value={c.command} onChange={(command) => setContainer(i, {command})} itemLabel={t('Command')} addLabel={t('Add command part')} />
+                </Fieldset>
+                <Fieldset legend={t('Arguments')}>
+                  <StringListEditor value={c.args} onChange={(args) => setContainer(i, {args})} itemLabel={t('Arguments')} addLabel={t('Add argument')} />
+                </Fieldset>
+              </div>
+              <Fieldset legend={t('Environment variables')} hint={t('Values come from Secrets only; inline values are not accepted.')}>
+                <EnvEditor value={c.env} onChange={(env) => setContainer(i, {env})} />
+              </Fieldset>
+            </div>
+          ))}
+          <div>
+            <Button
+              icon="plus"
+              onClick={() =>
+                patch({template: {...desired.template, containers: [...containers, {name: `container-${containers.length + 1}`, image: ''}]}})
+              }
+            >
+              {t('Add container')}
+            </Button>
+          </div>
+        </>
+      ),
+    },
+    {
+      id: 'labels',
+      title: 'Labels and selector',
+      content: (
+        <>
+          <Fieldset legend={t('Pod labels')}>
+            <KeyValueEditor
+              value={desired.template?.labels}
+              onChange={(labels) => patch({template: {...desired.template, labels}})}
+              addLabel={t('Add label')}
+            />
+          </Fieldset>
+          <Fieldset legend={t('Pod selector')} hint={t('Leave empty to derive the selector from the pod labels.')}>
+            <SelectorEditor value={desired.selector} onChange={(selector) => patch({selector})} />
+          </Fieldset>
+        </>
+      ),
+    },
+    {
+      id: 'scheduling',
+      title: 'Cluster scheduling',
+      content: (
+        <>
+          <Fieldset legend={t('Cluster tolerations')} hint={t('Allow placement on clusters with matching taints.')}>
+            <TolerationsEditor value={desired.clusterTolerations} onChange={(clusterTolerations) => patch({clusterTolerations})} />
+          </Fieldset>
+          <Fieldset legend={t('Cluster affinity')} hint={t('Free-form object in the API contract; edit as JSON.')}>
+            <JsonObjectEditor
+              label={t('Cluster affinity')}
+              value={desired.clusterAffinity}
+              onChange={(clusterAffinity) => patch({clusterAffinity})}
+              onValidity={validity('clusterAffinity')}
+            />
+          </Fieldset>
+        </>
+      ),
+    },
+    {
+      id: 'overrides',
+      title: 'Per-cluster overrides',
+      content: (
+        <>
+          {overrides.length === 0 && <span className="text-secondary">{t('No overrides: every cluster runs the same template.')}</span>}
+          {overrides.map((o, i) => (
+            <div className="subcard" key={i}>
+              <div className="row row--between">
+                <strong>{t('Override {n}', {n: i + 1})}</strong>
+                <IconButton label={t('Remove override')} icon="trash" onClick={() => patch({overrides: overrides.filter((_, j) => j !== i)})} />
+              </div>
+              <Fieldset legend={t('Target clusters')}>
+                <SelectorEditor value={o.clusterSelector} onChange={(clusterSelector) => setOverride(i, {clusterSelector})} />
+              </Fieldset>
+              <Field label={t('Image')}>
+                <Input value={o.image ?? ''} onChange={(e) => setOverride(i, {image: e.target.value || undefined})} />
+              </Field>
+              <div className="grid-2">
+                <Fieldset legend={t('Command')}>
+                  <StringListEditor value={o.command} onChange={(command) => setOverride(i, {command})} itemLabel={t('Command')} addLabel={t('Add command part')} />
+                </Fieldset>
+                <Fieldset legend={t('Arguments')}>
+                  <StringListEditor value={o.args} onChange={(args) => setOverride(i, {args})} itemLabel={t('Arguments')} addLabel={t('Add argument')} />
+                </Fieldset>
+              </div>
+              <Fieldset legend={t('Environment variables')}>
+                <EnvEditor value={o.env} onChange={(env) => setOverride(i, {env})} />
+              </Fieldset>
+              <Fieldset legend={t('Resources')} hint={t('Kubernetes resource requirements as JSON.')}>
+                <JsonObjectEditor
+                  label={t('Resources')}
+                  value={o.resources}
+                  onChange={(resources) => setOverride(i, {resources})}
+                  onValidity={validity(`overrides.${i}.resources`)}
+                  rows={4}
+                />
+              </Fieldset>
+            </div>
+          ))}
+          <div>
+            <Button icon="plus" onClick={() => patch({overrides: [...overrides, {}]})}>
+              {t('Add override')}
+            </Button>
+          </div>
+        </>
+      ),
+    },
+    {
+      id: 'resiliency',
+      title: 'Resiliency',
+      content: (
+        <div className="grid-2">
+          <Field label={t('Minimum available')} hint={t('Integer or percentage, e.g. 2 or 50%.')} error={err('resiliency.minAvailable')}>
+            <Input
+              value={desired.resiliency?.minAvailable?.toString() ?? ''}
+              onChange={(e) => patch({resiliency: {...desired.resiliency, minAvailable: parseIntOrPercent(e.target.value)}})}
+            />
+          </Field>
+          <Field label={t('Maximum unavailable')} hint={t('Integer or percentage, e.g. 1 or 25%.')} error={err('resiliency.maxUnavailable')}>
+            <Input
+              value={desired.resiliency?.maxUnavailable?.toString() ?? ''}
+              onChange={(e) => patch({resiliency: {...desired.resiliency, maxUnavailable: parseIntOrPercent(e.target.value)}})}
+            />
+          </Field>
+        </div>
+      ),
+    },
+    {
+      id: 'rollout',
+      title: 'Rollout strategy',
+      content: (
+        <Fieldset legend={t('Rollout strategy')} hint={t('Free-form object in the API contract; edit as JSON.')}>
+          <JsonObjectEditor
+            label={t('Rollout strategy')}
+            value={desired.rolloutStrategy}
+            onChange={(rolloutStrategy) => patch({rolloutStrategy})}
+            onValidity={validity('rolloutStrategy')}
+          />
+        </Fieldset>
+      ),
+    },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        breadcrumb={
+          <>
+            <Link to="/applications">{t('Applications')}</Link>
+            {editing && (
+              <>
+                <span>/</span>
+                <Link to={`/applications/${existing.id}`}>{existing.name}</Link>
+              </>
+            )}
+          </>
+        }
+        title={editing ? t('Edit {name}', {name: existing.name}) : t('Deploy application')}
+        description={t('The desired state is applied asynchronously; progress appears in the activity tray.')}
+      />
+      <DesiredForm
+        sections={sections}
+        desired={desired}
+        onDesiredChange={setDesired}
+        original={original}
+        request={request}
+        errors={touched ? errors : []}
+        banner={<SubmitError submit={submit} />}
+        actions={
+          <>
+            <Button onClick={() => navigate(editing ? `/applications/${existing.id}` : '/applications')}>{t('Cancel')}</Button>
+            <Button variant="primary" size="large" disabled={submit.isPending || submit.uncertain} onClick={onSubmit}>
+              {submit.isPending ? t('Submitting…') : editing ? t('Save changes') : t('Deploy')}
+            </Button>
+          </>
+        }
+      />
+    </>
+  );
+}
