@@ -72,7 +72,7 @@ Engine Manager 运行在 Hub 集群中，是多集群控制面的执行核心。
 
 | 插件 | 阶段 | 功能 |
 |------|------|------|
-| Health | 过滤 | 排除不健康或离线的集群 |
+| Health | 过滤 | 排除非 Ready、未纳管或正在删除的集群 |
 | Affinity | 过滤/评分 | 根据亲和性规则筛选和评分 |
 | TaintToleration | 过滤 | 处理集群污点和容忍 |
 | Capacity | 过滤 | 检查集群资源容量是否满足需求 |
@@ -185,6 +185,13 @@ Addon Manager 负责为多集群场景安装和协调可选能力。
 | **接入方式** | 通过 API 提交 kubeconfig 注册 | Agent 自注册，API 发现后纳管 |
 | **状态上报** | Manager 内每集群一个心跳 goroutine（informer 缓存） | Agent 心跳推送 |
 | **延迟** | 低 | 略高（隧道转发） |
+
+## 集群变化与删除
+
+- **唤醒等待中的应用**：调度器为每个集群记录一个指纹（是否可调度、标签、污点）。指纹变化时，例如集群变为 Ready、被纳管、新增标签或去掉污点，仍在等待调度的应用会被重新入队，而不是等到退避结束。
+- **集群被移除**：`ManagedCluster` 消失后，调度器把它从所有应用的拓扑中移除，并将应用重置为 Pending，副本会被调度到其他集群。删除应用时会跳过已不存在的集群。
+- **集群删除**：每个 `ManagedCluster` 都带有 finalizer `storage.kumquat.io/cluster-protection`。集群控制器只有在 Edge 集群不再 Ready（Agent 已停止）后才释放它，并吊销其引导令牌；Hub 集群则要等没有应用部署在上面、且所有工作空间都已从中移除命名空间后才释放。等待期间设置条件 `DeletionBlocked`，每 10 秒重新检查。
+- **工作空间清理**：每个 `Workspace` 都带有 finalizer `workspace.kumquat.io/cleanup`。工作空间在成员集群上创建的命名空间会带注解 `workspace.kumquat.io/created-by`；工作空间被删除、不再选择某个集群或该集群正在删除时，这个命名空间会被删除。原本就存在的命名空间继续保留，只去掉工作空间的配额和限制。工作空间的应用仍部署在某个集群上时，该集群会被保留（记录在 `failedClusters` 中），直到应用迁走。
 
 ## 高可用设计
 

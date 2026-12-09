@@ -72,7 +72,7 @@ The Scheduler adopts a plugin-based architecture similar to Kubernetes Scheduler
 
 | Plugin | Phase | Description |
 |--------|-------|-------------|
-| Health | Filter | Exclude clusters that are NotReady or disconnected |
+| Health | Filter | Exclude clusters that are not Ready, not adopted, or being deleted |
 | Affinity | Filter/Score | Filter by required affinity, score by preferred affinity |
 | TaintToleration | Filter | Check if cluster taints are tolerated by application |
 | Capacity | Filter | Check if cluster has sufficient resources |
@@ -196,6 +196,13 @@ StatusReconciler collects workload status from member clusters and aggregates up
 | **Onboarding** | Registered through the API with a kubeconfig | Agent registers itself; discovered and adopted through the API |
 | **Status reporting** | One heartbeat goroutine per cluster in the manager (informer cache) | Pushed by agent heartbeats |
 | **Latency** | Low | Slightly higher because requests traverse the tunnel |
+
+## Cluster Changes and Deletion
+
+- **Waking waiting applications**: the scheduler keeps a fingerprint of each cluster (schedulable or not, labels, taints). When it changes, for example a cluster turns Ready, is adopted, or gains a label or loses a taint, applications still waiting for placement are queued again instead of waiting for their backoff.
+- **Cluster removed**: when a `ManagedCluster` disappears, the scheduler drops it from every application's topology and sets the application back to Pending, so its replicas are placed elsewhere. Application deletion skips clusters that no longer exist.
+- **Cluster deletion**: every `ManagedCluster` carries the finalizer `storage.kumquat.io/cluster-protection`. The cluster controller releases an Edge cluster only once it is no longer Ready (its agent stopped), then revokes its bootstrap token; it releases a Hub cluster only once no application is placed on it and every workspace has removed its namespace from it. While it waits it sets the condition `DeletionBlocked` and re-checks every 10s.
+- **Workspace cleanup**: every `Workspace` carries the finalizer `workspace.kumquat.io/cleanup`. A namespace the workspace created on a member cluster is annotated `workspace.kumquat.io/created-by`; when the workspace is deleted, or stops selecting a cluster, or the cluster is being deleted, that namespace is deleted. A namespace that existed before keeps running and only loses the workspace quota and limits. A cluster where the workspace's applications are still placed is kept (reported in `failedClusters`) until they move.
 
 ## High Availability
 

@@ -74,6 +74,12 @@ An agent must update its own `ManagedCluster` (it publishes credentials there), 
 - It fails closed (`failurePolicy: Fail`): while the manager is unavailable an agent cannot change its `ManagedCluster`, which delays credential rotation until the manager returns.
 - Requires Kubernetes 1.28 or later (`matchConditions`).
 
+#### Deleting an Edge Cluster
+
+An Edge cluster is deleted only after its agent is stopped. While the cluster is Ready, the API refuses the deletion (409), and the manager's finalizer `storage.kumquat.io/cluster-protection` keeps a `ManagedCluster` deleted by other means until the cluster is no longer Ready (condition `DeletionBlocked`, reason `AgentRunning`). Uninstall the agent (`helm uninstall`), wait for the heartbeat timeout to turn the cluster Offline, then delete it. A cluster that was never adopted runs nothing and is deleted at once.
+
+When it releases the cluster, the manager deletes the bootstrap token Secret `kube-system/bootstrap-token-<id>` issued for it (only if its `cluster.kumquat.io/bootstrap-cluster-name` annotation names this cluster). The agent's RBAC has no `create` on `ManagedCluster`, so a deleted cluster cannot register itself again; issue a new token to bring it back.
+
 #### Agent RBAC (Least Privilege)
 
 The agent uses least privilege RBAC, having only permissions for workspace and application projection (namespaces, quotas, limits, workloads, Jobs/CronJobs, PDBs). **Do not grant `cluster-admin` to the agent.** Addon installation permissions can be opted-in via `--set addons.enabled=true`.

@@ -184,6 +184,12 @@ Agent 需要更新自己的 `ManagedCluster`（用来上报凭证），而 RBAC 
 - 校验失败时拒绝（`failurePolicy: Fail`）：Manager 不可用期间，Agent 无法修改自己的 `ManagedCluster`，凭证轮换会推迟到 Manager 恢复后进行。
 - 需要 Kubernetes 1.28 及以上版本（`matchConditions`）。
 
+### 删除 Edge 集群
+
+Edge 集群只能在 Agent 停止后删除。集群处于 Ready 时 API 拒绝删除（409）；通过其他方式删除的 `ManagedCluster` 也会被 Manager 的 finalizer `storage.kumquat.io/cluster-protection` 挡住，直到集群不再 Ready（条件 `DeletionBlocked`，原因 `AgentRunning`）。先卸载 Agent（`helm uninstall`），等心跳超时集群变为 Offline，再删除。从未纳管的集群上没有运行任何东西，可以直接删除。
+
+释放集群时，Manager 会删除为它签发的引导令牌 Secret `kube-system/bootstrap-token-<id>`（仅当其注解 `cluster.kumquat.io/bootstrap-cluster-name` 指向该集群时）。Agent 的 RBAC 没有 `ManagedCluster` 的 `create` 权限，被删除的集群无法自行重新注册；要重新接入，需要签发新的令牌。
+
 ### Agent RBAC 权限（最小权限原则）
 
 Agent 遵循最小权限原则，仅拥有 Engine 进行工作空间和应用下发所需的 Kubernetes 权限（命名空间、配额、工作负载控制器、Jobs/CronJobs 和 PDBs），**无需且不应授予 `cluster-admin` 角色**。如果需要开启 Addon 安装能力，可通过 `--set addons.enabled=true` 单独启用 Helm 部署相关权限。
