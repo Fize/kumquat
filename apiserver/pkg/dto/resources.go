@@ -106,8 +106,10 @@ type DesiredState struct {
 // API (source "api"). Credentials are never part of it: they live only in the
 // Engine Secret the cluster references.
 type ClusterDesired struct {
-	APIServer string            `json:"apiServer"`
+	// APIServer is set for clusters registered through the API only.
+	APIServer string            `json:"apiServer,omitempty"`
 	Labels    map[string]string `json:"labels,omitempty"`
+	Taints    []Taint           `json:"taints,omitempty"`
 }
 
 type ClusterApplicationStatus struct {
@@ -138,6 +140,14 @@ type WorkspaceObserved struct {
 	FailedClusters  []WorkspaceClusterError `json:"failedClusters,omitempty"`
 }
 
+// Taint keeps applications off a cluster unless they tolerate it
+// (clusterTolerations). Effect is NoSchedule, PreferNoSchedule or NoExecute.
+type Taint struct {
+	Key    string `json:"key"`
+	Value  string `json:"value,omitempty"`
+	Effect string `json:"effect"`
+}
+
 type ClusterObserved struct {
 	// ConnectionMode is Hub (Engine dials the cluster) or Edge (the cluster's
 	// agent dials Engine through a tunnel).
@@ -152,6 +162,12 @@ type ClusterObserved struct {
 	KubernetesVersion string            `json:"kubernetesVersion,omitempty"`
 	AgentVersion      string            `json:"agentVersion,omitempty"`
 	LastKeepAliveTime *time.Time        `json:"lastKeepAliveTime,omitempty"`
+	Taints            []Taint           `json:"taints,omitempty"`
+	// Deleting is set once the cluster's deletion started; DeletionBlocked
+	// says what it still waits for (applications placed on a Hub cluster,
+	// workspace namespaces, or a running Edge agent).
+	Deleting        bool   `json:"deleting,omitempty"`
+	DeletionBlocked string `json:"deletionBlocked,omitempty"`
 }
 
 type ObservedState struct {

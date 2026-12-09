@@ -205,7 +205,8 @@ func (c *ResourceGatewayController) writeError(ctx *gin.Context, err error) {
 		utils.Forbidden(ctx, err.Error())
 	case errors.Is(err, service.ErrIdempotencyConflict):
 		utils.Conflict(ctx, err.Error())
-	case errors.Is(err, service.ErrClusterExists), errors.Is(err, service.ErrClusterNotRegistered), errors.Is(err, service.ErrClusterNotAwaitingAdoption):
+	case errors.Is(err, service.ErrClusterExists), errors.Is(err, service.ErrClusterNotRegistered), errors.Is(err, service.ErrClusterNotAwaitingAdoption),
+		errors.Is(err, service.ErrClusterInUse), errors.Is(err, service.ErrClusterAgentRunning), errors.Is(err, service.ErrClusterCredentialsNotOwned):
 		utils.Conflict(ctx, err.Error())
 	case errors.Is(err, service.ErrParentImmutable), errors.Is(err, service.ErrWorkspaceNamespaceInUse), errors.Is(err, service.ErrConcurrentModification), errors.Is(err, service.ErrParentUnavailable):
 		utils.Conflict(ctx, err.Error())

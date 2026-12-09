@@ -403,6 +403,14 @@ func (s *ResourceGateway) Delete(ctx context.Context, id, kind, idempotencyKey s
 	route := "/api/v1/" + kind + "s/" + id
 	fingerprint := requestFingerprint(actor, route, "delete", id, nil)
 	var op model.Operation
+	if kind == model.ResourceCluster {
+		if found, e := findIdempotent(s.db.WithContext(ctx), actor, idempotencyKey, fingerprint, &op); found || e != nil {
+			return &op, e
+		}
+		if err := s.checkClusterDeletable(ctx, id); err != nil {
+			return nil, err
+		}
+	}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if found, e := findIdempotent(tx, actor, idempotencyKey, fingerprint, &op); found || e != nil {
 			return e
@@ -410,12 +418,6 @@ func (s *ResourceGateway) Delete(ctx context.Context, id, kind, idempotencyKey s
 		var record model.ResourceRecord
 		if err := resourceActive(kindScope(tx, actor, kind)).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND kind = ?", id, kind).First(&record).Error; err != nil {
 			return err
-		}
-		// Only clusters registered here can be unregistered here: an agent
-		// would re-register its cluster, and Engine-declared clusters belong
-		// to the installation.
-		if kind == model.ResourceCluster && record.Source != ClusterSourceAPI {
-			return ErrClusterNotRegistered
 		}
 		var children int64
 		if err := resourceActive(tx.Model(&model.ResourceRecord{})).Where("parent_id = ?", id).Count(&children).Error; err != nil {
@@ -1057,7 +1059,10 @@ func (s *ResourceGateway) DiscoverClusters(ctx context.Context) error {
 		// follows the current registration, and adoption follows Engine,
 		// which may also have adopted the cluster directly. An adoption in
 		// flight stays adopting until its operation completes.
-		if r.Source != ClusterSourceAPI {
+		if r.SyncState == "deleting" {
+			// Being deleted; the record only follows the observed state
+			// until the cluster is gone.
+		} else if r.Source != ClusterSourceAPI {
 			updates["source"] = clusterSource(c)
 			if lifecycle := clusterLifecycle(c); r.State != "adopting" || lifecycle != "discovered" {
 				updates["state"] = lifecycle
@@ -1068,9 +1073,23 @@ func (s *ResourceGateway) DiscoverClusters(ctx context.Context) error {
 		}
 	}
 	now := time.Now()
-	vanished := resourceActive(s.db.WithContext(ctx).Model(&model.ResourceRecord{})).Where("kind = ? AND source <> ?", model.ResourceCluster, ClusterSourceAPI)
+	// A cluster registered here is only archived once its deletion went
+	// through; until then a vanished object is repaired.
+	vanished := resourceActive(s.db.WithContext(ctx).Model(&model.ResourceRecord{})).Where("kind = ? AND (source <> ? OR sync_state = ?)", model.ResourceCluster, ClusterSourceAPI, "deleting")
 	if len(present) > 0 {
 		vanished = vanished.Where("engine_name NOT IN ?", present)
+	}
+	// Garbage collection removes the credentials of a deleted cluster
+	// registered here, since the cluster owns them; this covers a Secret
+	// that never got its owner.
+	var unregistered []model.ResourceRecord
+	if err := vanished.Session(&gorm.Session{}).Where("source = ?", ClusterSourceAPI).Find(&unregistered).Error; err != nil {
+		return err
+	}
+	for _, r := range unregistered {
+		if err := s.deleteCredentials(ctx, r.EngineName); err != nil {
+			return err
+		}
 	}
 	return vanished.Updates(map[string]any{"state": "archived", "archived_at": &now, "active_key": nil, "observed_json": ""}).Error
 }
@@ -1164,6 +1183,12 @@ func (s *ResourceGateway) ReconcileOne(ctx context.Context) error {
 			r.SyncState = "synced"
 			if event.Action == "adopt" || event.Action == "adopt-existing" {
 				r.State = "adopted"
+			} else if event.Action == "delete" && r.Kind == model.ResourceCluster {
+				// Engine releases the cluster once nothing depends on it;
+				// discovery archives the record when it is gone.
+				op.Error = ""
+				r.SyncState = "deleting"
+				r.State = "deleting"
 			} else if event.Action == "delete" {
 				op.Error = ""
 				r.State = "archived"

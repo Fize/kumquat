@@ -15,6 +15,7 @@ import (
 
 	"github.com/fize/kumquat/apiserver/pkg/dto"
 	"github.com/fize/kumquat/apiserver/pkg/model"
+	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	"github.com/fize/kumquat/engine/pkg/constants"
 	enginelabels "github.com/fize/kumquat/engine/pkg/util/labels"
@@ -54,19 +55,35 @@ var ErrClusterExists = errors.New("a cluster with this name already exists")
 var ErrClusterNotRegistered = errors.New("cluster was not registered through the API; manage it where it was registered")
 var ErrClusterNotAwaitingAdoption = errors.New("cluster is not awaiting adoption; only clusters registered by their agent are adopted")
 
+// ErrClusterInUse refuses to delete a Hub cluster that applications are
+// still placed on.
+var ErrClusterInUse = errors.New("applications are still placed on the cluster; move or delete them first")
+
+// ErrClusterAgentRunning refuses to delete an Edge cluster whose agent still
+// reports: Engine reaches it only through the agent, so the agent must be
+// stopped first; the cluster can be deleted once it is no longer Ready.
+var ErrClusterAgentRunning = errors.New("the cluster's agent is still running; stop the agent and delete the cluster once it is Offline")
+
+// ErrClusterCredentialsNotOwned refuses a kubeconfig for a cluster whose
+// connection the API does not own.
+var ErrClusterCredentialsNotOwned = errors.New("only clusters registered through the API take a kubeconfig; this cluster connects through its agent or its Engine installation")
+
 // ClusterRegistration registers a remote cluster that Engine dials with the
 // credentials of the kubeconfig's current context.
 type ClusterRegistration struct {
 	Name       string            `json:"name"`
 	Kubeconfig string            `json:"kubeconfig"`
 	Labels     map[string]string `json:"labels,omitempty"`
+	Taints     []dto.Taint       `json:"taints,omitempty"`
 }
 
-// ClusterUpdate replaces the labels of a registered cluster and, when a
-// kubeconfig is given, rotates its endpoint and credentials.
+// ClusterUpdate replaces the labels and taints of a cluster. For a cluster
+// registered through the API, a kubeconfig also rotates its endpoint and
+// credentials.
 type ClusterUpdate struct {
 	Kubeconfig string            `json:"kubeconfig,omitempty"`
 	Labels     map[string]string `json:"labels"`
+	Taints     []dto.Taint       `json:"taints,omitempty"`
 }
 
 // clusterCredentials is the connection material taken from a kubeconfig. It
@@ -199,6 +216,51 @@ func validateClusterLabels(labels map[string]string) error {
 	return nil
 }
 
+var taintEffects = map[string]bool{string(corev1.TaintEffectNoSchedule): true, string(corev1.TaintEffectPreferNoSchedule): true, string(corev1.TaintEffectNoExecute): true}
+
+func validateClusterTaints(taints []dto.Taint) error {
+	seen := map[string]bool{}
+	for _, t := range taints {
+		if errs := validation.IsQualifiedName(t.Key); len(errs) > 0 {
+			return fmt.Errorf("taint key %q is invalid: %s", t.Key, strings.Join(errs, "; "))
+		}
+		if errs := validation.IsValidLabelValue(t.Value); len(errs) > 0 {
+			return fmt.Errorf("taint %q value is invalid: %s", t.Key, strings.Join(errs, "; "))
+		}
+		if !taintEffects[t.Effect] {
+			return fmt.Errorf("taint %q effect must be NoSchedule, PreferNoSchedule or NoExecute", t.Key)
+		}
+		if id := t.Key + ":" + t.Effect; seen[id] {
+			return fmt.Errorf("taint %q with effect %s is given twice", t.Key, t.Effect)
+		} else {
+			seen[id] = true
+		}
+	}
+	return nil
+}
+
+func engineTaints(taints []dto.Taint) []corev1.Taint {
+	if len(taints) == 0 {
+		return nil
+	}
+	out := make([]corev1.Taint, len(taints))
+	for i, t := range taints {
+		out[i] = corev1.Taint{Key: t.Key, Value: t.Value, Effect: corev1.TaintEffect(t.Effect)}
+	}
+	return out
+}
+
+func apiTaints(taints []corev1.Taint) []dto.Taint {
+	if len(taints) == 0 {
+		return nil
+	}
+	out := make([]dto.Taint, len(taints))
+	for i, t := range taints {
+		out[i] = dto.Taint{Key: t.Key, Value: t.Value, Effect: string(t.Effect)}
+	}
+	return out
+}
+
 // probeCluster proves the credentials authenticate and can read what Engine
 // observes before they are stored: Engine pulls a Hub cluster's status by
 // listing its nodes and pods, and places workspaces as namespaces. /version is
@@ -287,6 +349,9 @@ func (s *ResourceGateway) RegisterCluster(ctx context.Context, in ClusterRegistr
 	if err := validateClusterLabels(in.Labels); err != nil {
 		return nil, err
 	}
+	if err := validateClusterTaints(in.Taints); err != nil {
+		return nil, err
+	}
 	creds, err := parseKubeconfig(in.Kubeconfig)
 	if err != nil {
 		return nil, err
@@ -295,7 +360,7 @@ func (s *ResourceGateway) RegisterCluster(ctx context.Context, in ClusterRegistr
 		key = newPublicID("idem")
 	}
 	route := "/api/v1/clusters"
-	fingerprint := requestFingerprint(actor, route, "register", in.Name, map[string]any{"labels": in.Labels, "credentials": creds.hash()})
+	fingerprint := requestFingerprint(actor, route, "register", in.Name, map[string]any{"labels": in.Labels, "taints": in.Taints, "credentials": creds.hash()})
 	var op model.Operation
 	if found, err := findIdempotent(s.db.WithContext(ctx), actor, key, fingerprint, &op); found || err != nil {
 		return &op, err
@@ -316,7 +381,7 @@ func (s *ResourceGateway) RegisterCluster(ctx context.Context, in ClusterRegistr
 	if err := s.probe(ctx, creds); err != nil {
 		return nil, err
 	}
-	desired, err := json.Marshal(dto.DesiredState{Cluster: &dto.ClusterDesired{APIServer: creds.APIServer, Labels: in.Labels}})
+	desired, err := json.Marshal(dto.DesiredState{Cluster: &dto.ClusterDesired{APIServer: creds.APIServer, Labels: in.Labels, Taints: in.Taints}})
 	if err != nil {
 		return nil, err
 	}
@@ -362,16 +427,30 @@ func (s *ResourceGateway) UpdateCluster(ctx context.Context, id string, in Clust
 	if err := validateClusterLabels(in.Labels); err != nil {
 		return nil, err
 	}
+	if err := validateClusterTaints(in.Taints); err != nil {
+		return nil, err
+	}
 	var record model.ResourceRecord
 	if err := resourceActive(s.db.WithContext(ctx)).Where("id = ? AND kind = ? AND sync_state <> ?", id, model.ResourceCluster, "deleting").First(&record).Error; err != nil {
 		return nil, err
 	}
-	if record.Source != ClusterSourceAPI {
-		return nil, ErrClusterNotRegistered
+	// The API owns the connection of clusters registered here; any other
+	// cluster takes labels and taints only.
+	registered := record.Source == ClusterSourceAPI
+	if in.Kubeconfig != "" && !registered {
+		return nil, ErrClusterCredentialsNotOwned
 	}
-	current, err := decodeClusterDesired(&record)
-	if err != nil {
-		return nil, err
+	var current dto.ClusterDesired
+	if registered || record.DesiredJSON != "" {
+		decoded, err := decodeClusterDesired(&record)
+		if err != nil {
+			return nil, err
+		}
+		current = decoded
+	}
+	action := "apply"
+	if !registered {
+		action = "configure"
 	}
 	var creds *clusterCredentials
 	credentialsHash := ""
@@ -386,12 +465,12 @@ func (s *ResourceGateway) UpdateCluster(ctx context.Context, id string, in Clust
 		key = newPublicID("idem")
 	}
 	route := "/api/v1/clusters/" + id
-	fingerprint := requestFingerprint(actor, route, "update", id, map[string]any{"labels": in.Labels, "credentials": credentialsHash})
+	fingerprint := requestFingerprint(actor, route, "update", id, map[string]any{"labels": in.Labels, "taints": in.Taints, "credentials": credentialsHash})
 	var op model.Operation
 	if found, err := findIdempotent(s.db.WithContext(ctx), actor, key, fingerprint, &op); found || err != nil {
 		return &op, err
 	}
-	next := dto.ClusterDesired{APIServer: current.APIServer, Labels: in.Labels}
+	next := dto.ClusterDesired{APIServer: current.APIServer, Labels: in.Labels, Taints: in.Taints}
 	var previous corev1.Secret
 	if creds != nil {
 		if err := s.probe(ctx, *creds); err != nil {
@@ -423,11 +502,11 @@ func (s *ResourceGateway) UpdateCluster(ctx context.Context, id string, in Clust
 		if result.RowsAffected != 1 {
 			return ErrConcurrentModification
 		}
-		op = model.Operation{ID: newPublicID("op"), IdempotencyKey: key, ActorID: actor.UserID, Route: route, Fingerprint: fingerprint, ResourceID: id, Action: "apply", State: "pending"}
+		op = model.Operation{ID: newPublicID("op"), IdempotencyKey: key, ActorID: actor.UserID, Route: route, Fingerprint: fingerprint, ResourceID: id, Action: action, State: "pending"}
 		if err := tx.Create(&op).Error; err != nil {
 			return err
 		}
-		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: op.ID, ResourceID: id, Action: "apply", DesiredRevision: record.DesiredRevision + 1, AvailableAt: time.Now()}).Error
+		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: op.ID, ResourceID: id, Action: action, DesiredRevision: record.DesiredRevision + 1, AvailableAt: time.Now()}).Error
 	})
 	if err != nil {
 		if creds != nil && previous.Name != "" {
@@ -475,15 +554,16 @@ func decodeClusterDesired(r *model.ResourceRecord) (dto.ClusterDesired, error) {
 }
 
 // projectCluster creates or updates the Hub-mode ManagedCluster of an
-// API-registered cluster. Fields owned elsewhere (addons, taints, status)
+// API-registered cluster, configures the labels and taints of any other
+// cluster, or deletes a cluster. Fields owned elsewhere (addons, status)
 // are preserved.
 func (s *ResourceGateway) projectCluster(ctx context.Context, r *model.ResourceRecord, action string) error {
 	secretKey := client.ObjectKey{Name: clusterCredentialsSecretName(r.EngineName), Namespace: s.namespace()}
-	if action == "delete" {
-		if err := client.IgnoreNotFound(s.k8s.Delete(ctx, &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: r.EngineName}})); err != nil {
-			return err
-		}
-		return client.IgnoreNotFound(s.k8s.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secretKey.Name, Namespace: secretKey.Namespace}}))
+	switch action {
+	case "delete":
+		return s.deleteCluster(ctx, r, secretKey)
+	case "configure":
+		return s.configureCluster(ctx, r)
 	}
 	desired, err := decodeClusterDesired(r)
 	if err != nil {
@@ -511,6 +591,7 @@ func (s *ResourceGateway) projectCluster(ctx context.Context, r *model.ResourceR
 	current.Spec.ConnectionMode = storagev1alpha1.ClusterConnectionModeHub
 	current.Spec.APIServer = desired.APIServer
 	current.Spec.SecretRef = &corev1.LocalObjectReference{Name: secretKey.Name}
+	current.Spec.Taints = engineTaints(desired.Taints)
 	if !exists {
 		return s.k8s.Create(ctx, &current)
 	}
@@ -518,6 +599,133 @@ func (s *ResourceGateway) projectCluster(ctx context.Context, r *model.ResourceR
 		return nil
 	}
 	return s.k8s.Update(ctx, &current)
+}
+
+// configureCluster applies the labels and taints set through the API to a
+// cluster the API did not register. Kumquat's reserved labels stay.
+func (s *ResourceGateway) configureCluster(ctx context.Context, r *model.ResourceRecord) error {
+	desired, err := decodeClusterDesired(r)
+	if err != nil {
+		return err
+	}
+	var current storagev1alpha1.ManagedCluster
+	if err := s.k8s.Get(ctx, client.ObjectKey{Name: r.EngineName}, &current); err != nil {
+		return err
+	}
+	before := current.DeepCopy()
+	labels := make(map[string]string, len(desired.Labels)+len(reservedClusterLabels))
+	for k, v := range current.Labels {
+		if reservedClusterLabels[k] {
+			labels[k] = v
+		}
+	}
+	for k, v := range desired.Labels {
+		labels[k] = v
+	}
+	current.Labels = labels
+	current.Spec.Taints = engineTaints(desired.Taints)
+	if reflect.DeepEqual(before.Labels, current.Labels) && reflect.DeepEqual(before.Spec.Taints, current.Spec.Taints) {
+		return nil
+	}
+	return s.k8s.Update(ctx, &current)
+}
+
+// deleteCluster starts the deletion of a cluster in Engine; Engine finishes
+// it once nothing depends on the cluster. The credentials of a cluster
+// registered here must outlive it, since workspaces clean up through them,
+// so the Secret is handed to the ManagedCluster as owner and collected after
+// it.
+func (s *ResourceGateway) deleteCluster(ctx context.Context, r *model.ResourceRecord, secretKey client.ObjectKey) error {
+	var current storagev1alpha1.ManagedCluster
+	if err := s.k8s.Get(ctx, client.ObjectKey{Name: r.EngineName}, &current); apierrors.IsNotFound(err) {
+		if r.Source == ClusterSourceAPI {
+			return s.deleteCredentials(ctx, r.EngineName)
+		}
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if r.Source == ClusterSourceAPI {
+		if err := s.ownCredentials(ctx, &current, secretKey); err != nil {
+			return err
+		}
+	}
+	return client.IgnoreNotFound(s.k8s.Delete(ctx, &current))
+}
+
+// deleteCredentials removes a registered cluster's credentials Secret.
+func (s *ResourceGateway) deleteCredentials(ctx context.Context, cluster string) error {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: clusterCredentialsSecretName(cluster), Namespace: s.namespace()}}
+	return client.IgnoreNotFound(s.k8s.Delete(ctx, secret))
+}
+
+// ownCredentials makes the ManagedCluster the owner of its credentials
+// Secret, so the Secret is garbage collected once the cluster is gone.
+func (s *ResourceGateway) ownCredentials(ctx context.Context, owner *storagev1alpha1.ManagedCluster, secretKey client.ObjectKey) error {
+	var secret corev1.Secret
+	if err := s.k8s.Get(ctx, secretKey, &secret); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	for _, ref := range secret.OwnerReferences {
+		if ref.UID == owner.UID {
+			return nil
+		}
+	}
+	secret.OwnerReferences = append(secret.OwnerReferences, metav1.OwnerReference{
+		APIVersion: storagev1alpha1.GroupVersion.String(),
+		Kind:       "ManagedCluster",
+		Name:       owner.Name,
+		UID:        owner.UID,
+	})
+	return s.k8s.Update(ctx, &secret)
+}
+
+// checkClusterDeletable applies the deletion rules before a delete is
+// accepted. A Hub cluster registered here goes once no application is placed
+// on it (its workspace namespaces are removed as it goes); one belonging to
+// the Engine installation is not deleted here. An Edge cluster goes once its
+// agent is stopped: it is no longer Ready, either Offline or never adopted.
+func (s *ResourceGateway) checkClusterDeletable(ctx context.Context, id string) error {
+	var record model.ResourceRecord
+	if err := resourceActive(s.db.WithContext(ctx)).Where("id = ? AND kind = ?", id, model.ResourceCluster).First(&record).Error; err != nil {
+		return err
+	}
+	if s.k8s == nil {
+		return errors.New("engine client unavailable")
+	}
+	var current storagev1alpha1.ManagedCluster
+	if err := s.k8s.Get(ctx, client.ObjectKey{Name: record.EngineName}, &current); apierrors.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if !current.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	if current.Spec.ConnectionMode == storagev1alpha1.ClusterConnectionModeEdge {
+		if current.Status.State == storagev1alpha1.ClusterReady {
+			return ErrClusterAgentRunning
+		}
+		return nil
+	}
+	if record.Source != ClusterSourceAPI {
+		return ErrClusterNotRegistered
+	}
+	var apps appsv1alpha1.ApplicationList
+	if err := s.k8s.List(ctx, &apps); err != nil {
+		return err
+	}
+	var placed []string
+	for i := range apps.Items {
+		if appsv1alpha1.UsesCluster(&apps.Items[i], record.EngineName) {
+			placed = append(placed, apps.Items[i].Namespace+"/"+apps.Items[i].Name)
+		}
+	}
+	if len(placed) > 0 {
+		sort.Strings(placed)
+		return fmt.Errorf("%w: %s", ErrClusterInUse, strings.Join(placed, ", "))
+	}
+	return nil
 }
 
 // clusterDrifted reports whether an API-registered cluster's Engine object no
@@ -545,7 +753,8 @@ func (s *ResourceGateway) clusterDrifted(ctx context.Context, r *model.ResourceR
 		current.Spec.APIServer != desired.APIServer ||
 		current.Spec.SecretRef == nil || current.Spec.SecretRef.Name != secret.Name ||
 		current.Annotations[constants.AnnotationCredentialsAppliedHash] != secret.Annotations[constants.AnnotationCredentialsAppliedHash] ||
-		!reflect.DeepEqual(current.Labels, clusterLabels(desired)), nil
+		!reflect.DeepEqual(current.Labels, clusterLabels(desired)) ||
+		!reflect.DeepEqual(current.Spec.Taints, engineTaints(desired.Taints)), nil
 }
 
 // clusterSource classifies a cluster found in Engine without an API record.
@@ -555,6 +764,8 @@ func (s *ResourceGateway) clusterDrifted(ctx context.Context, r *model.ResourceR
 // as discovered until adopted.
 func clusterLifecycle(c *storagev1alpha1.ManagedCluster) string {
 	switch {
+	case !c.DeletionTimestamp.IsZero():
+		return "deleting"
 	case !c.IsAdopted():
 		return "discovered"
 	case c.Spec.ConnectionMode == storagev1alpha1.ClusterConnectionModeEdge:

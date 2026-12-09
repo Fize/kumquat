@@ -9,8 +9,10 @@ import (
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	workspacev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/workspace/v1alpha1"
+	"github.com/fize/kumquat/engine/pkg/constants"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -278,5 +280,12 @@ func clusterObserved(in storagev1alpha1.ManagedCluster) dto.ClusterObserved {
 	if mode == storagev1alpha1.ClusterConnectionModeEdge && in.Status.APIServerURL != "" {
 		apiServer = in.Status.APIServerURL
 	}
-	return dto.ClusterObserved{ConnectionMode: string(mode), State: string(in.Status.State), APIServer: apiServer, Labels: labels, KubernetesVersion: in.Status.KubernetesVersion, AgentVersion: in.Status.AgentVersion, LastKeepAliveTime: keepalive}
+	observed := dto.ClusterObserved{ConnectionMode: string(mode), State: string(in.Status.State), APIServer: apiServer, Labels: labels, KubernetesVersion: in.Status.KubernetesVersion, AgentVersion: in.Status.AgentVersion, LastKeepAliveTime: keepalive, Taints: apiTaints(in.Spec.Taints)}
+	if !in.DeletionTimestamp.IsZero() {
+		observed.Deleting = true
+		if cond := meta.FindStatusCondition(in.Status.Conditions, constants.ConditionDeletionBlocked); cond != nil && cond.Status == metav1.ConditionTrue {
+			observed.DeletionBlocked = cond.Message
+		}
+	}
+	return observed
 }

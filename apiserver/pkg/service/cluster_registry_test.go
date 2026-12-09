@@ -6,10 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/fize/kumquat/apiserver/pkg/dto"
 	"github.com/fize/kumquat/apiserver/pkg/model"
+	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	"github.com/fize/kumquat/engine/pkg/constants"
 	enginelabels "github.com/fize/kumquat/engine/pkg/util/labels"
@@ -100,6 +103,7 @@ func newClusterRegistryFixture(t *testing.T, objects ...client.Object) *clusterR
 	t.Helper()
 	scheme := runtime.NewScheme()
 	requireNoError(t, storagev1alpha1.AddToScheme(scheme))
+	requireNoError(t, appsv1alpha1.AddToScheme(scheme))
 	requireNoError(t, corev1.AddToScheme(scheme))
 	f := &clusterRegistryFixture{k8s: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()}
 	f.gateway = NewResourceGateway(resourceDB(t), f.k8s)
@@ -264,38 +268,177 @@ func TestUpdateClusterRotatesCredentialsAndPreservesEngineOwnedFields(t *testing
 	}
 }
 
-func TestOnlyAPIRegisteredClustersCanBeUpdatedOrUnregistered(t *testing.T) {
-	agent := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "edge-1", Labels: map[string]string{constants.LabelRegistrationSource: constants.RegistrationSourceAgent}}, Spec: storagev1alpha1.ManagedClusterSpec{ConnectionMode: storagev1alpha1.ClusterConnectionModeEdge}}
-	f := newClusterRegistryFixture(t, agent)
+func agentEdge(name string, adopted bool, state storagev1alpha1.ClusterState) *storagev1alpha1.ManagedCluster {
+	return &storagev1alpha1.ManagedCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{constants.LabelRegistrationSource: constants.RegistrationSourceAgent, "old": "x"}},
+		Spec:       storagev1alpha1.ManagedClusterSpec{ConnectionMode: storagev1alpha1.ClusterConnectionModeEdge, Adopted: adopted},
+		Status:     storagev1alpha1.ManagedClusterStatus{State: state},
+	}
+}
+
+func (f *clusterRegistryFixture) record(t *testing.T, name string) model.ResourceRecord {
+	t.Helper()
+	var r model.ResourceRecord
+	requireNoError(t, f.gateway.db.Where("engine_name = ? AND archived_at IS NULL", name).First(&r).Error)
+	return r
+}
+
+// Labels and taints are managed through the API for every cluster; only a
+// cluster registered here takes a kubeconfig. Kumquat's reserved labels stay.
+func TestUpdateClusterConfiguresLabelsAndTaintsOfAnyCluster(t *testing.T) {
+	f := newClusterRegistryFixture(t, agentEdge("edge-1", true, storagev1alpha1.ClusterReady))
 	ctx := context.Background()
 	requireNoError(t, f.gateway.DiscoverClusters(ctx))
-	var edge model.ResourceRecord
-	requireNoError(t, f.gateway.db.Where("engine_name = ?", "edge-1").First(&edge).Error)
-	if _, err := f.gateway.UpdateCluster(ctx, edge.ID, ClusterUpdate{Labels: map[string]string{"a": "b"}}, ""); !errors.Is(err, ErrClusterNotRegistered) {
-		t.Fatalf("update agent cluster error = %v", err)
-	}
-	if _, err := f.gateway.Delete(ctx, edge.ID, model.ResourceCluster, ""); !errors.Is(err, ErrClusterNotRegistered) {
-		t.Fatalf("delete agent cluster error = %v", err)
-	}
+	edge := f.record(t, "edge-1")
 
+	if _, err := f.gateway.UpdateCluster(ctx, edge.ID, ClusterUpdate{Kubeconfig: testKubeconfig(t, "https://edge:6443", "t")}, ""); !errors.Is(err, ErrClusterCredentialsNotOwned) {
+		t.Fatalf("kubeconfig for an agent cluster: %v", err)
+	}
+	if _, err := f.gateway.UpdateCluster(ctx, edge.ID, ClusterUpdate{Taints: []dto.Taint{{Key: "gpu", Effect: "Sometimes"}}}, ""); err == nil || !strings.Contains(err.Error(), "effect") {
+		t.Fatalf("invalid taint effect: %v", err)
+	}
+	op, err := f.gateway.UpdateCluster(ctx, edge.ID, ClusterUpdate{
+		Labels: map[string]string{"zone": "a"},
+		Taints: []dto.Taint{{Key: "dedicated", Value: "gpu", Effect: "NoSchedule"}},
+	}, "")
+	requireNoError(t, err)
+	if op.Action != "configure" {
+		t.Fatalf("operation action = %q, want configure", op.Action)
+	}
+	requireNoError(t, f.gateway.ReconcileOne(ctx))
+
+	mc := f.managedCluster(t, "edge-1")
+	want := map[string]string{constants.LabelRegistrationSource: constants.RegistrationSourceAgent, "zone": "a"}
+	if !reflect.DeepEqual(mc.Labels, want) {
+		t.Fatalf("labels = %v, want %v", mc.Labels, want)
+	}
+	if len(mc.Spec.Taints) != 1 || mc.Spec.Taints[0] != (corev1.Taint{Key: "dedicated", Value: "gpu", Effect: corev1.TaintEffectNoSchedule}) {
+		t.Fatalf("taints = %+v", mc.Spec.Taints)
+	}
+	if !mc.Spec.Adopted || mc.Spec.ConnectionMode != storagev1alpha1.ClusterConnectionModeEdge {
+		t.Fatalf("configuring must leave the rest of the spec alone: %+v", mc.Spec)
+	}
+	var stored model.Operation
+	requireNoError(t, f.gateway.db.First(&stored, "id = ?", op.ID).Error)
+	if stored.State != "succeeded" {
+		t.Fatalf("configure operation = %+v", stored)
+	}
+}
+
+// A registered cluster's taints are projected and kept from drifting.
+func TestRegisteredClusterTaintsAreProjected(t *testing.T) {
+	f := newClusterRegistryFixture(t)
+	ctx := context.Background()
+	_, err := f.gateway.RegisterCluster(ctx, ClusterRegistration{Name: "remote", Kubeconfig: testKubeconfig(t, "https://remote:6443", "t"), Taints: []dto.Taint{{Key: "maintenance", Effect: "NoExecute"}}}, "")
+	requireNoError(t, err)
+	requireNoError(t, f.gateway.ReconcileOne(ctx))
+	mc := f.managedCluster(t, "remote")
+	if len(mc.Spec.Taints) != 1 || mc.Spec.Taints[0].Effect != corev1.TaintEffectNoExecute {
+		t.Fatalf("taints = %+v", mc.Spec.Taints)
+	}
+	record := f.record(t, "remote")
+	drifted, err := f.gateway.clusterDrifted(ctx, &record)
+	requireNoError(t, err)
+	if drifted {
+		t.Fatal("a freshly projected cluster must not drift")
+	}
+	mc.Spec.Taints = nil
+	requireNoError(t, f.k8s.Update(ctx, &mc))
+	drifted, err = f.gateway.clusterDrifted(ctx, &record)
+	requireNoError(t, err)
+	if !drifted {
+		t.Fatal("removing the taints out of band is drift")
+	}
+}
+
+// An Edge cluster is deleted only once its agent is stopped (not Ready); a
+// cluster of the Engine installation is not deleted here.
+func TestEdgeClusterDeletionRequiresAStoppedAgent(t *testing.T) {
+	hub := &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "hub"}, Spec: storagev1alpha1.ManagedClusterSpec{ConnectionMode: storagev1alpha1.ClusterConnectionModeHub, APIServer: storagev1alpha1.LocalAPIServer}}
+	f := newClusterRegistryFixture(t, agentEdge("running", true, storagev1alpha1.ClusterReady), agentEdge("stopped", true, storagev1alpha1.ClusterOffline), agentEdge("new", false, storagev1alpha1.ClusterPending), hub)
+	ctx := context.Background()
+	requireNoError(t, f.gateway.DiscoverClusters(ctx))
+
+	if _, err := f.gateway.Delete(ctx, f.record(t, "running").ID, model.ResourceCluster, ""); !errors.Is(err, ErrClusterAgentRunning) {
+		t.Fatalf("delete a Ready edge cluster: %v", err)
+	}
+	if _, err := f.gateway.Delete(ctx, f.record(t, "hub").ID, model.ResourceCluster, ""); !errors.Is(err, ErrClusterNotRegistered) {
+		t.Fatalf("delete the Engine host cluster: %v", err)
+	}
+	for _, name := range []string{"stopped", "new"} {
+		id := f.record(t, name).ID
+		if _, err := f.gateway.Delete(ctx, id, model.ResourceCluster, ""); err != nil {
+			t.Fatalf("delete %s: %v", name, err)
+		}
+		requireNoError(t, f.gateway.ReconcileOne(ctx))
+		if err := f.k8s.Get(ctx, client.ObjectKey{Name: name}, &storagev1alpha1.ManagedCluster{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("%s not deleted in Engine: %v", name, err)
+		}
+	}
+	requireNoError(t, f.gateway.DiscoverClusters(ctx))
+	var active int64
+	requireNoError(t, f.gateway.db.Model(&model.ResourceRecord{}).Where("engine_name IN ? AND archived_at IS NULL", []string{"stopped", "new"}).Count(&active).Error)
+	if active != 0 {
+		t.Fatalf("deleted clusters must be archived, %d still active", active)
+	}
+}
+
+// A Hub cluster registered here is deleted only once no application is
+// placed on it. Its record stays, marked deleting, while Engine finishes the
+// deletion; the credentials outlive the cluster and go with it.
+func TestRegisteredClusterDeletionWaitsForApplicationsAndEngine(t *testing.T) {
+	app := &appsv1alpha1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team"},
+		Status:     appsv1alpha1.ApplicationStatus{Placement: appsv1alpha1.PlacementStatus{Topology: []appsv1alpha1.ClusterTopology{{Name: "remote", Replicas: 1}}}},
+	}
+	f := newClusterRegistryFixture(t, app)
+	ctx := context.Background()
 	op, err := f.gateway.RegisterCluster(ctx, ClusterRegistration{Name: "remote", Kubeconfig: testKubeconfig(t, "https://remote:6443", "t")}, "")
 	requireNoError(t, err)
 	requireNoError(t, f.gateway.ReconcileOne(ctx))
-	_, err = f.gateway.Delete(ctx, op.ResourceID, model.ResourceCluster, "")
+	id := op.ResourceID
+
+	if _, err := f.gateway.Delete(ctx, id, model.ResourceCluster, ""); !errors.Is(err, ErrClusterInUse) || !strings.Contains(err.Error(), "team/web") {
+		t.Fatalf("delete a cluster hosting applications: %v", err)
+	}
+	requireNoError(t, f.k8s.Delete(ctx, app))
+
+	// Engine holds the deletion (here: a finalizer) until workspaces leave.
+	mc := f.managedCluster(t, "remote")
+	mc.Finalizers = []string{constants.ClusterProtectionFinalizer}
+	requireNoError(t, f.k8s.Update(ctx, &mc))
+	_, err = f.gateway.Delete(ctx, id, model.ResourceCluster, "")
 	requireNoError(t, err)
 	requireNoError(t, f.gateway.ReconcileOne(ctx))
-	var mc storagev1alpha1.ManagedCluster
-	if err := f.k8s.Get(ctx, client.ObjectKey{Name: "remote"}, &mc); !apierrors.IsNotFound(err) {
-		t.Fatalf("managed cluster not removed: %v", err)
+
+	secret := f.secret(t, "remote")
+	if len(secret.OwnerReferences) != 1 || secret.OwnerReferences[0].Name != "remote" {
+		t.Fatalf("credentials must be owned by the cluster: %+v", secret.OwnerReferences)
 	}
-	var s corev1.Secret
-	if err := f.k8s.Get(ctx, client.ObjectKey{Name: clusterCredentialsSecretName("remote"), Namespace: constants.DefaultNamespace}, &s); !apierrors.IsNotFound(err) {
-		t.Fatalf("credentials not removed: %v", err)
+	requireNoError(t, f.gateway.DiscoverClusters(ctx))
+	var records []model.ResourceRecord
+	requireNoError(t, f.gateway.db.Where("engine_name = ? AND archived_at IS NULL", "remote").Find(&records).Error)
+	if len(records) != 1 || records[0].ID != id || records[0].State != "deleting" {
+		t.Fatalf("a deleting cluster keeps its one record: %+v", records)
 	}
-	var record model.ResourceRecord
-	requireNoError(t, f.gateway.db.First(&record, "id = ?", op.ResourceID).Error)
-	if record.State != "archived" || record.ArchivedAt == nil {
-		t.Fatalf("unregistered record = %+v", record)
+	view, err := f.gateway.Get(ctx, id, model.ResourceCluster)
+	requireNoError(t, err)
+	if view.Observed.Cluster == nil || !view.Observed.Cluster.Deleting {
+		t.Fatalf("observed state must show the deletion: %+v", view.Observed.Cluster)
+	}
+
+	// Engine releases it.
+	mc = f.managedCluster(t, "remote")
+	mc.Finalizers = nil
+	requireNoError(t, f.k8s.Update(ctx, &mc))
+	requireNoError(t, f.gateway.DiscoverClusters(ctx))
+	var archived model.ResourceRecord
+	requireNoError(t, f.gateway.db.First(&archived, "id = ?", id).Error)
+	if archived.State != "archived" || archived.ArchivedAt == nil {
+		t.Fatalf("record after the cluster is gone = %+v", archived)
+	}
+	if err := f.k8s.Get(ctx, client.ObjectKey{Name: clusterCredentialsSecretName("remote"), Namespace: constants.DefaultNamespace}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("credentials must go with the cluster: %v", err)
 	}
 	// The name is free again.
 	_, err = f.gateway.RegisterCluster(ctx, ClusterRegistration{Name: "remote", Kubeconfig: testKubeconfig(t, "https://remote:6443", "t")}, "")

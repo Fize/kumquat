@@ -15,8 +15,11 @@ info:
     Clusters created in Engine outside both paths, such as the Engine host cluster, have source
     engine. Hub clusters (api, and engine ones such as the host cluster) are managed from
     creation. Edge clusters registered by their agent are discovered and stay Pending in Engine,
-    without heartbeats or scheduling, until adopted with POST /clusters/{id}/adopt. Only api
-    clusters can be updated or unregistered through this API.
+    without heartbeats or scheduling, until adopted with POST /clusters/{id}/adopt. Labels and
+    taints of every cluster are managed here; only api clusters take a kubeconfig. Deleting a
+    cluster is checked before it is accepted: a Hub cluster registered here must host no
+    applications, an Edge cluster must have its agent stopped (no longer Ready), and the Engine
+    host cluster is not deleted here.
 servers:
   - url: /api/v1
 security:
@@ -173,13 +176,27 @@ paths:
     get: {operationId: getCluster, responses: {'200': {$ref: '#/components/responses/Resource'}, '404': {$ref: '#/components/responses/Error'}}}
     put:
       operationId: updateCluster
-      description: Replaces the labels of an API-registered cluster; a kubeconfig, when given, rotates its endpoint and credentials after the same verification as registration. 409 for agent and engine clusters.
+      description: >-
+        Replaces the labels and taints of any cluster (Kumquat's reserved labels are kept). Labels
+        are what workspaces select clusters by; taints keep applications off a cluster unless they
+        tolerate them. For an API-registered cluster a kubeconfig, when given, rotates its endpoint
+        and credentials after the same verification as registration; a kubeconfig for any other
+        cluster is 409. Changes to api clusters run as an apply operation, to other clusters as a
+        configure operation.
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {$ref: '#/components/requestBodies/ClusterUpdate'}
       responses: {'202': {$ref: '#/components/responses/Accepted'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
     delete:
-      operationId: unregisterCluster
-      description: Removes an API-registered cluster and its stored credentials from Engine. 409 for agent and engine clusters, which are removed where they were registered.
+      operationId: deleteCluster
+      description: >-
+        Deletes a cluster from Engine. A Hub cluster registered here is accepted once no
+        application is placed on it (409 names the ones that are); Engine then removes the
+        workspace namespaces from it and the cluster goes with its stored credentials. An Edge
+        cluster is accepted once its agent is stopped, i.e. the cluster is no longer Ready (Offline
+        after its heartbeat timed out, or never adopted); its bootstrap token is revoked so the
+        agent cannot return. The Engine host cluster is 409. Until Engine releases the cluster the
+        record stays with state deleting, and observed.cluster.deletionBlocked says what it waits
+        for.
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       responses: {'202': {$ref: '#/components/responses/Accepted'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
   /clusters/{id}/adopt:
@@ -279,19 +296,21 @@ components:
     WorkspaceClusterError: {type: object, additionalProperties: false, required: [name, message, lastTransitionTime], properties: {name: {type: string}, message: {type: string}, lastTransitionTime: {type: string, format: date-time}}}
     WorkspaceObserved: {type: object, additionalProperties: false, required: [ready], properties: {ready: {type: boolean}, appliedClusters: {type: array, items: {type: string}}, failedClusters: {type: array, items: {$ref: '#/components/schemas/WorkspaceClusterError'}}}}
     ClusterLabels: {type: object, additionalProperties: {type: string}, description: 'Kubernetes label syntax. Matched by workspace clusterMatchLabels / clusterSelector. kumquat.io/registration-source and app.kubernetes.io/managed-by are reserved.'}
-    ClusterRegistration: {type: object, additionalProperties: false, required: [name, kubeconfig], properties: {name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}, kubeconfig: {type: string, writeOnly: true, description: 'Kubeconfig whose current context embeds certificate-authority-data and a token or client-certificate-data/client-key-data. File references, exec/auth-provider plugins, basic auth and insecure-skip-tls-verify are rejected.'}, labels: {$ref: '#/components/schemas/ClusterLabels'}}}
-    ClusterUpdate: {type: object, additionalProperties: false, required: [labels], properties: {kubeconfig: {type: string, writeOnly: true, description: 'Optional; rotates endpoint and credentials.'}, labels: {$ref: '#/components/schemas/ClusterLabels'}}}
-    ClusterDesired: {type: object, additionalProperties: false, required: [apiServer], properties: {apiServer: {type: string}, labels: {$ref: '#/components/schemas/ClusterLabels'}}}
+    ClusterRegistration: {type: object, additionalProperties: false, required: [name, kubeconfig], properties: {name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}, kubeconfig: {type: string, writeOnly: true, description: 'Kubeconfig whose current context embeds certificate-authority-data and a token or client-certificate-data/client-key-data. File references, exec/auth-provider plugins, basic auth and insecure-skip-tls-verify are rejected.'}, labels: {$ref: '#/components/schemas/ClusterLabels'}, taints: {$ref: '#/components/schemas/ClusterTaints'}}}
+    ClusterUpdate: {type: object, additionalProperties: false, required: [labels], properties: {kubeconfig: {type: string, writeOnly: true, description: 'Optional, API-registered clusters only; rotates endpoint and credentials.'}, labels: {$ref: '#/components/schemas/ClusterLabels'}, taints: {$ref: '#/components/schemas/ClusterTaints'}}}
+    ClusterDesired: {type: object, additionalProperties: false, properties: {apiServer: {type: string, description: 'Set for API-registered clusters.'}, labels: {$ref: '#/components/schemas/ClusterLabels'}, taints: {$ref: '#/components/schemas/ClusterTaints'}}}
+    Taint: {type: object, additionalProperties: false, required: [key, effect], properties: {key: {type: string}, value: {type: string}, effect: {type: string, enum: [NoSchedule, PreferNoSchedule, NoExecute]}}}
+    ClusterTaints: {type: array, items: {$ref: '#/components/schemas/Taint'}, description: 'Keep applications off the cluster unless they tolerate the taint (clusterTolerations). The full set; omitted means none.'}
     ClusterDesiredState: {type: object, additionalProperties: false, required: [cluster], properties: {cluster: {$ref: '#/components/schemas/ClusterDesired'}}}
-    ClusterObserved: {type: object, additionalProperties: false, required: [connectionMode, state], properties: {connectionMode: {type: string, enum: [Hub, Edge], description: 'Hub: Engine dials the cluster. Edge: the cluster agent dials Engine.'}, state: {type: string}, apiServer: {type: string, description: 'Endpoint Engine reaches the cluster at; in-cluster:// is the Engine host cluster.'}, labels: {type: object, additionalProperties: {type: string}, description: 'Cluster labels matched by workspace clusterMatchLabels / clusterSelector.'}, kubernetesVersion: {type: string}, agentVersion: {type: string}, lastKeepAliveTime: {type: string, format: date-time, nullable: true}}}
+    ClusterObserved: {type: object, additionalProperties: false, required: [connectionMode, state], properties: {connectionMode: {type: string, enum: [Hub, Edge], description: 'Hub: Engine dials the cluster. Edge: the cluster agent dials Engine.'}, state: {type: string}, apiServer: {type: string, description: 'Endpoint Engine reaches the cluster at; in-cluster:// is the Engine host cluster.'}, labels: {type: object, additionalProperties: {type: string}, description: 'Cluster labels matched by workspace clusterMatchLabels / clusterSelector.'}, kubernetesVersion: {type: string}, agentVersion: {type: string}, lastKeepAliveTime: {type: string, format: date-time, nullable: true}, taints: {$ref: '#/components/schemas/ClusterTaints'}, deleting: {type: boolean, description: 'The cluster is being deleted.'}, deletionBlocked: {type: string, description: 'What the deletion still waits for: applications placed on a Hub cluster, workspace namespaces, or a running Edge agent.'}}}
     ObservedState: {type: object, additionalProperties: false, properties: {application: {$ref: '#/components/schemas/ApplicationObserved'}, workspace: {$ref: '#/components/schemas/WorkspaceObserved'}, cluster: {$ref: '#/components/schemas/ClusterObserved'}}}
     EmptyDesiredState: {type: object, additionalProperties: false, maxProperties: 0}
-    ResourceBase: {type: object, required: [id, kind, name, observed, syncState, source], properties: {id: {$ref: '#/components/schemas/PublicID'}, kind: {type: string, enum: [workspace, application, cluster]}, name: {type: string}, parentId: {$ref: '#/components/schemas/PublicID'}, projectId: {$ref: '#/components/schemas/PublicID'}, moduleId: {$ref: '#/components/schemas/PublicID'}, observed: {$ref: '#/components/schemas/ObservedState'}, observedAt: {type: string, format: date-time}, syncState: {type: string, enum: [pending, retrying, synced, failed, deleting, stale]}, source: {type: string, enum: [api, agent, engine]}, state: {type: string, enum: [discovered, adopting, adopted, archived, unassigned]}}}
+    ResourceBase: {type: object, required: [id, kind, name, observed, syncState, source], properties: {id: {$ref: '#/components/schemas/PublicID'}, kind: {type: string, enum: [workspace, application, cluster]}, name: {type: string}, parentId: {$ref: '#/components/schemas/PublicID'}, projectId: {$ref: '#/components/schemas/PublicID'}, moduleId: {$ref: '#/components/schemas/PublicID'}, observed: {$ref: '#/components/schemas/ObservedState'}, observedAt: {type: string, format: date-time}, syncState: {type: string, enum: [pending, retrying, synced, failed, deleting, stale]}, source: {type: string, enum: [api, agent, engine]}, state: {type: string, enum: [discovered, adopting, adopted, deleting, archived, unassigned]}}}
     WorkspaceResource: {allOf: [{$ref: '#/components/schemas/ResourceBase'}, {type: object, required: [desired], properties: {kind: {type: string, enum: [workspace]}, desired: {$ref: '#/components/schemas/WorkspaceDesiredState'}}}]}
     ApplicationResource: {allOf: [{$ref: '#/components/schemas/ResourceBase'}, {type: object, required: [desired], properties: {kind: {type: string, enum: [application]}, desired: {$ref: '#/components/schemas/ApplicationDesiredState'}}}]}
-    ClusterResource: {allOf: [{$ref: '#/components/schemas/ResourceBase'}, {type: object, required: [desired], properties: {kind: {type: string, enum: [cluster]}, desired: {description: 'ClusterDesiredState for source api; empty for discovered agent and engine clusters.', oneOf: [{$ref: '#/components/schemas/ClusterDesiredState'}, {$ref: '#/components/schemas/EmptyDesiredState'}]}}}]}
+    ClusterResource: {allOf: [{$ref: '#/components/schemas/ResourceBase'}, {type: object, required: [desired], properties: {kind: {type: string, enum: [cluster]}, desired: {description: 'ClusterDesiredState for source api, and for agent and engine clusters once labels or taints were set here; empty otherwise.', oneOf: [{$ref: '#/components/schemas/ClusterDesiredState'}, {$ref: '#/components/schemas/EmptyDesiredState'}]}}}]}
     Resource: {oneOf: [{$ref: '#/components/schemas/WorkspaceResource'}, {$ref: '#/components/schemas/ApplicationResource'}, {$ref: '#/components/schemas/ClusterResource'}], discriminator: {propertyName: kind}}
-    Operation: {type: object, additionalProperties: false, required: [id, resourceId, action, state, createdAt, updatedAt], properties: {id: {$ref: '#/components/schemas/PublicID'}, resourceId: {$ref: '#/components/schemas/PublicID'}, action: {type: string, enum: [apply, delete, adopt, adopt-existing]}, state: {type: string, enum: [pending, retrying, succeeded, failed]}, error: {type: string}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}}}
+    Operation: {type: object, additionalProperties: false, required: [id, resourceId, action, state, createdAt, updatedAt], properties: {id: {$ref: '#/components/schemas/PublicID'}, resourceId: {$ref: '#/components/schemas/PublicID'}, action: {type: string, enum: [apply, configure, delete, adopt, adopt-existing]}, state: {type: string, enum: [pending, retrying, succeeded, failed]}, error: {type: string}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}}}
     ErrorEnvelope: {type: object, additionalProperties: false, required: [code, message], properties: {code: {type: integer}, message: {type: string}}}
     RoleDTO: {type: object, additionalProperties: false, required: [id, name, createdAt, updatedAt], properties: {id: {$ref: '#/components/schemas/PublicID'}, name: {type: string}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}}}
     ModuleDTO: {type: object, additionalProperties: false, required: [id, name, level, sort, path, createdAt, updatedAt], properties: {id: {$ref: '#/components/schemas/PublicID'}, name: {type: string}, parentId: {$ref: '#/components/schemas/PublicID'}, level: {type: integer}, sort: {type: integer}, path: {type: string}, children: {type: array, items: {$ref: '#/components/schemas/ModuleDTO'}}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}}}
