@@ -28,7 +28,9 @@ Supported resources:
   - workspaces
   - applications
   - users
-  - clusters (register, update and unregister kubeconfig-registered clusters)
+  - clusters: a cluster registered with a kubeconfig once no application is
+    placed on it; an Edge cluster once its agent is stopped (no longer
+    Ready). The Engine host cluster is not deleted here.
 
 Examples:
   kumctl delete module mod_123

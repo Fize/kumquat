@@ -30,7 +30,7 @@ var resourceColumns = map[string][]tableColumn{
 	},
 	"clusters": {
 		{"NAME", "name"}, {"ID", "id"}, {"MODE", "observed.cluster.connectionMode"}, {"SOURCE", "source"},
-		{"STATE", "observed.cluster.state"}, {"VERSION", "observed.cluster.kubernetesVersion"}, {"SYNC", "syncState"},
+		{"STATE", "observed.cluster.state"}, {"LIFECYCLE", "state"}, {"VERSION", "observed.cluster.kubernetesVersion"}, {"SYNC", "syncState"},
 	},
 	"modules":     {{"NAME", "name"}, {"ID", "id"}, {"LEVEL", "level"}, {"PATH", "path"}},
 	"projects":    {{"NAME", "name"}, {"ID", "id"}, {"MODULE", "moduleId"}},

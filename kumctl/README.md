@@ -90,7 +90,14 @@ kumctl delete application app_123
 
 通过 kubeconfig 注册的集群，以及 Engine 宿主集群这类在 Engine 里直接声明的 Hub 集群（来源 `engine`），由管理员提供凭证、Engine 主动连接，创建即为已纳管状态。
 
-只有 `api` 来源的集群可以通过 API 更新或注销；Agent 集群要在成员集群侧卸载 Agent。
+所有集群都可以通过 API 修改标签和污点：工作空间按标签选集群，污点让不容忍它的应用不会被调度上去。只有 `api` 来源的集群可以带 kubeconfig 轮换凭证。
+
+删除集群前会先检查：
+- 通过 kubeconfig 注册的集群：上面不能还有应用（409 会列出它们）。接受后 Engine 先清理各工作空间在它上面创建的命名空间，再连同凭证一起删除。
+- Edge 集群：先在成员集群侧停掉 Agent，等心跳超时变为 Offline（未纳管的集群本来就不是 Ready）后才能删除；删除时吊销它的 bootstrap token，Agent 无法再接入。
+- Engine 宿主集群不能通过 API 删除。
+
+删除被接受后，记录保留在 `deleting` 状态，直到 Engine 真正释放该集群；`observed.cluster.deletionBlocked` 说明还在等什么。
 
 ```bash
 # 注册
@@ -98,10 +105,11 @@ jq -n --arg kc "$(cat prod-east.kubeconfig)" \
   '{name: "prod-east", kubeconfig: $kc, labels: {region: "east"}}' > cluster.json
 kumctl create clusters -f cluster.json --wait
 
-# 替换标签；带上 kubeconfig 则同时轮换端点和凭证
-kumctl update cluster cluster_123 -f cluster-update.json   # {"labels": {...}, "kubeconfig": "..."}
+# 替换标签和污点（任意集群）；带上 kubeconfig 则同时轮换端点和凭证（仅 api 集群）
+kumctl update cluster cluster_123 -f cluster-update.json
+# {"labels": {"zone": "a"}, "taints": [{"key": "dedicated", "value": "gpu", "effect": "NoSchedule"}], "kubeconfig": "..."}
 
-# 注销
+# 删除
 kumctl delete cluster cluster_123
 ```
 

@@ -44,8 +44,8 @@ func TestResourceTableCommands(t *testing.T) {
 		{"addon alias", []string{"get", "cluster-addons", "hub"}, `{"addons":[{"name":"mcs-lighthouse"}]}`, "NAME ENABLED STATE"},
 		{"operation list", []string{"get", "operations", "--resource-id", "workspace_1"}, `{"list":[{"id":"op_1","state":"running","action":"create","resourceId":"workspace_1"}],"total":1}`, "ID STATE ACTION RESOURCE"},
 		{"operation", []string{"get", "op", "op_1"}, `{"id":"op_1","state":"succeeded"}`, "ID STATE ACTION RESOURCE"},
-		{"cluster named addons", []string{"get", "cluster", "addons"}, `{"id":"cluster_1","name":"addons","observed":{"cluster":{"state":"Online"}}}`, "NAME ID MODE SOURCE STATE VERSION SYNC"},
-		{"cluster named permissions", []string{"get", "cluster", "permissions"}, `{"id":"cluster_1","name":"permissions","observed":{"cluster":{"state":"Online"}}}`, "NAME ID MODE SOURCE STATE VERSION SYNC"},
+		{"cluster named addons", []string{"get", "cluster", "addons"}, `{"id":"cluster_1","name":"addons","observed":{"cluster":{"state":"Online"}}}`, "NAME ID MODE SOURCE STATE LIFECYCLE VERSION SYNC"},
+		{"cluster named permissions", []string{"get", "cluster", "permissions"}, `{"id":"cluster_1","name":"permissions","observed":{"cluster":{"state":"Online"}}}`, "NAME ID MODE SOURCE STATE LIFECYCLE VERSION SYNC"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -55,14 +55,29 @@ Engine such as the Engine host cluster (source `engine`), are connected by
 Engine with credentials an administrator supplied and are managed from
 creation.
 
-Only `api` clusters can be updated or unregistered through the API; remove an
-agent cluster by uninstalling its agent.
+Labels and taints of every cluster are managed through the API: workspaces
+select clusters by label, and a taint keeps applications that do not tolerate
+it off the cluster. Only `api` clusters take a kubeconfig to rotate their
+credentials.
+
+Deleting a cluster is checked first:
+- A cluster registered with a kubeconfig must host no applications (409 lists
+  them). Engine then removes the workspace namespaces from it and deletes it
+  with its credentials.
+- An Edge cluster needs its agent stopped: it can be deleted once it is no
+  longer Ready (Offline after its heartbeat timed out, or never adopted). Its
+  bootstrap token is revoked, so the agent cannot return.
+- The Engine host cluster is not deleted through the API.
+
+An accepted deletion keeps the record in state `deleting` until Engine
+releases the cluster; `observed.cluster.deletionBlocked` says what it waits for.
 
 ```bash
 jq -n --arg kc "$(cat prod-east.kubeconfig)" \
   '{name: "prod-east", kubeconfig: $kc, labels: {region: "east"}}' > cluster.json
 kumctl --file cluster.json --wait create clusters
-kumctl --file cluster-update.json update cluster cluster_123   # {"labels": {...}, "kubeconfig": "..."} (kubeconfig optional)
+kumctl --file cluster-update.json update cluster cluster_123
+# {"labels": {"zone": "a"}, "taints": [{"key": "dedicated", "value": "gpu", "effect": "NoSchedule"}], "kubeconfig": "..."} (kubeconfig: api clusters only)
 kumctl delete cluster cluster_123
 ```
 

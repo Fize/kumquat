@@ -29,11 +29,13 @@ Supported resources:
   - workspaces
   - applications
   - users
-  - clusters (register, update and unregister kubeconfig-registered clusters)
+  - clusters (labels and taints of any cluster; a kubeconfig rotates the
+    credentials of a cluster registered with one)
   - cluster addons
 
 Examples:
   kumctl update module mod_123 -f module.json
+  kumctl update cluster cluster_123 -f cluster.json   # {"labels":{...},"taints":[{"key","value","effect"}]}
   kumctl update cluster kube-hub addons -f addons.json
   kumctl update cluster-addons kube-hub -f addons.json`,
 		Args: cobra.RangeArgs(2, 3),

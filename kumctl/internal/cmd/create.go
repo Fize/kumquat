@@ -30,12 +30,12 @@ Supported resources:
   - workspaces
   - applications
   - users
-  - clusters (register, update and unregister kubeconfig-registered clusters)
+  - clusters (register a remote cluster with its kubeconfig)
 
 Examples:
   kumctl create modules -f module.json
   kumctl create -f application.json
-  kumctl create clusters -f cluster.json   # {"name","kubeconfig","labels"}`,
+  kumctl create clusters -f cluster.json   # {"name","kubeconfig","labels","taints"}`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return opts.Run(cmd.Context(), args)
 		},
