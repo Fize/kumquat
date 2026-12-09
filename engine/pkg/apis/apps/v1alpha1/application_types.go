@@ -317,3 +317,19 @@ type ApplicationList struct {
 func init() {
 	SchemeBuilder.Register(&Application{}, &ApplicationList{})
 }
+
+// UsesCluster reports whether the application is scheduled onto, or still
+// applied to, the cluster.
+func UsesCluster(app *Application, clusterName string) bool {
+	for _, t := range app.Status.Placement.Topology {
+		if t.Name == clusterName {
+			return true
+		}
+	}
+	for _, name := range app.Status.AppliedClusters {
+		if name == clusterName {
+			return true
+		}
+	}
+	return false
+}

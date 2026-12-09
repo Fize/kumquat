@@ -683,11 +683,18 @@ func (e *TestEnvironment) UpdateClusterStatusWithAllocation(t *testing.T, name, 
 	}
 }
 
-// DeleteCluster deletes a ManagedCluster
+// DeleteCluster deletes a test ManagedCluster outright. Test clusters have
+// no agent to stop and no workloads to move, so the protection finalizer,
+// which would hold a Ready cluster, is dropped.
 func (e *TestEnvironment) DeleteCluster(name string) {
 	ctx := e.Context()
 	mc := &clusterv1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	_ = e.Client.Delete(ctx, mc)
+	if err := e.Client.Get(ctx, client.ObjectKey{Name: name}, mc); err == nil && len(mc.Finalizers) > 0 {
+		before := mc.DeepCopy()
+		mc.Finalizers = nil
+		_ = e.Client.Patch(ctx, mc, client.MergeFrom(before))
+	}
 }
 
 // CreateApplication creates an Application for testing

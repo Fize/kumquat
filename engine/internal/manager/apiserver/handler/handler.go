@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fize/kumquat/engine/internal/bootstraptoken"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	"github.com/fize/kumquat/engine/pkg/constants"
 	"github.com/rancher/remotedialer"
@@ -250,13 +250,6 @@ func getPeers(c client.Client, namespace, serviceName string) ([]string, error) 
 	return ips, nil
 }
 
-const bootstrapClusterAnnotation = "cluster.kumquat.io/bootstrap-cluster-name"
-
-func bootstrapTokenIDForCluster(clusterName string) string {
-	sum := sha256.Sum256([]byte(clusterName))
-	return fmt.Sprintf("%x", sum)[:6]
-}
-
 func validateBootstrapToken(c client.Client, token string) (string, bool) {
 	if !bootstraputil.IsValidBootstrapToken(token) {
 		return "", false
@@ -270,7 +263,7 @@ func validateBootstrapToken(c client.Client, token string) (string, bool) {
 
 	secretName := bootstraputil.BootstrapTokenSecretName(tokenID)
 	secret := &corev1.Secret{}
-	key := client.ObjectKey{Name: secretName, Namespace: "kube-system"}
+	key := client.ObjectKey{Name: secretName, Namespace: bootstraptoken.Namespace}
 	if err := c.Get(context.Background(), key, secret); err != nil {
 		return "", false
 	}
@@ -286,11 +279,11 @@ func validateBootstrapToken(c client.Client, token string) (string, bool) {
 	if string(secret.Data[bootstrapapi.BootstrapTokenUsageAuthentication]) != "true" {
 		return "", false
 	}
-	clusterName := secret.Annotations[bootstrapClusterAnnotation]
+	clusterName := secret.Annotations[bootstraptoken.ClusterAnnotation]
 	if clusterName == "" {
 		return "", false
 	}
-	if tokenID != bootstrapTokenIDForCluster(clusterName) {
+	if tokenID != bootstraptoken.ID(clusterName) {
 		return "", false
 	}
 	expectedGroup := constants.AgentGroupPrefix + clusterName

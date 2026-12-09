@@ -18,6 +18,23 @@ const (
 	// agent's bootstrap token; the cluster name completes it.
 	AgentGroupPrefix = "system:bootstrappers:engine-agent:"
 
+	// ClusterProtectionFinalizer holds a ManagedCluster's deletion until it
+	// is safe: a Hub cluster must host no applications and keep no workspace
+	// namespaces; an Edge cluster's agent must be stopped (not Ready).
+	ClusterProtectionFinalizer = "storage.kumquat.io/cluster-protection"
+	// ConditionDeletionBlocked explains, on a deleting ManagedCluster, what
+	// its deletion still waits for.
+	ConditionDeletionBlocked = "DeletionBlocked"
+
+	// WorkspaceCleanupFinalizer holds a Workspace's deletion until its
+	// namespaces are removed from the member clusters.
+	WorkspaceCleanupFinalizer = "workspace.kumquat.io/cleanup"
+	// AnnotationWorkspaceCreated marks a member-cluster namespace that a
+	// workspace created, naming the workspace. Only such namespaces are
+	// deleted with the workspace; a namespace that already existed keeps
+	// running and only loses the quota and limits the workspace added.
+	AnnotationWorkspaceCreated = "workspace.kumquat.io/created-by"
+
 	DefaultNamespace           = "kumquat-system"
 	DefaultAPIServerURL        = "https://kubernetes.default.svc:443"
 	DefaultKubeSystemNamespace = "kube-system"

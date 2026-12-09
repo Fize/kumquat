@@ -4,20 +4,27 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/fize/kumquat/engine/internal/bootstraptoken"
+	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
+	workspacev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/workspace/v1alpha1"
 	"github.com/fize/kumquat/engine/pkg/constants"
 	"github.com/fize/kumquat/engine/pkg/observability"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fize/kumquat/engine/internal/manager/metrics"
 
@@ -49,6 +56,8 @@ const (
 // +kubebuilder:rbac:groups=storage.kumquat.io,resources=managedclusters,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=storage.kumquat.io,resources=managedclusters/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=apps.kumquat.io,resources=applications,verbs=get;list;watch
+// +kubebuilder:rbac:groups=workspace.kumquat.io,resources=workspaces,verbs=get;list;watch
 
 func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var cluster clusterv1alpha1.ManagedCluster
@@ -61,6 +70,16 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			}
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !cluster.DeletionTimestamp.IsZero() {
+		return r.reconcileDeletion(ctx, &cluster)
+	}
+	if !controllerutil.ContainsFinalizer(&cluster, constants.ClusterProtectionFinalizer) {
+		before := cluster.DeepCopy()
+		controllerutil.AddFinalizer(&cluster, constants.ClusterProtectionFinalizer)
+		if err := r.Patch(ctx, &cluster, client.MergeFrom(before)); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	original := cluster.DeepCopy()
 
@@ -303,6 +322,137 @@ func (r *ClusterReconciler) handleEdgeCredentials(ctx context.Context, consumed 
 	// The state follows adoption and heartbeats, not credential delivery.
 	updated.Status.APIServerURL = apiServerURL
 	return r.Status().Patch(ctx, &updated, client.MergeFrom(original))
+}
+
+// deletionRecheckInterval is how often a blocked deletion is re-evaluated.
+const deletionRecheckInterval = 10 * time.Second
+
+// reconcileDeletion releases a deleting cluster once nothing depends on it.
+//
+// A Hub cluster is connected with credentials an administrator supplied; it
+// is released once no application is placed on it and every workspace has
+// removed its namespace from it (workspaces stop selecting a deleting
+// cluster, and clean up there once no application remains).
+//
+// An Edge cluster is reached through its agent, so its agent must be stopped
+// first: the cluster is released once it is no longer Ready (its heartbeat
+// timed out, or it was never adopted). Applications still placed on it are
+// rescheduled when it is gone. Its bootstrap token is revoked, so the agent
+// cannot return.
+func (r *ClusterReconciler) reconcileDeletion(ctx context.Context, cluster *clusterv1alpha1.ManagedCluster) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(cluster, constants.ClusterProtectionFinalizer) {
+		return ctrl.Result{}, nil
+	}
+	original := cluster.DeepCopy()
+	var reason, blocked string
+	if cluster.Spec.ConnectionMode == clusterv1alpha1.ClusterConnectionModeEdge {
+		r.stopHubHeartbeat(cluster.Name)
+		if cluster.IsAdopted() {
+			// Keep ageing the heartbeat so a stopped agent turns Offline.
+			r.applyHeartbeat(cluster)
+		}
+		if cluster.Status.State == clusterv1alpha1.ClusterReady {
+			reason = "AgentRunning"
+			blocked = "the cluster's agent is still reporting; stop the agent, and the cluster is removed once its heartbeat times out"
+		}
+	} else {
+		apps, err := r.placedApplications(ctx, cluster.Name)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if len(apps) > 0 {
+			reason = "ApplicationsPlaced"
+			blocked = fmt.Sprintf("applications are still placed on the cluster: %s", joinNames(apps))
+		} else {
+			workspaces, err := r.workspacesOn(ctx, cluster.Name)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if len(workspaces) > 0 {
+				reason = "WorkspacesPresent"
+				blocked = fmt.Sprintf("waiting for workspaces to remove their namespaces: %s", joinNames(workspaces))
+			}
+		}
+	}
+	if blocked != "" {
+		meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{
+			Type:    constants.ConditionDeletionBlocked,
+			Status:  metav1.ConditionTrue,
+			Reason:  reason,
+			Message: blocked,
+		})
+		return ctrl.Result{RequeueAfter: deletionRecheckInterval}, r.patchStatus(ctx, cluster, original)
+	}
+
+	if cluster.Spec.ConnectionMode == clusterv1alpha1.ClusterConnectionModeEdge {
+		if err := r.revokeBootstrapToken(ctx, cluster.Name); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	r.stopHubHeartbeat(cluster.Name)
+	if r.ClientManager != nil {
+		r.ClientManager.RemoveClient(cluster.Name)
+	}
+	before := cluster.DeepCopy()
+	controllerutil.RemoveFinalizer(cluster, constants.ClusterProtectionFinalizer)
+	return ctrl.Result{}, client.IgnoreNotFound(r.Patch(ctx, cluster, client.MergeFrom(before)))
+}
+
+// placedApplications lists the applications scheduled onto, or still applied
+// to, the cluster.
+func (r *ClusterReconciler) placedApplications(ctx context.Context, clusterName string) ([]string, error) {
+	var apps appsv1alpha1.ApplicationList
+	if err := r.List(ctx, &apps); err != nil {
+		return nil, fmt.Errorf("list applications: %w", err)
+	}
+	var names []string
+	for i := range apps.Items {
+		if appsv1alpha1.UsesCluster(&apps.Items[i], clusterName) {
+			names = append(names, apps.Items[i].Namespace+"/"+apps.Items[i].Name)
+		}
+	}
+	return names, nil
+}
+
+// workspacesOn lists the workspaces whose namespace is still on the cluster.
+func (r *ClusterReconciler) workspacesOn(ctx context.Context, clusterName string) ([]string, error) {
+	var workspaces workspacev1alpha1.WorkspaceList
+	if err := r.List(ctx, &workspaces); err != nil {
+		return nil, fmt.Errorf("list workspaces: %w", err)
+	}
+	var names []string
+	for _, ws := range workspaces.Items {
+		if slices.Contains(ws.Status.AppliedClusters, clusterName) {
+			names = append(names, ws.Name)
+		}
+	}
+	return names, nil
+}
+
+// revokeBootstrapToken deletes the Edge agent's bootstrap token, if it was
+// issued for this cluster.
+func (r *ClusterReconciler) revokeBootstrapToken(ctx context.Context, clusterName string) error {
+	var secret corev1.Secret
+	key := client.ObjectKey{Name: bootstraptoken.SecretName(clusterName), Namespace: bootstraptoken.Namespace}
+	if err := r.Get(ctx, key, &secret); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if secret.Annotations[bootstraptoken.ClusterAnnotation] != clusterName {
+		return nil
+	}
+	if err := r.Delete(ctx, &secret); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("revoke bootstrap token: %w", err)
+	}
+	ctrl.Log.Info("Revoked the bootstrap token of a deleted Edge cluster", "cluster", clusterName)
+	return nil
+}
+
+func joinNames(names []string) string {
+	const shown = 5
+	if len(names) > shown {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:shown], ", "), len(names)-shown)
+	}
+	return strings.Join(names, ", ")
 }
 
 func (r *ClusterReconciler) patchStatus(ctx context.Context, cluster, original *clusterv1alpha1.ManagedCluster) error {

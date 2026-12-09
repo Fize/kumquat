@@ -18,10 +18,12 @@ package workspace
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -29,14 +31,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/fize/kumquat/engine/internal/manager/cluster"
+	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	workspacev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/workspace/v1alpha1"
+	"github.com/fize/kumquat/engine/pkg/constants"
 	pkglabel "github.com/fize/kumquat/engine/pkg/util/labels"
 )
 
@@ -49,6 +54,7 @@ type WorkspaceReconciler struct {
 // +kubebuilder:rbac:groups=workspace.kumquat.io,resources=workspaces,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=workspace.kumquat.io,resources=workspaces/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=storage.kumquat.io,resources=managedclusters,verbs=get;list;watch
+// +kubebuilder:rbac:groups=apps.kumquat.io,resources=applications,verbs=get;list;watch
 
 func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
@@ -56,6 +62,16 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	var workspace workspacev1alpha1.Workspace
 	if err := r.Get(ctx, req.NamespacedName, &workspace); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !workspace.DeletionTimestamp.IsZero() {
+		return r.reconcileDeletion(ctx, &workspace)
+	}
+	if !controllerutil.ContainsFinalizer(&workspace, constants.WorkspaceCleanupFinalizer) {
+		before := workspace.DeepCopy()
+		controllerutil.AddFinalizer(&workspace, constants.WorkspaceCleanupFinalizer)
+		if err := r.Patch(ctx, &workspace, client.MergeFrom(before)); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	nsName := workspace.Spec.Name
@@ -93,8 +109,8 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	for _, c := range clusterList.Items {
 		// Self-registered clusters receive nothing before an administrator
-		// adopts them.
-		if c.IsAdopted() && selector.Matches(labels.Set(c.Labels)) {
+		// adopts them, and a cluster being deleted receives nothing more.
+		if c.IsAdopted() && c.DeletionTimestamp.IsZero() && selector.Matches(labels.Set(c.Labels)) {
 			targetClusters = append(targetClusters, c)
 		}
 	}
@@ -114,6 +130,32 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			continue
 		}
 		appliedClusters = append(appliedClusters, c.Name)
+	}
+
+	// Clusters the workspace no longer selects (relabelled, or being
+	// deleted) lose its namespace once no application is placed there.
+	targeted := make(map[string]bool, len(targetClusters))
+	for _, c := range targetClusters {
+		targeted[c.Name] = true
+	}
+	for _, name := range workspace.Status.AppliedClusters {
+		if targeted[name] {
+			continue
+		}
+		kept, err := r.releaseCluster(ctx, &workspace, name, nsName)
+		switch {
+		case err != nil:
+			logger.Error(err, "Failed to remove workspace from cluster", "cluster", name)
+			appliedClusters = append(appliedClusters, name)
+			failedClusters = append(failedClusters, workspacev1alpha1.ClusterError{Name: name, Message: err.Error(), LastTransitionTime: now})
+		case kept:
+			appliedClusters = append(appliedClusters, name)
+			failedClusters = append(failedClusters, workspacev1alpha1.ClusterError{
+				Name:               name,
+				Message:            "no longer selected, but applications are still placed here; the namespace is removed once they move",
+				LastTransitionTime: now,
+			})
+		}
 	}
 
 	workspace.Status.AppliedClusters = appliedClusters
@@ -177,6 +219,13 @@ func (r *WorkspaceReconciler) reconcileCluster(ctx context.Context, workspace *w
 	}
 	if _, err := ctrl.CreateOrUpdate(ctx, edgeClient, ns, func() error {
 		pkglabel.CopyBusinessIdentity(ns, workspace)
+		if ns.ResourceVersion == "" {
+			// Only a namespace the workspace created is deleted with it.
+			if ns.Annotations == nil {
+				ns.Annotations = map[string]string{}
+			}
+			ns.Annotations[constants.AnnotationWorkspaceCreated] = workspace.Name
+		}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("failed to reconcile namespace: %w", err)
@@ -217,13 +266,119 @@ func (r *WorkspaceReconciler) reconcileCluster(ctx context.Context, workspace *w
 	return nil
 }
 
+// reconcileDeletion removes the workspace's namespace from every cluster it
+// was applied to, then releases the workspace. A cluster that no longer
+// exists has nothing to remove; one that cannot be reached holds the
+// deletion until it can be, or until it is deleted itself.
+func (r *WorkspaceReconciler) reconcileDeletion(ctx context.Context, workspace *workspacev1alpha1.Workspace) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(workspace, constants.WorkspaceCleanupFinalizer) {
+		return ctrl.Result{}, nil
+	}
+	nsName := workspace.Spec.Name
+	if nsName == "" {
+		nsName = workspace.Name
+	}
+	var pending []error
+	for _, name := range workspace.Status.AppliedClusters {
+		var mc storagev1alpha1.ManagedCluster
+		if err := r.Get(ctx, client.ObjectKey{Name: name}, &mc); apierrors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			pending = append(pending, err)
+			continue
+		}
+		cli, err := r.ClientManager.GetClient(ctx, name)
+		if err != nil {
+			pending = append(pending, fmt.Errorf("cluster %s: %w", name, err))
+			continue
+		}
+		if err := removeFromCluster(ctx, cli, workspace.Name, nsName); err != nil {
+			pending = append(pending, fmt.Errorf("cluster %s: %w", name, err))
+		}
+	}
+	if len(pending) > 0 {
+		log.FromContext(ctx).Error(stderrors.Join(pending...), "Workspace cleanup pending; retrying")
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	}
+	before := workspace.DeepCopy()
+	controllerutil.RemoveFinalizer(workspace, constants.WorkspaceCleanupFinalizer)
+	return ctrl.Result{}, client.IgnoreNotFound(r.Patch(ctx, workspace, client.MergeFrom(before)))
+}
+
+// releaseCluster removes the workspace from a cluster it no longer selects.
+// It reports kept when applications of the workspace are still placed there:
+// the namespace stays until the scheduler moves them.
+func (r *WorkspaceReconciler) releaseCluster(ctx context.Context, workspace *workspacev1alpha1.Workspace, clusterName, nsName string) (kept bool, err error) {
+	var mc storagev1alpha1.ManagedCluster
+	if err := r.Get(ctx, client.ObjectKey{Name: clusterName}, &mc); apierrors.IsNotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	var apps appsv1alpha1.ApplicationList
+	if err := r.List(ctx, &apps, client.InNamespace(nsName)); err != nil {
+		return false, err
+	}
+	for i := range apps.Items {
+		if appsv1alpha1.UsesCluster(&apps.Items[i], clusterName) {
+			return true, nil
+		}
+	}
+	cli, err := r.ClientManager.GetClient(ctx, clusterName)
+	if err != nil {
+		return false, err
+	}
+	return false, removeFromCluster(ctx, cli, workspace.Name, nsName)
+}
+
+// removeFromCluster deletes the namespace if the workspace created it;
+// otherwise it removes only the quota and limits the workspace added.
+func removeFromCluster(ctx context.Context, cli client.Client, workspaceName, nsName string) error {
+	var ns corev1.Namespace
+	if err := cli.Get(ctx, client.ObjectKey{Name: nsName}, &ns); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if ns.Annotations[constants.AnnotationWorkspaceCreated] == workspaceName {
+		return client.IgnoreNotFound(cli.Delete(ctx, &ns))
+	}
+	for _, obj := range []client.Object{
+		&corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: "workspace-quota", Namespace: nsName}},
+		&corev1.LimitRange{ObjectMeta: metav1.ObjectMeta{Name: "workspace-limits", Namespace: nsName}},
+	} {
+		if err := cli.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			if client.IgnoreNotFound(err) != nil {
+				return err
+			}
+			continue
+		}
+		if !pkglabel.IsManagedBy(obj) {
+			continue
+		}
+		if err := cli.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// clusterDeletionStarted passes the update that marks a cluster for deletion.
+var clusterDeletionStarted = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		return e.ObjectOld.GetDeletionTimestamp().IsZero() && !e.ObjectNew.GetDeletionTimestamp().IsZero()
+	},
+}
+
 func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&workspacev1alpha1.Workspace{}).
 		// A cluster that is adopted or relabelled can enter a workspace's
-		// selection; spec and label changes re-evaluate every workspace.
+		// selection, and one being deleted leaves it; these re-evaluate
+		// every workspace.
 		Watches(&storagev1alpha1.ManagedCluster{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces),
-			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.LabelChangedPredicate{}))).
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.LabelChangedPredicate{}, clusterDeletionStarted))).
 		Complete(r)
 }
 

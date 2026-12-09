@@ -23,6 +23,9 @@ func (h *Health) Filter(ctx context.Context, state *framework.CycleState, app *a
 	if !cluster.IsAdopted() {
 		return framework.NewStatus(framework.Unschedulable, "cluster is not adopted")
 	}
+	if !cluster.DeletionTimestamp.IsZero() {
+		return framework.NewStatus(framework.Unschedulable, "cluster is being deleted")
+	}
 	if cluster.Status.State != clusterv1alpha1.ClusterReady {
 		return framework.NewStatus(framework.Unschedulable, fmt.Sprintf("cluster is %s", stateName(cluster.Status.State)))
 	}

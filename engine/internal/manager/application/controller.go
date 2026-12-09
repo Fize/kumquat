@@ -407,6 +407,17 @@ func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1
 	// Using AppliedClusters instead of Topology ensures we don't leave orphans if the user
 	// removed a cluster from topology just before deleting the Application.
 	for _, clusterName := range app.Status.AppliedClusters {
+		// A cluster that no longer exists cannot be reached, and its deletion
+		// already required it to be stopped or emptied; nothing is left to
+		// clean up there.
+		var managed clusterv1alpha1.ManagedCluster
+		if err := r.Get(ctx, client.ObjectKey{Name: clusterName}, &managed); errors.IsNotFound(err) {
+			logger.Info("Cluster no longer exists; skipping its cleanup", "cluster", clusterName)
+			continue
+		} else if err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		targetClient, err := r.ClientManager.GetClient(ctx, clusterName)
 		if err != nil {
 			logger.Error(err, "Failed to get client for cluster during deletion", "cluster", clusterName)

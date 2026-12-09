@@ -2,11 +2,15 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"sync"
 
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/cache"
@@ -22,6 +26,14 @@ type EventHandler struct {
 }
 
 func needsScheduling(app *appsv1alpha1.Application) bool {
+	if !app.DeletionTimestamp.IsZero() {
+		return false
+	}
+	if app.Status.SchedulingPhase == appsv1alpha1.Pending && len(app.Status.Placement.Topology) > 0 {
+		// Released from a deleted cluster; the rest of its placement stands
+		// until it is scheduled again.
+		return true
+	}
 	if len(app.Status.Placement.Topology) == 0 {
 		return app.Status.SchedulingPhase == "" || app.Status.SchedulingPhase == appsv1alpha1.Pending
 	}
@@ -74,6 +86,7 @@ func (e *EventHandler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(&ClusterReconciler{
 			Client: e.Client,
 			Cache:  e.Cache,
+			Queue:  e.Queue,
 		}); err != nil {
 		return err
 	}
@@ -107,27 +120,145 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	return ctrl.Result{}, nil
 }
 
+// ClusterReconciler keeps the scheduler cache in step with ManagedClusters.
+// It also acts on the two cluster changes that move applications:
+//   - a cluster that becomes schedulable, or whose labels or taints change,
+//     wakes the applications waiting for a cluster, so they need not sit out
+//     their backoff;
+//   - a cluster that is gone releases the applications placed on it, which
+//     are then scheduled again.
 type ClusterReconciler struct {
 	client.Client
 	Cache cache.Cache
+	Queue queue.SchedulingQueue
+
+	mu sync.Mutex
+	// seen is the last scheduling fingerprint of each cluster.
+	seen map[string]string
 }
 
 func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var cluster clusterv1alpha1.ManagedCluster
 	if err := r.Get(ctx, req.NamespacedName, &cluster); err != nil {
+		if client.IgnoreNotFound(err) != nil {
+			return ctrl.Result{}, err
+		}
 		dummy := &clusterv1alpha1.ManagedCluster{}
 		dummy.Name = req.Name
-		r.Cache.RemoveCluster(dummy)
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		_ = r.Cache.RemoveCluster(dummy)
+		r.forget(req.Name)
+		return ctrl.Result{}, r.releasePlacements(ctx, req.Name)
 	}
 
 	if cluster.DeletionTimestamp != nil {
-		r.Cache.RemoveCluster(&cluster)
+		_ = r.Cache.RemoveCluster(&cluster)
 	} else {
 		if err := r.Cache.AddCluster(&cluster); err != nil {
 			_ = r.Cache.UpdateCluster(&cluster, &cluster)
 		}
 	}
 
+	if r.changed(&cluster) && schedulable(&cluster) {
+		return ctrl.Result{}, r.wakeWaiting(ctx)
+	}
 	return ctrl.Result{}, nil
+}
+
+// schedulable mirrors the Health filter: adopted, Ready and not deleting.
+func schedulable(c *clusterv1alpha1.ManagedCluster) bool {
+	return c.IsAdopted() && c.Status.State == clusterv1alpha1.ClusterReady && c.DeletionTimestamp.IsZero()
+}
+
+// fingerprint covers what decides whether an application fits a cluster,
+// leaving out the resource figures every heartbeat refreshes.
+func fingerprint(c *clusterv1alpha1.ManagedCluster) string {
+	data, _ := json.Marshal(struct {
+		Schedulable bool
+		Labels      map[string]string
+		Taints      any
+	}{schedulable(c), c.Labels, c.Spec.Taints})
+	return string(data)
+}
+
+func (r *ClusterReconciler) changed(c *clusterv1alpha1.ManagedCluster) bool {
+	fp := fingerprint(c)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seen == nil {
+		r.seen = map[string]string{}
+	}
+	if r.seen[c.Name] == fp {
+		return false
+	}
+	r.seen[c.Name] = fp
+	return true
+}
+
+func (r *ClusterReconciler) forget(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.seen, name)
+}
+
+// wakeWaiting queues every application still waiting for a placement now,
+// resetting its backoff.
+func (r *ClusterReconciler) wakeWaiting(ctx context.Context) error {
+	if r.Queue == nil {
+		return nil
+	}
+	var apps appsv1alpha1.ApplicationList
+	if err := r.List(ctx, &apps); err != nil {
+		return err
+	}
+	for i := range apps.Items {
+		if needsScheduling(&apps.Items[i]) {
+			r.Queue.Forget(&apps.Items[i])
+			r.Queue.Add(&apps.Items[i])
+		}
+	}
+	return nil
+}
+
+// releasePlacements drops a cluster that no longer exists from every
+// application placed on it and marks those applications for scheduling.
+func (r *ClusterReconciler) releasePlacements(ctx context.Context, clusterName string) error {
+	var apps appsv1alpha1.ApplicationList
+	if err := r.List(ctx, &apps); err != nil {
+		return err
+	}
+	for i := range apps.Items {
+		if !appsv1alpha1.UsesCluster(&apps.Items[i], clusterName) {
+			continue
+		}
+		key := client.ObjectKeyFromObject(&apps.Items[i])
+		released := false
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			var app appsv1alpha1.Application
+			if err := r.Get(ctx, key, &app); err != nil {
+				return client.IgnoreNotFound(err)
+			}
+			kept := make([]appsv1alpha1.ClusterTopology, 0, len(app.Status.Placement.Topology))
+			for _, t := range app.Status.Placement.Topology {
+				if t.Name != clusterName {
+					kept = append(kept, t)
+				}
+			}
+			if len(kept) == len(app.Status.Placement.Topology) {
+				return nil
+			}
+			app.Status.Placement.Topology = kept
+			app.Status.SchedulingPhase = appsv1alpha1.Pending
+			if err := r.Status().Update(ctx, &app); err != nil {
+				return err
+			}
+			released = true
+			return nil
+		}); err != nil {
+			return fmt.Errorf("release %s from deleted cluster %s: %w", key, clusterName, err)
+		}
+		if released {
+			log.FromContext(ctx).Info("Released application from a deleted cluster", "application", key, "cluster", clusterName)
+		}
+	}
+	return nil
 }

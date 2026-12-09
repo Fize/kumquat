@@ -23,6 +23,11 @@ func AddManagedBy(obj metav1.Object) {
 	obj.SetLabels(labels)
 }
 
+// IsManagedBy reports whether the object carries Kumquat's managed-by label.
+func IsManagedBy(obj metav1.Object) bool {
+	return obj.GetLabels()[ManagedByKey] == ManagedByValue
+}
+
 // CopyBusinessIdentity copies Kumquat identity and ownership labels to an
 // object. Mutable ownership labels belong on resource metadata, never pod
 // templates or workload selectors.

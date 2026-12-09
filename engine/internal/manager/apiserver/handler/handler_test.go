@@ -15,6 +15,7 @@ import (
 	bootstrapapi "k8s.io/cluster-bootstrap/token/api"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/fize/kumquat/engine/internal/bootstraptoken"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 )
 
@@ -22,7 +23,7 @@ func TestValidateBootstrapToken(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = corev1.AddToScheme(scheme)
 
-	tokenID := bootstrapTokenIDForCluster("test-cluster")
+	tokenID := bootstraptoken.ID("test-cluster")
 	tokenSecret := "1234567890abcdef"
 	token := tokenID + "." + tokenSecret
 
@@ -30,7 +31,7 @@ func TestValidateBootstrapToken(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        "bootstrap-token-" + tokenID,
 			Namespace:   "kube-system",
-			Annotations: map[string]string{bootstrapClusterAnnotation: "test-cluster"},
+			Annotations: map[string]string{bootstraptoken.ClusterAnnotation: "test-cluster"},
 		},
 		Type: bootstrapapi.SecretTypeBootstrapToken,
 		Data: map[string][]byte{
@@ -66,7 +67,7 @@ func TestValidateBootstrapToken(t *testing.T) {
 		t.Error("expected non-exact bootstrap group to be rejected")
 	}
 	missingClaim := secret.DeepCopy()
-	delete(missingClaim.Annotations, bootstrapClusterAnnotation)
+	delete(missingClaim.Annotations, bootstraptoken.ClusterAnnotation)
 	c4 := fake.NewClientBuilder().WithScheme(scheme).WithObjects(missingClaim).Build()
 	if _, ok := validateBootstrapToken(c4, token); ok {
 		t.Error("expected missing cluster claim to be rejected")
@@ -227,7 +228,7 @@ func TestAuthorizer(t *testing.T) {
 	_ = corev1.AddToScheme(scheme)
 	_ = clusterv1alpha1.AddToScheme(scheme)
 
-	tokenID := bootstrapTokenIDForCluster("test-cluster")
+	tokenID := bootstraptoken.ID("test-cluster")
 	tokenSecret := "1234567890abcdef"
 	token := tokenID + "." + tokenSecret
 	clusterName := "test-cluster"
@@ -236,7 +237,7 @@ func TestAuthorizer(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        "bootstrap-token-" + tokenID,
 			Namespace:   "kube-system",
-			Annotations: map[string]string{bootstrapClusterAnnotation: clusterName},
+			Annotations: map[string]string{bootstraptoken.ClusterAnnotation: clusterName},
 		},
 		Type: bootstrapapi.SecretTypeBootstrapToken,
 		Data: map[string][]byte{

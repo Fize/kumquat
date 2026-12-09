@@ -351,3 +351,23 @@ func TestRolloutAdapterTransitionsRecoverAcrossRestart(t *testing.T) {
 		})
 	}
 }
+
+// A cluster that was deleted cannot be reached and has nothing left to clean
+// up; it must not hold the application's deletion forever.
+func TestDeletionSkipsAClusterThatNoLongerExists(t *testing.T) {
+	ctx := context.Background()
+	app := rolloutApp()
+	app.Finalizers = []string{ApplicationFinalizer}
+	app.Status.AppliedClusters = []string{"a", "deleted"}
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace}}
+	target := fake.NewClientBuilder().WithScheme(setupScheme()).WithObjects(d).Build()
+	r := rolloutControllerFixture(t, app, map[string]client.Client{"a": target})
+	r.RolloutCoordinator.Adapters[appsv1alpha1.RolloutProviderKruise] = &stubRolloutAdapter{delete: func(context.Context, *appsv1alpha1.Application, RolloutTarget) error { return nil }}
+
+	require.NoError(t, r.Delete(ctx, app))
+	require.NoError(t, r.Get(ctx, client.ObjectKeyFromObject(app), app))
+	_, err := r.reconcileDelete(ctx, app)
+	require.NoError(t, err)
+	require.True(t, errors.IsNotFound(target.Get(ctx, client.ObjectKeyFromObject(d), d)), "the reachable cluster is still cleaned up")
+	require.True(t, errors.IsNotFound(r.Get(ctx, client.ObjectKeyFromObject(app), app)), "the application is released")
+}

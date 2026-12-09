@@ -119,8 +119,8 @@ func TestNeedsScheduling(t *testing.T) {
 	app4 := base.DeepCopy()
 	app4.Status.SchedulingPhase = appsv1alpha1.Pending
 	app4.Status.Placement.Topology = []appsv1alpha1.ClusterTopology{{Name: "c1", Replicas: 1}}
-	if needsScheduling(app4) {
-		t.Fatalf("expected not pending when placement already set")
+	if !needsScheduling(app4) {
+		t.Fatalf("expected an application released from a deleted cluster (Pending with the rest of its placement) to be scheduled again")
 	}
 
 	// Test Scaling Logic
@@ -293,5 +293,127 @@ func TestClusterReconciler_Reconcile_RemovesMissingCluster_NoRemovedName(t *test
 	if len(fc.removedNames) != 1 || fc.removedNames[0] != "missing" {
 		// In the not-found path, reconciler passes a dummy object with Name set.
 		t.Fatalf("expected removedNames contains 'missing', got %+v", fc.removedNames)
+	}
+}
+
+// Applications placed on a cluster that is gone lose that part of their
+// placement and are scheduled again; others are untouched.
+func TestClusterReconciler_ReleasesApplicationsFromADeletedCluster(t *testing.T) {
+	ctx := context.Background()
+	scheme := testScheme(t)
+	placed := &appsv1alpha1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team"},
+		Status: appsv1alpha1.ApplicationStatus{
+			SchedulingPhase: appsv1alpha1.Scheduled,
+			Placement:       appsv1alpha1.PlacementStatus{Topology: []appsv1alpha1.ClusterTopology{{Name: "gone", Replicas: 2}, {Name: "kept", Replicas: 1}}},
+		},
+	}
+	elsewhere := &appsv1alpha1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "team"},
+		Status: appsv1alpha1.ApplicationStatus{
+			SchedulingPhase: appsv1alpha1.Scheduled,
+			Placement:       appsv1alpha1.PlacementStatus{Topology: []appsv1alpha1.ClusterTopology{{Name: "kept", Replicas: 1}}},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(placed, elsewhere).WithStatusSubresource(placed, elsewhere).Build()
+	r := &ClusterReconciler{Client: c, Cache: &fakeCache{}}
+
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "gone"}}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	var got appsv1alpha1.Application
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "team", Name: "web"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Status.Placement.Topology) != 1 || got.Status.Placement.Topology[0].Name != "kept" {
+		t.Fatalf("expected only the kept cluster to remain, got %+v", got.Status.Placement.Topology)
+	}
+	if got.Status.SchedulingPhase != appsv1alpha1.Pending || !needsScheduling(&got) {
+		t.Fatalf("expected the application to be scheduled again, phase %q", got.Status.SchedulingPhase)
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "team", Name: "api"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.SchedulingPhase != appsv1alpha1.Scheduled {
+		t.Fatalf("an application on other clusters must be untouched, phase %q", got.Status.SchedulingPhase)
+	}
+}
+
+// A cluster that becomes schedulable, or is relabelled, wakes the
+// applications waiting for a placement; heartbeats alone do not.
+func TestClusterReconciler_WakesWaitingApplications(t *testing.T) {
+	ctx := context.Background()
+	scheme := testScheme(t)
+	waiting := &appsv1alpha1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team"},
+		Status:     appsv1alpha1.ApplicationStatus{SchedulingPhase: appsv1alpha1.Pending},
+	}
+	scheduled := &appsv1alpha1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "team"},
+		Status: appsv1alpha1.ApplicationStatus{
+			SchedulingPhase: appsv1alpha1.Scheduled,
+			Placement:       appsv1alpha1.PlacementStatus{Topology: []appsv1alpha1.ClusterTopology{{Name: "c1", Replicas: 1}}},
+		},
+	}
+	cluster := &clusterv1alpha1.ManagedCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "c1"},
+		Spec:       clusterv1alpha1.ManagedClusterSpec{ConnectionMode: clusterv1alpha1.ClusterConnectionModeEdge},
+		Status:     clusterv1alpha1.ManagedClusterStatus{State: clusterv1alpha1.ClusterPending},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(waiting, scheduled, cluster).WithStatusSubresource(cluster).Build()
+	q := &fakeQueue{}
+	r := &ClusterReconciler{Client: c, Cache: &fakeCache{}, Queue: q}
+	reconcile := func() {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "c1"}}); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+	}
+	update := func(mutate func(*clusterv1alpha1.ManagedCluster)) {
+		t.Helper()
+		var current clusterv1alpha1.ManagedCluster
+		if err := c.Get(ctx, types.NamespacedName{Name: "c1"}, &current); err != nil {
+			t.Fatal(err)
+		}
+		// Update returns the stored status, so apply the change again for
+		// the status write.
+		mutate(&current)
+		if err := c.Update(ctx, &current); err != nil {
+			t.Fatal(err)
+		}
+		mutate(&current)
+		if err := c.Status().Update(ctx, &current); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reconcile()
+	if len(q.adds) != 0 {
+		t.Fatalf("an unadopted cluster wakes nothing, got %v", q.adds)
+	}
+
+	update(func(c *clusterv1alpha1.ManagedCluster) {
+		c.Spec.Adopted = true
+		c.Status.State = clusterv1alpha1.ClusterReady
+	})
+	reconcile()
+	if len(q.adds) != 1 || q.adds[0].Name != "web" {
+		t.Fatalf("expected only the waiting application woken, got %v", q.adds)
+	}
+
+	update(func(c *clusterv1alpha1.ManagedCluster) {
+		now := metav1.Now()
+		c.Status.LastKeepAliveTime = &now
+	})
+	reconcile()
+	if len(q.adds) != 1 {
+		t.Fatalf("a heartbeat must not wake applications, got %v", q.adds)
+	}
+
+	update(func(c *clusterv1alpha1.ManagedCluster) { c.Labels = map[string]string{"zone": "a"} })
+	reconcile()
+	if len(q.adds) != 2 {
+		t.Fatalf("a relabelled cluster wakes waiting applications, got %v", q.adds)
 	}
 }
