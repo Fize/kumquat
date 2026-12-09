@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {useI18n} from '../i18n';
-import type {EnvVar, Json, LabelSelector, LabelSelectorRequirement, SelectorOperator, Toleration} from '../api/types';
+import type {EnvVar, Json, LabelSelector, LabelSelectorRequirement, SelectorOperator, Taint, Toleration} from '../api/types';
 import {Button, IconButton, Input, NumberInput, Select, Textarea} from './primitives';
 
 /* Fieldset ---------------------------------------------------------------- */
@@ -274,6 +274,47 @@ export function TolerationsEditor({value, onChange}: {value: Toleration[] | unde
       <div>
         <Button icon="plus" onClick={() => setRows([...rows, {}])}>
           {t('Add toleration')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/* Taints ------------------------------------------------------------------ */
+
+type TaintRow = {key: string; value: string; effect: Taint['effect']};
+const taintRows = (v: Taint[] | undefined): TaintRow[] => (v ?? []).map((x) => ({key: x.key, value: x.value ?? '', effect: x.effect}));
+const taintValue = (rows: TaintRow[]): Taint[] =>
+  rows.filter((r) => r.key.trim()).map((r) => ({key: r.key.trim(), ...(r.value ? {value: r.value} : {}), effect: r.effect}));
+
+// TaintsEditor edits cluster taints: applications land on a tainted cluster
+// only when they tolerate the taint.
+export function TaintsEditor({value, onChange}: {value: Taint[] | undefined; onChange: (value: Taint[]) => void}) {
+  const {t} = useI18n();
+  const [rows, setRows] = useRows(value, taintRows, taintValue, onChange);
+  const set = (i: number, patch: Partial<TaintRow>) => setRows(rows.map((r, j) => (j === i ? {...r, ...patch} : r)));
+  return (
+    <div className="editor-rows">
+      {rows.map((row, i) => (
+        <div className="editor-row editor-row--taint" key={i}>
+          <Input aria-label={t('Key')} placeholder={t('Key')} value={row.key} onChange={(e) => set(i, {key: e.target.value})} />
+          <Input aria-label={t('Value')} placeholder={t('Value')} value={row.value} onChange={(e) => set(i, {value: e.target.value})} />
+          <Select
+            aria-label={t('Effect')}
+            value={row.effect}
+            onChange={(v) => set(i, {effect: v as Taint['effect']})}
+            options={[
+              {value: 'NoSchedule', label: 'NoSchedule'},
+              {value: 'PreferNoSchedule', label: 'PreferNoSchedule'},
+              {value: 'NoExecute', label: 'NoExecute'},
+            ]}
+          />
+          <IconButton label={t('Remove')} icon="trash" onClick={() => setRows(rows.filter((_, j) => j !== i))} />
+        </div>
+      ))}
+      <div>
+        <Button icon="plus" onClick={() => setRows([...rows, {key: '', value: '', effect: 'NoSchedule'}])}>
+          {t('Add taint')}
         </Button>
       </div>
     </div>

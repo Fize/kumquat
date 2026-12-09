@@ -379,11 +379,11 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getCluster"];
-        /** @description Replaces the labels of an API-registered cluster; a kubeconfig, when given, rotates its endpoint and credentials after the same verification as registration. 409 for agent and engine clusters. */
+        /** @description Replaces the labels and taints of any cluster (Kumquat's reserved labels are kept). Labels are what workspaces select clusters by; taints keep applications off a cluster unless they tolerate them. For an API-registered cluster a kubeconfig, when given, rotates its endpoint and credentials after the same verification as registration; a kubeconfig for any other cluster is 409. Changes to api clusters run as an apply operation, to other clusters as a configure operation. */
         put: operations["updateCluster"];
         post?: never;
-        /** @description Removes an API-registered cluster and its stored credentials from Engine. 409 for agent and engine clusters, which are removed where they were registered. */
-        delete: operations["unregisterCluster"];
+        /** @description Deletes a cluster from Engine. A Hub cluster registered here is accepted once no application is placed on it (409 names the ones that are); Engine then removes the workspace namespaces from it and the cluster goes with its stored credentials. An Edge cluster is accepted once its agent is stopped, i.e. the cluster is no longer Ready (Offline after its heartbeat timed out, or never adopted); its bootstrap token is revoked so the agent cannot return. The Engine host cluster is 409. Until Engine releases the cluster the record stays with state deleting, and observed.cluster.deletionBlocked says what it waits for. */
+        delete: operations["deleteCluster"];
         options?: never;
         head?: never;
         patch?: never;
@@ -712,16 +712,28 @@ export interface components {
             /** @description Kubeconfig whose current context embeds certificate-authority-data and a token or client-certificate-data/client-key-data. File references, exec/auth-provider plugins, basic auth and insecure-skip-tls-verify are rejected. */
             kubeconfig: string;
             labels?: components["schemas"]["ClusterLabels"];
+            taints?: components["schemas"]["ClusterTaints"];
         };
         ClusterUpdate: {
-            /** @description Optional; rotates endpoint and credentials. */
+            /** @description Optional, API-registered clusters only; rotates endpoint and credentials. */
             kubeconfig?: string;
             labels: components["schemas"]["ClusterLabels"];
+            taints?: components["schemas"]["ClusterTaints"];
         };
         ClusterDesired: {
-            apiServer: string;
+            /** @description Set for API-registered clusters. */
+            apiServer?: string;
             labels?: components["schemas"]["ClusterLabels"];
+            taints?: components["schemas"]["ClusterTaints"];
         };
+        Taint: {
+            key: string;
+            value?: string;
+            /** @enum {string} */
+            effect: "NoSchedule" | "PreferNoSchedule" | "NoExecute";
+        };
+        /** @description Keep applications off the cluster unless they tolerate the taint (clusterTolerations). The full set; omitted means none. */
+        ClusterTaints: components["schemas"]["Taint"][];
         ClusterDesiredState: {
             cluster: components["schemas"]["ClusterDesired"];
         };
@@ -742,6 +754,11 @@ export interface components {
             agentVersion?: string;
             /** Format: date-time */
             lastKeepAliveTime?: string | null;
+            taints?: components["schemas"]["ClusterTaints"];
+            /** @description The cluster is being deleted. */
+            deleting?: boolean;
+            /** @description What the deletion still waits for: applications placed on a Hub cluster, workspace namespaces, or a running Edge agent. */
+            deletionBlocked?: string;
         };
         ObservedState: {
             application?: components["schemas"]["ApplicationObserved"];
@@ -765,7 +782,7 @@ export interface components {
             /** @enum {string} */
             source: "api" | "agent" | "engine";
             /** @enum {string} */
-            state?: "discovered" | "adopting" | "adopted" | "archived" | "unassigned";
+            state?: "discovered" | "adopting" | "adopted" | "deleting" | "archived" | "unassigned";
         };
         WorkspaceResource: components["schemas"]["ResourceBase"] & {
             /** @enum {string} */
@@ -792,7 +809,7 @@ export interface components {
         ClusterResource: components["schemas"]["ResourceBase"] & {
             /** @enum {string} */
             kind?: "cluster";
-            /** @description ClusterDesiredState for source api; empty for discovered agent and engine clusters. */
+            /** @description ClusterDesiredState for source api, and for agent and engine clusters once labels or taints were set here; empty otherwise. */
             desired: components["schemas"]["ClusterDesiredState"] | components["schemas"]["EmptyDesiredState"];
         } & {
             /**
@@ -806,7 +823,7 @@ export interface components {
             id: components["schemas"]["PublicID"];
             resourceId: components["schemas"]["PublicID"];
             /** @enum {string} */
-            action: "apply" | "delete" | "adopt" | "adopt-existing";
+            action: "apply" | "configure" | "delete" | "adopt" | "adopt-existing";
             /** @enum {string} */
             state: "pending" | "retrying" | "succeeded" | "failed";
             error?: string;
@@ -1861,7 +1878,7 @@ export interface operations {
             409: components["responses"]["Error"];
         };
     };
-    unregisterCluster: {
+    deleteCluster: {
         parameters: {
             query?: never;
             header?: {

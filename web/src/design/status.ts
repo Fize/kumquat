@@ -70,6 +70,7 @@ const lifecycle: Record<string, StatusStyle> = {
   adopting: {tone: 'info', icon: 'clock', label: 'Adopting'},
   adopted: {tone: 'success', icon: 'success', label: 'Adopted'},
   archived: {tone: 'neutral', icon: 'pause', label: 'Archived'},
+  deleting: {tone: 'warning', icon: 'trash', label: 'Deleting'},
 };
 
 const unknown: StatusStyle = {tone: 'neutral', icon: 'info', label: null};

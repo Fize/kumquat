@@ -120,7 +120,7 @@ export const endpoints = {
     request<Operation>({method: 'POST', url: '/clusters', data: body, headers: idem(key)}),
   updateCluster: (id: PublicID, body: ClusterUpdate, key: string) =>
     request<Operation>({method: 'PUT', url: path('clusters', id), data: body, headers: idem(key)}),
-  unregisterCluster: (id: PublicID, key: string) =>
+  deleteCluster: (id: PublicID, key: string) =>
     request<Operation>({method: 'DELETE', url: path('clusters', id), headers: idem(key)}),
   adoptCluster: (id: PublicID, key: string) =>
     request<Operation>({method: 'POST', url: path('clusters', id, 'adopt'), headers: idem(key)}),

@@ -158,8 +158,10 @@ export function DeleteResource({
   onOpenChange,
   remove,
   listPath,
+  description,
 }: {
   resource: {id: string; name: string};
+  description?: ReactNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   remove: (id: string, key: string) => Promise<Operation>;
@@ -176,6 +178,7 @@ export function DeleteResource({
       open={open}
       onOpenChange={onOpenChange}
       name={resource.name}
+      description={description}
       onConfirm={() => submit.submit(resource.id)}
       pending={submit.isPending}
       error={submit.error}

@@ -59,11 +59,13 @@ export interface WorkspaceResource extends ResourceBase {
   desired: {workspace: WorkspaceDesired};
 }
 // Clusters registered with a kubeconfig (source "api") carry their desired
-// endpoint and labels; discovered agent and engine clusters have none.
+// endpoint, labels and taints; agent and engine clusters carry desired
+// labels and taints only once configured here.
 export type ClusterDesired = S['ClusterDesired'];
 export type ClusterSource = S['ResourceBase']['source'];
 export type ClusterRegistration = S['ClusterRegistration'];
 export type ClusterUpdate = S['ClusterUpdate'];
+export type Taint = S['Taint'];
 export interface ClusterResource extends ResourceBase {
   kind: 'cluster';
   desired: {cluster?: ClusterDesired};

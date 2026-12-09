@@ -866,6 +866,10 @@ code,
   grid-template-columns: repeat(4, minmax(0, 1fr)) 120px var(--size-control);
 }
 
+.editor-row--taint {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) var(--size-control);
+}
+
 /* Empty, error, skeleton */
 .empty {
   display: flex;
