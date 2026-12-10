@@ -111,7 +111,7 @@ Secrets are mounted as whole directories, so rotation (for example cert-manager 
 
 **Preflight**: before pushing a workload to a cluster, the engine checks that every non-optional Secret (mounted or referenced by env) exists there and creates the config ConfigMaps. A cluster with a missing Secret reports `Failed` with a message like `missing secret app-db` and gets no workload. With a `rolloutStrategy`, the whole rollout waits until every target is ready. Only existence is checked, not keys.
 
-The member cluster must grant ConfigMap read/write and Secret `get`; the agent chart includes these.
+The member cluster must grant ConfigMap read/write and `get`, `list` and `watch` on Secrets (the engine checks existence through a metadata-only informer cache); the agent chart includes these.
 
 ### Example (Deployment)
 

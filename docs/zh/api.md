@@ -318,7 +318,7 @@ Secret 以整个目录挂载，因此轮换后（例如 cert-manager 续签证�
 
 **部署前检查**：调和时，引擎先确认每个目标集群上非可选的 Secret（包括挂载和 env 引用的）都存在，并创建好配置对应的 ConfigMap，然后才下发工作负载。某个集群缺少 Secret 时，该集群状态为 `Failed`，消息形如 `missing secret app-db`，工作负载不会下发到该集群。使用了 `rolloutStrategy` 时，只要有一个集群没准备好，整个发布就会暂停，直到问题解决。Secret 只检查是否存在，不检查其中有没有对应的键。
 
-成员集群需要授予引擎 ConfigMap 的读写权限和 Secret 的 `get` 权限；Agent chart 已默认包含。
+成员集群需要授予引擎 ConfigMap 的读写权限，以及 Secret 的 `get`、`list`、`watch` 权限（引擎通过只含元数据的 informer 缓存检查 Secret 是否存在）；Agent chart 已默认包含。
 
 ### JobAttributes 结构
 

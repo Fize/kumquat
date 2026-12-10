@@ -32,10 +32,11 @@ rules:
 - apiGroups: [""]
   resources: ["configmaps"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-# Referenced Secrets are checked for existence only, by metadata.
+# Referenced Secrets are checked for existence through a metadata-only
+# informer cache, which needs list and watch.
 - apiGroups: [""]
   resources: ["secrets"]
-  verbs: ["get"]
+  verbs: ["get", "list", "watch"]
 {{- if .Values.addons.enabled }}
 - apiGroups: [""]
   resources: ["secrets", "configmaps", "serviceaccounts", "services", "events", "persistentvolumeclaims"]
