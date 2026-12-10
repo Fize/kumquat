@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,16 +37,18 @@ func TestResourceTableCommands(t *testing.T) {
 		data   string
 		header string
 	}{
-		{"application list", []string{"get", "applications"}, `{"items":[{"id":"application_1","name":"demo","desired":{"application":{"template":{"containers":[{"image":"full-image"}]}}}}]}`, "NAME ID READY SCHED HEALTH SYNC"},
-		{"application detail", []string{"get", "app", "application_1"}, `{"id":"application_1","name":"demo"}`, "NAME ID READY SCHED HEALTH SYNC"},
+		{"application list", []string{"get", "applications"}, `{"items":[{"id":"application_1","name":"demo","desired":{"application":{"template":{"containers":[{"image":"full-image"}]}}}}]}`, "NAME ID STATUS REASON READY REVISION"},
+		{"application detail", []string{"get", "app", "application_1"}, `{"id":"application_1","name":"demo"}`, "NAME ID STATUS REASON READY REVISION"},
 		{"project pagination", []string{"get", "proj", "--page", "1"}, `{"list":[{"id":"project_1","name":"demo","moduleId":"module_1"}]}`, "NAME ID MODULE"},
 		{"permissions", []string{"get", "role", "role_1", "permissions"}, `{"permissions":[{"resource":"application","action":"read","effect":"allow"}]}`, "RESOURCE ACTION EFFECT"},
 		{"addons", []string{"get", "cluster", "hub", "addons"}, `{"addons":[{"name":"mcs-lighthouse","enabled":true}]}`, "NAME ENABLED STATE"},
 		{"addon alias", []string{"get", "cluster-addons", "hub"}, `{"addons":[{"name":"mcs-lighthouse"}]}`, "NAME ENABLED STATE"},
-		{"operation list", []string{"get", "operations", "--resource-id", "workspace_1"}, `{"list":[{"id":"op_1","state":"running","action":"create","resourceId":"workspace_1"}],"total":1}`, "ID STATE ACTION RESOURCE"},
-		{"operation", []string{"get", "op", "op_1"}, `{"id":"op_1","state":"succeeded"}`, "ID STATE ACTION RESOURCE"},
-		{"cluster named addons", []string{"get", "cluster", "addons"}, `{"id":"cluster_1","name":"addons","observed":{"cluster":{"state":"Online"}}}`, "NAME ID MODE SOURCE STATE LIFECYCLE VERSION SYNC"},
-		{"cluster named permissions", []string{"get", "cluster", "permissions"}, `{"id":"cluster_1","name":"permissions","observed":{"cluster":{"state":"Online"}}}`, "NAME ID MODE SOURCE STATE LIFECYCLE VERSION SYNC"},
+		{"operation list", []string{"get", "operations", "--resource-id", "workspace_1"}, `{"list":[{"id":"op_1","state":"running","action":"create","resourceId":"workspace_1"}],"total":1}`, "ID STATE ACTION KIND RESOURCE ACTOR"},
+		{"operation", []string{"get", "op", "op_1"}, `{"id":"op_1","state":"succeeded"}`, "ID STATE ACTION KIND RESOURCE ACTOR"},
+		{"cluster named addons", []string{"get", "cluster", "addons"}, `{"id":"cluster_1","name":"addons","observed":{"cluster":{"state":"Online"}}}`, "NAME ID MODE SOURCE STATUS REASON VERSION"},
+		{"revisions", []string{"get", "app", "application_1", "revisions"}, `{"list":[{"revision":2,"action":"scale","actor":"alice","current":true}],"total":2}`, "REVISION ACTION ACTOR CREATED CURRENT"},
+		{"roles", []string{"get", "roles"}, `[{"id":"role_1","name":"admin","builtin":true}]`, "NAME ID BUILTIN"},
+		{"cluster named permissions", []string{"get", "cluster", "permissions"}, `{"id":"cluster_1","name":"permissions","observed":{"cluster":{"state":"Online"}}}`, "NAME ID MODE SOURCE STATUS REASON VERSION"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -126,6 +129,68 @@ func TestRedirectedResourceOutput(t *testing.T) {
 				if !reflect.DeepEqual(before, after) {
 					t.Fatal("JSON lost fields")
 				}
+			}
+		})
+	}
+}
+
+func TestActionCommandsCallTheirEndpoints(t *testing.T) {
+	tests := []struct {
+		args   []string
+		stdin  string
+		method string
+		path   string
+		body   string
+		key    bool
+	}{
+		{[]string{"scale", "app", "application_1", "--replicas", "0"}, "", "POST", "/applications/application_1/scale", `{"replicas":0}`, true},
+		{[]string{"restart", "application_1"}, "", "POST", "/applications/application_1/restart", "", true},
+		{[]string{"rollout", "pause", "app", "application_1"}, "", "POST", "/applications/application_1/rollout/pause", "", true},
+		{[]string{"rollout", "resume", "application_1"}, "", "POST", "/applications/application_1/rollout/resume", "", true},
+		{[]string{"rollout", "promote", "application_1"}, "", "POST", "/applications/application_1/rollout/promote", "", true},
+		{[]string{"rollback", "ws", "workspace_1", "--to-revision", "3"}, "", "POST", "/workspaces/workspace_1/rollback", `{"revision":3}`, true},
+		{[]string{"retry", "op", "op_1"}, "", "POST", "/operations/op_1/retry", "", true},
+		{[]string{"user", "disable", "user_1"}, "", "POST", "/users/user_1/disable", "", false},
+		{[]string{"user", "enable", "user_1"}, "", "POST", "/users/user_1/enable", "", false},
+		{[]string{"user", "reset-password", "user_1", "--password-stdin"}, "s3cret-pw\n", "POST", "/users/user_1/reset-password", `{"newPassword":"s3cret-pw"}`, false},
+		{[]string{"get", "operations", "--state", "failed", "--kind", "application"}, "", "GET", "/operations?kind=application&state=failed", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			t.Setenv("KUMQUAT_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+			var method, path, body, key string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				method, path, key = r.Method, r.URL.RequestURI(), r.Header.Get("Idempotency-Key")
+				raw, _ := io.ReadAll(r.Body)
+				body = string(raw)
+				fmt.Fprint(w, `{"code":0,"data":{"id":"op_1","state":"pending","action":"scale"}}`)
+			}))
+			defer srv.Close()
+			var out bytes.Buffer
+			cmd := NewRootCmd(NewRootOptions(&out, &out))
+			cmd.SetIn(strings.NewReader(tt.stdin))
+			cmd.SetArgs(append([]string{"--server", srv.URL, "-o", "json"}, tt.args...))
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if method != tt.method || path != "/api/v1"+tt.path || body != tt.body || (key != "") != tt.key {
+				t.Fatalf("request = %s %s %q key=%q", method, path, body, key)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"scale", "app", "application_1"},
+		{"scale", "ws", "workspace_1", "--replicas", "2"},
+		{"rollback", "cluster", "cluster_1", "--to-revision", "1"},
+		{"rollback", "app", "application_1"},
+		{"user", "reset-password", "user_1"},
+	} {
+		t.Run("rejects "+strings.Join(args, " "), func(t *testing.T) {
+			t.Setenv("KUMQUAT_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+			cmd := NewRootCmd(NewRootOptions(&bytes.Buffer{}, &bytes.Buffer{}))
+			cmd.SetArgs(append([]string{"--server", "http://127.0.0.1:1"}, args...))
+			if err := cmd.Execute(); err == nil {
+				t.Fatal("expected an error")
 			}
 		})
 	}

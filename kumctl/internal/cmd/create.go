@@ -80,7 +80,7 @@ func (o *CreateOptions) Run(ctx context.Context, args []string) error {
 	}
 
 	validCreate := map[string]bool{
-		"users": true, "modules": true, "projects": true,
+		"users": true, "modules": true, "projects": true, "roles": true,
 		"workspaces": true, "applications": true, "clusters": true,
 	}
 	if !validCreate[targetResource] {

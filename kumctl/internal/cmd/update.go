@@ -29,6 +29,7 @@ Supported resources:
   - workspaces
   - applications
   - users
+  - roles (name; the permission table with 'update role <id> permissions')
   - clusters (labels and taints of any cluster; a kubeconfig rotates the
     credentials of a cluster registered with one)
   - cluster addons
@@ -37,7 +38,8 @@ Examples:
   kumctl update module mod_123 -f module.json
   kumctl update cluster cluster_123 -f cluster.json   # {"labels":{...},"taints":[{"key","value","effect"}]}
   kumctl update cluster kube-hub addons -f addons.json
-  kumctl update cluster-addons kube-hub -f addons.json`,
+  kumctl update cluster-addons kube-hub -f addons.json
+  kumctl update role role_123 permissions -f perms.json   # {"permissions":[{"resource","action","effect"}]}`,
 		Args: cobra.RangeArgs(2, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return opts.Run(cmd.Context(), args)
@@ -59,7 +61,7 @@ func (o *UpdateOptions) Run(ctx context.Context, args []string) error {
 		subResource = args[2]
 	}
 
-	if subResource != "" && subResource != "addons" {
+	if subResource != "" && subResource != "addons" && subResource != "permissions" {
 		return fmt.Errorf("unsupported update subresource %q", subResource)
 	}
 	canonical := resource.Canonical(rawResource)
@@ -81,9 +83,17 @@ func (o *UpdateOptions) Run(ctx context.Context, args []string) error {
 		return o.DoRequest(ctx, http.MethodPut, path, body, true)
 	}
 
-	// 2. Standard resource update
+	// 2. Role permission table, replaced as a whole.
+	if subResource == "permissions" {
+		if canonical != "roles" {
+			return fmt.Errorf("permissions update is only valid for roles")
+		}
+		return o.DoRequest(ctx, http.MethodPut, "/roles/"+url.PathEscape(name)+"/permissions", body, false)
+	}
+
+	// 3. Standard resource update
 	validUpdate := map[string]bool{
-		"users": true, "modules": true, "projects": true,
+		"users": true, "modules": true, "projects": true, "roles": true,
 		"workspaces": true, "applications": true, "clusters": true,
 	}
 	if !validUpdate[canonical] {

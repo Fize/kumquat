@@ -125,7 +125,7 @@ func (o *RootOptions) DoRequest(ctx context.Context, method, path string, body [
 	parts := strings.Split(strings.Trim(resourcePath, "/"), "/")
 	resource := parts[0]
 	if len(parts) == 3 && ((resource == "roles" && parts[2] == "permissions") ||
-		(resource == "clusters" && parts[2] == "addons")) {
+		(resource == "clusters" && parts[2] == "addons") || parts[2] == "revisions") {
 		resource = parts[2]
 	}
 	return o.print(result, resource)
@@ -199,6 +199,12 @@ func NewRootCmd(opts *RootOptions) *cobra.Command {
 		NewUpdateCmd(opts),
 		NewDeleteCmd(opts),
 		NewAdoptCmd(opts),
+		NewScaleCmd(opts),
+		NewRestartCmd(opts),
+		NewRolloutCmd(opts),
+		NewRollbackCmd(opts),
+		NewRetryCmd(opts),
+		NewUserCmd(opts),
 		NewLoginCmd(opts),
 		NewAuthCmd(opts),
 		NewConfigCmd(opts),

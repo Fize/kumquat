@@ -13,16 +13,16 @@ import (
 )
 
 func TestPrintResourceApplicationSummary(t *testing.T) {
-	input := []byte(`{"items":[{"id":"application_123","name":"demo","kind":"application","desired":{"application":{"replicas":2,"template":{"containers":[{"image":"nginx:alpine"}]}}},"observed":{"application":{"globalReplicas":2,"globalReadyReplicas":1,"schedulingPhase":"Scheduled","healthPhase":"Progressing"}},"syncState":"synced","moduleId":"module_hidden"}]}`)
+	input := []byte(`{"items":[{"id":"application_123","name":"demo","kind":"application","desired":{"application":{"replicas":2,"template":{"containers":[{"image":"nginx:alpine"}]}}},"observed":{"application":{"globalReplicas":2,"globalReadyReplicas":1,"schedulingPhase":"Scheduled","healthPhase":"Progressing"}},"status":{"phase":"Progressing","reason":"RollingOut","message":"1/2 replicas ready."},"revision":3,"syncState":"synced","moduleId":"module_hidden"}]}`)
 	var out bytes.Buffer
 	if err := PrintResource(&out, "table", "applications", input); err != nil {
 		t.Fatal(err)
 	}
 	lines := summaryLines(out.String())
-	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "NAME ID READY SCHED HEALTH SYNC" {
+	if len(lines) != 2 || strings.Join(strings.Fields(lines[0]), " ") != "NAME ID STATUS REASON READY REVISION" {
 		t.Fatalf("want summary header and one row, got %q", out.String())
 	}
-	if got := strings.Join(strings.Fields(lines[1]), " "); got != "demo application_123 1/2 Scheduled Progressing synced" {
+	if got := strings.Join(strings.Fields(lines[1]), " "); got != "demo application_123 Progressing RollingOut 1/2 3" {
 		t.Fatalf("unexpected summary row: %s", got)
 	}
 	for _, hidden := range []string{"nginx", "module_hidden", "DESIRED", "OBSERVED", "{"} {
@@ -34,16 +34,17 @@ func TestPrintResourceApplicationSummary(t *testing.T) {
 
 func TestPrintResourceSchemas(t *testing.T) {
 	tests := []struct{ resource, input, want string }{
-		{"workspaces", `{"items":[{"name":"team","id":"workspace_1","desired":{"workspace":{"namespace":"team-ns"}},"observed":{"workspace":{"ready":false}},"syncState":"pending"}]}`, "NAME ID NAMESPACE READY SYNC\nteam workspace_1 team-ns false pending"},
-		{"clusters", `{"id":"cluster_1","name":"hub","observed":{"cluster":{"connectionMode":"Hub","state":"Online","kubernetesVersion":"v1.29.2"}},"syncState":"synced","source":"api"}`, "NAME ID MODE SOURCE STATE LIFECYCLE VERSION SYNC\nhub cluster_1 Hub api Online - v1.29.2 synced"},
-		{"clusters", `{"id":"cluster_2","name":"edge","state":"discovered","observed":{"cluster":{"connectionMode":"Edge","state":"Pending"}},"syncState":"synced","source":"agent"}`, "NAME ID MODE SOURCE STATE LIFECYCLE VERSION SYNC\nedge cluster_2 Edge agent Pending discovered - synced"},
+		{"workspaces", `{"items":[{"name":"team","id":"workspace_1","desired":{"workspace":{"namespace":"team-ns"}},"observed":{"workspace":{"ready":false}},"status":{"phase":"Progressing","reason":"Applying"},"revision":2,"syncState":"pending"}]}`, "NAME ID NAMESPACE STATUS REASON REVISION\nteam workspace_1 team-ns Progressing Applying 2"},
+		{"clusters", `{"id":"cluster_1","name":"hub","observed":{"cluster":{"connectionMode":"Hub","state":"Online","kubernetesVersion":"v1.29.2"}},"status":{"phase":"Ready"},"syncState":"synced","source":"api"}`, "NAME ID MODE SOURCE STATUS REASON VERSION\nhub cluster_1 Hub api Ready - v1.29.2"},
+		{"clusters", `{"id":"cluster_2","name":"edge","state":"discovered","observed":{"cluster":{"connectionMode":"Edge","state":"Pending"}},"status":{"phase":"AwaitingAdoption","reason":"AgentRegistered"},"syncState":"synced","source":"agent"}`, "NAME ID MODE SOURCE STATUS REASON VERSION\nedge cluster_2 Edge agent AwaitingAdoption AgentRegistered -"},
 		{"modules", `[{"id":"module_1","name":"team","level":1,"path":"/team","children":[{"name":"hidden"}]}]`, "NAME ID LEVEL PATH\nteam module_1 1 /team"},
 		{"projects", `{"list":[{"id":"project_1","name":"demo","moduleId":"module_1","config":{"secret":"hidden"}}],"total":1}`, "NAME ID MODULE\ndemo project_1 module_1"},
-		{"users", `{"list":[{"id":"user_2","username":"alice","email":"a@example.test","roleId":"role_3","role":{"name":"guest"}}]}`, "USERNAME ID EMAIL ROLE\nalice user_2 a@example.test guest"},
-		{"roles", `[{"id":"role_1","name":"admin","createdAt":"hidden"}]`, "NAME ID\nadmin role_1"},
+		{"users", `{"list":[{"id":"user_2","username":"alice","email":"a@example.test","roleId":"role_3","role":{"name":"guest"},"disabled":true}]}`, "USERNAME ID EMAIL ROLE DISABLED\nalice user_2 a@example.test guest true"},
+		{"roles", `[{"id":"role_1","name":"admin","builtin":true,"createdAt":"hidden"}]`, "NAME ID BUILTIN\nadmin role_1 true"},
 		{"permissions", `{"permissions":[{"resource":"application","action":"read","effect":"allow"}]}`, "RESOURCE ACTION EFFECT\napplication read allow"},
-		{"operations", `{"id":"op_1","state":"failed","action":"create","resourceId":"application_1","error":"details in json"}`, "ID STATE ACTION RESOURCE\nop_1 failed create application_1"},
-		{"applications", `{"id":"op_2","state":"succeeded"}`, "ID STATE ACTION RESOURCE\nop_2 succeeded - -"},
+		{"operations", `{"id":"op_1","state":"failed","action":"scale","resourceId":"application_1","resourceKind":"application","resourceName":"web","actor":"alice","error":"details in json"}`, "ID STATE ACTION KIND RESOURCE ACTOR\nop_1 failed scale application web alice"},
+		{"applications", `{"id":"op_2","state":"succeeded"}`, "ID STATE ACTION KIND RESOURCE ACTOR\nop_2 succeeded - - - -"},
+		{"revisions", `{"list":[{"revision":2,"action":"rollback","actor":"alice","createdAt":"2026-01-02T03:04:05Z","current":true,"desired":{"application":{"replicas":1}}}],"total":2}`, "REVISION ACTION ACTOR CREATED CURRENT\n2 rollback alice 2026-01-02T03:04:05Z true"},
 		{"addons", `{"addons":[{"name":"mcs-lighthouse","enabled":true,"config":{"key":"hidden"}},{"name":"victoriametrics"}],"statuses":[{"name":"victoriametrics","state":"Disabled"},{"name":"mcs-lighthouse","state":"Running"}]}`, "NAME ENABLED STATE\nmcs-lighthouse true Running\nvictoriametrics false Disabled"},
 	}
 	for _, tt := range tests {
@@ -82,10 +83,10 @@ func TestPrintResourceTableBoundaries(t *testing.T) {
 		{"empty list", `{"items":[]}`, "Kumquat · Applications\nNo resources found."},
 		{"null list", `{"items":null}`, "Kumquat · Applications\nNo resources found."},
 		{"null response", `null`, ""},
-		{"no observations", `{"id":"application_1","name":"new","desired":{"application":{"replicas":3}}}`, "NAME ID READY SCHED HEALTH SYNC\nnew application_1 - - - -"},
-		{"zero replicas", `{"id":"application_1","name":"scaled-down","observed":{"application":{"globalReplicas":0,"globalReadyReplicas":0}}}`, "NAME ID READY SCHED HEALTH SYNC\nscaled-down application_1 0/0 - - -"},
-		{"partial counts", `{"id":"application_1","name":"partial","observed":{"application":{"globalReplicas":2}}}`, "NAME ID READY SCHED HEALTH SYNC\npartial application_1 - - - -"},
-		{"control characters", `{"id":"application_1","name":"line\nbreak\t\u001b[31m"}`, "NAME ID READY SCHED HEALTH SYNC\nline break [31m application_1 - - - -"},
+		{"no observations", `{"id":"application_1","name":"new","desired":{"application":{"replicas":3}}}`, "NAME ID STATUS REASON READY REVISION\nnew application_1 - - - -"},
+		{"zero replicas", `{"id":"application_1","name":"scaled-down","observed":{"application":{"globalReplicas":0,"globalReadyReplicas":0}}}`, "NAME ID STATUS REASON READY REVISION\nscaled-down application_1 - - 0/0 -"},
+		{"partial counts", `{"id":"application_1","name":"partial","observed":{"application":{"globalReplicas":2}}}`, "NAME ID STATUS REASON READY REVISION\npartial application_1 - - - -"},
+		{"control characters", `{"id":"application_1","name":"line\nbreak\t\u001b[31m"}`, "NAME ID STATUS REASON READY REVISION\nline break [31m application_1 - - - -"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -155,7 +156,8 @@ func TestPrintResourceUnicodeAndLongValues(t *testing.T) {
 func TestStatusColors(t *testing.T) {
 	for _, tt := range []struct{ header, value, prefix string }{
 		{"STATE", "succeeded", "\x1b[32m"}, {"STATE", "failed", "\x1b[31m"},
-		{"HEALTH", "Progressing", "\x1b[33m"}, {"SYNC", "synced", "\x1b[32m"},
+		{"STATUS", "Progressing", "\x1b[33m"}, {"STATUS", "Healthy", "\x1b[32m"}, {"STATUS", "AwaitingAdoption", "\x1b[33m"},
+		{"STATUS", "Offline", "\x1b[31m"}, {"HEALTH", "Progressing", ""},
 		{"READY", "true", "\x1b[32m"}, {"NAME", "failed", ""}, {"STATE", "Unrecognized", ""},
 		{"STATE", "Disabled", ""}, {"READY", "false", ""}, {"READY", "0/0", ""},
 	} {

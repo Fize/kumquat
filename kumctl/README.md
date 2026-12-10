@@ -59,10 +59,14 @@ kumctl get module mod_root children       # 查询模块子树
 kumctl get role 1 permissions             # 查询角色权限列表
 kumctl get cluster kube-hub addons        # 查询集群插件状态
 kumctl get operation op_123               # 查询异步操作状态
+kumctl get app application_123 revisions  # 查询应用（或工作空间）的期望状态版本历史
 
 # 过滤与分页
 kumctl get projects --module mod_root --page 1 --size 50
+kumctl get operations --state failed --kind application --action scale
 ```
+
+工作空间、应用、集群的表格都有统一的 `STATUS` 列（和 Web 一致，由 API 计算）：例如 Agent 自注册但还没纳管的集群是 `AwaitingAdoption`，不会显示为就绪；`REASON` 列给出原因，完整说明在 `-o json` 的 `status.message` 里。
 
 ### 2. 创建与更新 (create / update)
 ```bash
@@ -73,7 +77,14 @@ kumctl create -f application.json
 # 更新资源
 kumctl update module mod_123 -f module-update.json
 kumctl update cluster kube-hub addons -f addons.json
+
+# 自定义角色：创建、改名、整体替换权限表
+kumctl create roles -f role.json              # {"name":"release-manager","permissions":[{"resource":"application","action":"*","effect":"allow"}]}
+kumctl update role role_123 -f rename.json    # {"name":"releaser"}
+kumctl update role role_123 permissions -f perms.json
 ```
+
+内置角色（admin / member / guest）不能改名或删除，admin 的权限表固定；有用户的自定义角色不能删除。非管理员只能授予自己拥有的权限。
 
 ### 3. 删除 (delete)
 ```bash
@@ -113,7 +124,37 @@ kumctl update cluster cluster_123 -f cluster-update.json
 kumctl delete cluster cluster_123
 ```
 
-### 5. 纳管 (adopt)
+### 5. 应用操作与回滚
+
+每个操作都生成一个新的期望版本并返回异步操作，可加 `--wait` 等待完成。
+
+```bash
+kumctl scale app application_123 --replicas 3     # Deployment / StatefulSet / ReplicaSet
+kumctl restart app application_123                # 滚动重启所有 Pod
+kumctl rollout pause app application_123          # 发布暂停在当前步骤
+kumctl rollout resume app application_123
+kumctl rollout promote app application_123        # 批准集群正在等待的步骤
+kumctl rollback app application_123 --to-revision 4
+kumctl rollback ws workspace_123 --to-revision 2
+```
+
+失败的操作可以重试，但只限资源当前的最新版本；要撤销后来的修改请用回滚。操作不支持取消：期望版本一旦写入就会持续收敛，"取消"等同于回滚到上一个版本。
+
+```bash
+kumctl retry op_123 --wait
+```
+
+### 6. 用户管理
+
+```bash
+kumctl user disable user_123      # 禁用后无法登录，已签发的令牌也立即失效
+kumctl user enable user_123
+printf '%s\n' "$NEW_PASSWORD" | kumctl user reset-password user_123 --password-stdin
+```
+
+不能对自己的账户执行禁用或重置密码；最后一个可用的管理员不能被禁用。
+
+### 7. 纳管 (adopt)
 ```bash
 # 纳管 Agent 自注册的集群
 kumctl adopt cluster cluster_123

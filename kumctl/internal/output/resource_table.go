@@ -20,24 +20,24 @@ type tableColumn struct {
 
 var resourceColumns = map[string][]tableColumn{
 	"applications": {
-		{"NAME", "name"}, {"ID", "id"},
-		{"READY", "observed.application.globalReadyReplicas/observed.application.globalReplicas"},
-		{"SCHED", "observed.application.schedulingPhase"}, {"HEALTH", "observed.application.healthPhase"}, {"SYNC", "syncState"},
+		{"NAME", "name"}, {"ID", "id"}, {"STATUS", "status.phase"}, {"REASON", "status.reason"},
+		{"READY", "observed.application.globalReadyReplicas/observed.application.globalReplicas"}, {"REVISION", "revision"},
 	},
 	"workspaces": {
 		{"NAME", "name"}, {"ID", "id"}, {"NAMESPACE", "desired.workspace.namespace"},
-		{"READY", "observed.workspace.ready"}, {"SYNC", "syncState"},
+		{"STATUS", "status.phase"}, {"REASON", "status.reason"}, {"REVISION", "revision"},
 	},
 	"clusters": {
 		{"NAME", "name"}, {"ID", "id"}, {"MODE", "observed.cluster.connectionMode"}, {"SOURCE", "source"},
-		{"STATE", "observed.cluster.state"}, {"LIFECYCLE", "state"}, {"VERSION", "observed.cluster.kubernetesVersion"}, {"SYNC", "syncState"},
+		{"STATUS", "status.phase"}, {"REASON", "status.reason"}, {"VERSION", "observed.cluster.kubernetesVersion"},
 	},
 	"modules":     {{"NAME", "name"}, {"ID", "id"}, {"LEVEL", "level"}, {"PATH", "path"}},
 	"projects":    {{"NAME", "name"}, {"ID", "id"}, {"MODULE", "moduleId"}},
-	"users":       {{"USERNAME", "username"}, {"ID", "id"}, {"EMAIL", "email"}, {"ROLE", "role.name"}},
-	"roles":       {{"NAME", "name"}, {"ID", "id"}},
+	"users":       {{"USERNAME", "username"}, {"ID", "id"}, {"EMAIL", "email"}, {"ROLE", "role.name"}, {"DISABLED", "disabled"}},
+	"roles":       {{"NAME", "name"}, {"ID", "id"}, {"BUILTIN", "builtin"}},
 	"permissions": {{"RESOURCE", "resource"}, {"ACTION", "action"}, {"EFFECT", "effect"}},
-	"operations":  {{"ID", "id"}, {"STATE", "state"}, {"ACTION", "action"}, {"RESOURCE", "resourceId"}},
+	"operations":  {{"ID", "id"}, {"STATE", "state"}, {"ACTION", "action"}, {"KIND", "resourceKind"}, {"RESOURCE", "resourceName"}, {"ACTOR", "actor"}},
+	"revisions":   {{"REVISION", "revision"}, {"ACTION", "action"}, {"ACTOR", "actor"}, {"CREATED", "createdAt"}, {"CURRENT", "current"}},
 	"addons":      {{"NAME", "name"}, {"ENABLED", "enabled"}, {"STATE", "state"}},
 }
 
@@ -144,17 +144,17 @@ func statusCell(header, value string, color bool) string {
 		return value
 	}
 	switch header {
-	case "STATE", "HEALTH", "SYNC", "SCHED", "READY", "ENABLED":
+	case "STATE", "STATUS", "READY", "ENABLED":
 	default:
 		return value
 	}
 	var fg text.Color
 	switch strings.ToLower(value) {
-	case "succeeded", "running", "online", "healthy", "ready", "synced", "scheduled", "true":
+	case "succeeded", "healthy", "ready", "true":
 		fg = text.FgGreen
-	case "failed", "error", "unhealthy", "offline":
+	case "failed", "offline", "rejected", "degraded", "unschedulable", "partiallyfailed", "unsupported":
 		fg = text.FgRed
-	case "pending", "progressing", "runningwitherrors", "degraded", "syncing", "scheduling":
+	case "pending", "running", "retrying", "progressing", "connecting", "adopting", "awaitingadoption", "paused", "deleting", "stale":
 		fg = text.FgYellow
 	default:
 		return value

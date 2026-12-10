@@ -16,6 +16,9 @@ type GetOptions struct {
 
 	ModuleID    string
 	ResourceID  string
+	State       string
+	Kind        string
+	Action      string
 	Children    bool
 	Permissions bool
 	Page        int
@@ -64,6 +67,12 @@ Examples:
   # List async operations, optionally for one resource
   kumctl get operations --resource-id workspace_0a1b2c
 
+  # List failed application operations
+  kumctl get operations --state failed --kind application
+
+  # List the desired revisions of an application or workspace
+  kumctl get app application_0a1b2c revisions
+
   # Get async operation details
   kumctl get operation op_123`,
 		Args: cobra.RangeArgs(1, 3),
@@ -75,6 +84,9 @@ Examples:
 	cmd.Flags().StringVarP(&opts.ModuleID, "module", "m", "", "Module public ID to filter projects")
 	cmd.Flags().StringVar(&opts.ModuleID, "module-id", "", "Module public ID (alias for --module)")
 	cmd.Flags().StringVar(&opts.ResourceID, "resource-id", "", "Resource public ID to filter operations")
+	cmd.Flags().StringVar(&opts.State, "state", "", "Operation state to filter by (pending, running, retrying, succeeded, failed)")
+	cmd.Flags().StringVar(&opts.Kind, "kind", "", "Resource kind to filter operations by (workspace, application, cluster)")
+	cmd.Flags().StringVar(&opts.Action, "action", "", "Operation action to filter by, such as scale or rollback")
 	cmd.Flags().BoolVar(&opts.Children, "children", false, "List module children")
 	cmd.Flags().BoolVar(&opts.Permissions, "permissions", false, "List role permissions")
 	cmd.Flags().IntVar(&opts.Page, "page", 0, "Page number")
@@ -99,7 +111,7 @@ func (o *GetOptions) Run(ctx context.Context, args []string) error {
 		subResource = args[2]
 	}
 
-	if subResource != "" && subResource != "children" && subResource != "permissions" && subResource != "addons" {
+	if subResource != "" && subResource != "children" && subResource != "permissions" && subResource != "addons" && subResource != "revisions" {
 		return fmt.Errorf("unsupported get subresource %q", subResource)
 	}
 	selected := subResource
@@ -123,10 +135,10 @@ func (o *GetOptions) Run(ctx context.Context, args []string) error {
 	if o.ModuleID != "" && (canonical != "projects" || name != "" || selected != "") {
 		return fmt.Errorf("--module is only valid for listing projects")
 	}
-	if o.ResourceID != "" && (canonical != "operations" || name != "" || selected != "") {
-		return fmt.Errorf("--resource-id is only valid for listing operations")
+	if (o.ResourceID != "" || o.State != "" || o.Kind != "" || o.Action != "") && (canonical != "operations" || name != "" || selected != "") {
+		return fmt.Errorf("--resource-id, --state, --kind and --action are only valid for listing operations")
 	}
-	if (o.Page != 0 || o.Size != 0) && (name != "" || selected != "") {
+	if (o.Page != 0 || o.Size != 0) && (name != "" || (selected != "" && selected != "revisions")) {
 		return fmt.Errorf("pagination is only valid for listing resources")
 	}
 	if o.Page < 0 || o.Size < 0 {
@@ -146,6 +158,14 @@ func (o *GetOptions) Run(ctx context.Context, args []string) error {
 			return fmt.Errorf("permissions subresource is only valid for 'get role <id> permissions'")
 		}
 		path := "/roles/" + url.PathEscape(name) + "/permissions"
+		return o.DoRequest(ctx, http.MethodGet, path, nil, false)
+	}
+
+	if selected == "revisions" {
+		if (canonical != "applications" && canonical != "workspaces") || name == "" {
+			return fmt.Errorf("revisions subresource is only valid for 'get <application|workspace> <id> revisions'")
+		}
+		path := AddPagination("/"+canonical+"/"+url.PathEscape(name)+"/revisions", o.Page, o.Size)
 		return o.DoRequest(ctx, http.MethodGet, path, nil, false)
 	}
 
@@ -175,12 +195,18 @@ func (o *GetOptions) Run(ctx context.Context, args []string) error {
 	}
 
 	path = AddPagination(path, o.Page, o.Size)
-	if o.ResourceID != "" {
+	filters := url.Values{}
+	for key, value := range map[string]string{"resourceId": o.ResourceID, "state": o.State, "kind": o.Kind, "action": o.Action} {
+		if value != "" {
+			filters.Set(key, value)
+		}
+	}
+	if encoded := filters.Encode(); encoded != "" {
 		sep := "?"
 		if strings.Contains(path, "?") {
 			sep = "&"
 		}
-		path += sep + "resourceId=" + url.QueryEscape(o.ResourceID)
+		path += sep + encoded
 	}
 	return o.DoRequest(ctx, http.MethodGet, path, nil, false)
 }
