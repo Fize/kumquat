@@ -434,6 +434,48 @@ spec:
 
 ---
 
+## 跨集群 Pod 查询
+
+Engine 的聚合 API 提供只读资源 `clusterpods`（`cluster.kumquat.io/v1alpha1`，Kind `ClusterPod`），跨所有已接入的成员集群列出 Pod。数据直接来自 Manager 为调和维护的成员集群 informer 缓存，不访问成员集群，也不落库。
+
+```bash
+kubectl get clusterpods --field-selector metadata.namespace=order-prod
+kubectl get clusterpods -l kumquat.io/application-id=application_xxx --field-selector status.phase=Running
+```
+
+| 筛选 | 写法 |
+|------|------|
+| 集群 | `--field-selector cluster=<name>` |
+| 命名空间 | `--field-selector metadata.namespace=<ns>` |
+| 名称 | `--field-selector metadata.name=<name>` |
+| 节点 | `--field-selector spec.nodeName=<node>` |
+| 阶段 | `--field-selector status.phase=Running` |
+| 标签 | `-l <selector>`，如按应用 `kumquat.io/application-id=<id>` |
+
+字段选择器只支持等值匹配，可以用逗号组合。结果按集群、命名空间、名称排序，支持 `limit` 和 `continue` 分页，`metadata.remainingItemCount` 给出剩余条数。
+
+列表的 `sources` 字段逐个说明查询覆盖的集群：
+
+- `synced: false`：该集群的 Pod 仍在首次加载，或 Engine 连不上它（`message` 说明原因），本页不含它的 Pod；
+- `stale: true`：集群不是 Ready，返回的是它停止上报前最后看到的 Pod。
+
+Kumquat API 在此之上按权限提供 `GET /api/v1/applications/{id}/pods`、`/workspaces/{id}/pods` 和 `/clusters/{id}/pods`，支持 `cluster`、`node`、`phase`、`name` 筛选（集群维度另有 `namespace`）和 `page`/`size` 分页，控制台应用和工作空间的“运行”标签页、集群的“Pod”标签页即使用它们。
+
+### 日志与事件
+
+日志和事件不进缓存，每次请求时经 Engine 的集群连接从成员集群实时读取。聚合 API 以“只创建、不存储”的请求对象提供（与 TokenReview 相同）：
+
+| 资源 | `spec` | `status` |
+|------|--------|----------|
+| `clusterpodlogs`（`ClusterPodLog`） | `cluster`、`namespace`、`pod`，可选 `container`、`previous`（读上次退出的实例，即崩溃的那个）、`tailLines`（默认 500，最多 5000） | `content`；超过 2 MiB 时只保留末尾，`truncated: true` |
+| `clusterpodevents`（`ClusterPodEvents`） | `cluster`、`namespace`、`pod` | `items`：类型、原因、消息、次数、首次与最近时间、上报组件，最近的在前 |
+
+Kumquat API 对应提供 `GET /api/v1/{applications|workspaces|clusters}/{id}/pods/{pod}/log` 和 `.../events`，`cluster` 必填，集群维度还需要 `namespace`。API 先在该资源自己的 Pod 中找到这个 Pod，找不到返回 404，因此只能读到有权查看的资源的 Pod。容器还没有日志（未启动，或没有上一个实例）时返回 400，并带上成员集群的原因；Engine 或成员集群无法应答时返回 503。
+
+读取日志需要成员集群上的 `pods/log` 的 `get` 权限，读取事件需要 `events` 的 `list` 权限。Agent chart 已包含这两项；Manager chart 也为本地 Hub 授予了 `pods/log`；远程 Hub 集群需要在注册时使用的凭据上授予这两项权限。
+
+**缓存与内存**：Manager 与每个已接入且 Ready 的集群建立连接后即开始加载该集群的全部 Pod。缓存中的 Pod 只保留查询、心跳和配置回收需要的字段（元数据去掉 `managedFields` 和 last-applied 注解；容器只留名称、镜像、资源请求和 ConfigMap 引用；状态去掉逐容器的历史和镜像 ID），以控制十万级 Pod 的内存占用。查询在内存中过滤，不建额外索引。
+
 ## ManagedCluster
 
 ManagedCluster 定义 Kumquat Engine 管理的成员集群。这是一个集群级别的资源（非命名空间）。
@@ -713,7 +755,7 @@ spec:
 - **认证与用户**：`/api/v1/auth/login`, `/api/v1/auth/me`, `/api/v1/users`, `/api/v1/roles`
 - **层级租户模型**：`/api/v1/modules`（树形模块管理）, `/api/v1/projects`（项目归属）
 - **多集群资源管控**：`/api/v1/workspaces`, `/api/v1/applications`, `/api/v1/clusters`
-- **异步操作与幂等追溯**：`/api/v1/operations`（列表，可按 `resourceId` 过滤）, `/api/v1/operations/{id}`（支持通过 `Idempotency-Key` 保证写入幂等与异步任务追踪）
+- **异步操作与幂等追溯**：`/api/v1/operations`（列表，可按 `resourceId`、`state`、`kind`、`action` 过滤，`actor=me` 只看自己发起的）, `/api/v1/operations/{id}`（支持通过 `Idempotency-Key` 保证写入幂等与异步任务追踪）
 
 约定：
 

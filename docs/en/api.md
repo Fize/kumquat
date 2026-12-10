@@ -184,6 +184,48 @@ spec:
 
 ---
 
+## Pods Across Clusters
+
+Engine's aggregated API serves the read-only resource `clusterpods` (`cluster.kumquat.io/v1alpha1`, kind `ClusterPod`): pods of every adopted member cluster, read straight from the member-cluster informer caches the manager keeps for reconciling. Queries never reach member clusters and nothing is stored.
+
+```bash
+kubectl get clusterpods --field-selector metadata.namespace=order-prod
+kubectl get clusterpods -l kumquat.io/application-id=application_xxx --field-selector status.phase=Running
+```
+
+| Filter | How |
+|--------|-----|
+| Cluster | `--field-selector cluster=<name>` |
+| Namespace | `--field-selector metadata.namespace=<ns>` |
+| Name | `--field-selector metadata.name=<name>` |
+| Node | `--field-selector spec.nodeName=<node>` |
+| Phase | `--field-selector status.phase=Running` |
+| Labels | `-l <selector>`, e.g. per application `kumquat.io/application-id=<id>` |
+
+Field selectors match exactly and combine with commas. Results are ordered by cluster, namespace and name, paged with `limit` and `continue`; `metadata.remainingItemCount` counts the rest.
+
+The list's `sources` describe every cluster the query covered:
+
+- `synced: false`: the cluster's pods are still loading, or Engine cannot reach it (see `message`); the page lacks its pods.
+- `stale: true`: the cluster is not Ready; its pods are the last ones Engine saw.
+
+On top of this, the Kumquat API serves `GET /api/v1/applications/{id}/pods`, `/workspaces/{id}/pods` and `/clusters/{id}/pods` under the caller's permissions, with `cluster`, `node`, `phase` and `name` filters (plus `namespace` for clusters) and `page`/`size` paging. The console's Runtime tabs of applications and workspaces and the Pods tab of clusters use them.
+
+### Logs and Events
+
+Logs and events are not cached: every request reads them from the member cluster through Engine's connection to it. The aggregated API serves them as requests that are created and never stored, like TokenReview:
+
+| Resource | `spec` | `status` |
+|----------|--------|----------|
+| `clusterpodlogs` (`ClusterPodLog`) | `cluster`, `namespace`, `pod`; optional `container`, `previous` (the instance that last exited, the one that crashed) and `tailLines` (default 500, at most 5000) | `content`; past 2 MiB only the end is kept and `truncated` is true |
+| `clusterpodevents` (`ClusterPodEvents`) | `cluster`, `namespace`, `pod` | `items`: type, reason, message, count, first and last time, reporting component, newest first |
+
+The Kumquat API serves `GET /api/v1/{applications|workspaces|clusters}/{id}/pods/{pod}/log` and `.../events`. `cluster` is required, and clusters also need `namespace`. The API first finds the pod among the resource's own pods and answers 404 otherwise, so only pods of resources the caller may read are reachable. A container without such a log yet (not started, or no previous instance) answers 400 with the member cluster's reason; 503 means Engine or the member cluster could not answer.
+
+Logs need `get` on `pods/log` and events `list` on `events` in the member cluster. The agent chart includes both, and the manager chart grants `pods/log` for the local hub. For a remote hub cluster, grant both to the credentials it was registered with.
+
+**Cache and memory**: once the manager connects to an adopted, Ready cluster it loads all of its pods. Cached pods keep only what queries, heartbeats and config cleanup read (metadata without `managedFields` and the last-applied annotation; containers with name, image, resource requests and ConfigMap references; status without per-container history and image IDs), to keep 100k pods affordable. Queries filter in memory without extra indexes.
+
 ## ManagedCluster
 
 ManagedCluster defines a member cluster and connection configuration.
@@ -295,7 +337,7 @@ Beyond Kubernetes CRDs, Kumquat provides a northbound HTTP REST API through the 
 - **Authentication & Users**: `/api/v1/auth/login`, `/api/v1/auth/me`, `/api/v1/users`, `/api/v1/roles`
 - **Tenant Hierarchy**: `/api/v1/modules` (Hierarchical module tree), `/api/v1/projects`
 - **Multi-Cluster Resources**: `/api/v1/workspaces`, `/api/v1/applications`, `/api/v1/clusters`
-- **Operations & Idempotency**: `/api/v1/operations` (list, filter by `resourceId`), `/api/v1/operations/{id}` (Track async operations with `Idempotency-Key` headers)
+- **Operations & Idempotency**: `/api/v1/operations` (list, filter by `resourceId`, `state`, `kind` and `action`; `actor=me` keeps the caller's own), `/api/v1/operations/{id}` (Track async operations with `Idempotency-Key` headers)
 
 Conventions:
 

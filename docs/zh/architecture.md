@@ -97,6 +97,8 @@ Manager 通过 kubeconfig 或 ServiceAccount Token 直接访问集群的 API Ser
 
 这类集群里没有 Agent，所以由 Manager 代为发送心跳：Manager 为每个远程 Hub 集群启动一个独立的 goroutine，相当于在 Manager 内运行的 Agent。节点和 Pod 数据来自该集群的 informer 缓存（与 Agent 一样，启动时 LIST 一次，之后只接收 watch 事件，缓存对象去掉了 `managedFields`），因此每次心跳只在内存中汇总，不会全量 LIST 成员集群。缓存在集群不可达时仍保留旧对象，所以每次心跳先用一次带鉴权的请求确认 API Server 可达，再从缓存汇总。每隔 `--hub-status-interval`（默认 1 分钟）写回与 Agent 心跳相同的状态字段（`lastKeepAliveTime`、`resourceSummary`、`nodeSummary`、`kubernetesVersion`）；失败的心跳不写任何字段。集群状态由 Cluster 控制器按与 Edge 集群相同的规则判定：首次心跳前保持 Pending，心跳新鲜时为 Ready，超过 `--heartbeat-timeout`（默认 5 分钟）没有心跳则变为 Offline。这些 goroutine 只在选主成功的 Manager 上运行，集群删除或转为其他模式时随之停止。调度器的容量过滤依赖这些状态。Engine 宿主集群（`apiServer: in-cluster://`）仍由本地上报模式的 Agent 推送状态。
 
+Manager 与每个已接入且 Ready 的成员集群（包括 Edge 集群，经隧道）都保持一份 informer 缓存：集群调和时即建立连接并开始加载 Pod。调和、心跳、配置回收都读这份缓存，聚合 API 的 `clusterpods` 跨集群 Pod 查询也直接读它（见 [API 文档](api.md#跨集群-pod-查询)）。聚合 API 和控制器一样只在 leader 上运行，所以查询总是落在持有缓存的进程上。
+
 **Edge 模式连接：**
 
 ```
