@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,19 +47,32 @@ func selectorFromEngine(in *metav1.LabelSelector) *dto.LabelSelector {
 	return out
 }
 
+// podFieldPaths maps the pod fields an environment variable may read to their
+// Downward API paths.
+var podFieldPaths = map[string]string{
+	dto.PodFieldName:           "metadata.name",
+	dto.PodFieldNamespace:      "metadata.namespace",
+	dto.PodFieldIP:             "status.podIP",
+	dto.PodFieldNodeName:       "spec.nodeName",
+	dto.PodFieldServiceAccount: "spec.serviceAccountName",
+}
+
 func envToEngine(in []dto.EnvironmentVariable) []corev1.EnvVar {
 	out := make([]corev1.EnvVar, len(in))
 	for i, env := range in {
 		out[i].Name = env.Name
-		if env.ValueFrom != nil {
-			ref := &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: env.ValueFrom.SecretName}, Key: env.ValueFrom.Key}
-			if env.ValueFrom.Optional {
+		switch {
+		case env.ValueFrom == nil:
+			out[i].Value = env.Value
+		case env.ValueFrom.Secret != nil:
+			ref := &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: env.ValueFrom.Secret.Name}, Key: env.ValueFrom.Secret.Key}
+			if env.ValueFrom.Secret.Optional {
 				optional := true
 				ref.Optional = &optional
 			}
 			out[i].ValueFrom = &corev1.EnvVarSource{SecretKeyRef: ref}
-		} else {
-			out[i].Value = env.Value
+		default:
+			out[i].ValueFrom = &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: podFieldPaths[env.ValueFrom.Pod]}}
 		}
 	}
 	return out
@@ -68,17 +82,128 @@ func envFromEngine(in []corev1.EnvVar) ([]dto.EnvironmentVariable, error) {
 	out := make([]dto.EnvironmentVariable, len(in))
 	for i, env := range in {
 		out[i].Name = env.Name
-		if env.Value != "" {
-			return nil, fmt.Errorf("inline environment value %q is unsupported", env.Name)
+		from := env.ValueFrom
+		switch {
+		case from == nil:
+			out[i].Value = env.Value
+		case from.SecretKeyRef != nil && from.ConfigMapKeyRef == nil && from.FieldRef == nil && from.ResourceFieldRef == nil:
+			ref := from.SecretKeyRef
+			out[i].ValueFrom = &dto.EnvValueSource{Secret: &dto.SecretKeyRef{Name: ref.Name, Key: ref.Key}}
+			if ref.Optional != nil {
+				out[i].ValueFrom.Secret.Optional = *ref.Optional
+			}
+		case from.FieldRef != nil && from.SecretKeyRef == nil && from.ConfigMapKeyRef == nil && from.ResourceFieldRef == nil:
+			field := ""
+			for name, path := range podFieldPaths {
+				if path == from.FieldRef.FieldPath {
+					field = name
+				}
+			}
+			if field == "" {
+				return nil, fmt.Errorf("environment %q reads unsupported pod field %q", env.Name, from.FieldRef.FieldPath)
+			}
+			out[i].ValueFrom = &dto.EnvValueSource{Pod: field}
+		default:
+			return nil, fmt.Errorf("environment %q must use a value, a secret or a pod field", env.Name)
 		}
-		if env.ValueFrom == nil || env.ValueFrom.SecretKeyRef == nil || env.ValueFrom.ConfigMapKeyRef != nil || env.ValueFrom.FieldRef != nil || env.ValueFrom.ResourceFieldRef != nil {
-			return nil, fmt.Errorf("environment %q must use secretKeyRef", env.Name)
+	}
+	return out, nil
+}
+
+// fileModeToEngine parses an octal permission such as "0644".
+func fileModeToEngine(field, in string) (*int32, error) {
+	if in == "" {
+		return nil, nil
+	}
+	mode, err := strconv.ParseInt(in, 8, 32)
+	if err != nil || mode < 0 || mode > 0o777 {
+		return nil, fmt.Errorf("%s: %q is not an octal permission between 0000 and 0777", field, in)
+	}
+	out := int32(mode)
+	return &out, nil
+}
+
+func fileModeFromEngine(in *int32) string {
+	if in == nil {
+		return ""
+	}
+	return fmt.Sprintf("%04o", *in)
+}
+
+func configsToEngine(in []dto.Config) ([]appsv1alpha1.ApplicationConfig, error) {
+	var out []appsv1alpha1.ApplicationConfig
+	for i, c := range in {
+		mode, err := fileModeToEngine(fmt.Sprintf("configs[%d].mode", i), c.Mode)
+		if err != nil {
+			return nil, err
 		}
-		ref := env.ValueFrom.SecretKeyRef
-		out[i].ValueFrom = &dto.SecretKeyRef{SecretName: ref.Name, Key: ref.Key}
-		if ref.Optional != nil {
-			out[i].ValueFrom.Optional = *ref.Optional
+		out = append(out, appsv1alpha1.ApplicationConfig{Name: c.Name, Type: appsv1alpha1.ConfigType(c.Type), Data: c.Data, BinaryData: c.BinaryData, Path: c.Path, Mode: mode, Containers: c.Containers})
+	}
+	return out, nil
+}
+
+func configsFromEngine(in []appsv1alpha1.ApplicationConfig) []dto.Config {
+	var out []dto.Config
+	for _, c := range in {
+		out = append(out, dto.Config{Name: c.Name, Type: string(c.Type), Data: c.Data, BinaryData: c.BinaryData, Path: c.Path, Mode: fileModeFromEngine(c.Mode), Containers: c.Containers})
+	}
+	return out
+}
+
+func secretsToEngine(in []dto.SecretMount) ([]appsv1alpha1.SecretMount, error) {
+	var out []appsv1alpha1.SecretMount
+	for i, s := range in {
+		mode, err := fileModeToEngine(fmt.Sprintf("secrets[%d].mode", i), s.Mode)
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, appsv1alpha1.SecretMount{Name: s.Name, Path: s.Path, Mode: mode, Optional: s.Optional, Containers: s.Containers})
+	}
+	return out, nil
+}
+
+func secretsFromEngine(in []appsv1alpha1.SecretMount) []dto.SecretMount {
+	var out []dto.SecretMount
+	for _, s := range in {
+		out = append(out, dto.SecretMount{Name: s.Name, Path: s.Path, Mode: fileModeFromEngine(s.Mode), Optional: s.Optional, Containers: s.Containers})
+	}
+	return out
+}
+
+func overridesToEngine(in []dto.PolicyOverride) ([]appsv1alpha1.PolicyOverride, error) {
+	var out []appsv1alpha1.PolicyOverride
+	for i, override := range in {
+		item := appsv1alpha1.PolicyOverride{ClusterSelector: selectorToEngine(override.ClusterSelector)}
+		for j, c := range override.Containers {
+			resources, err := requirementsToEngine(fmt.Sprintf("overrides[%d].containers[%d].resources", i, j), c.Resources)
+			if err != nil {
+				return nil, err
+			}
+			item.Containers = append(item.Containers, appsv1alpha1.ContainerOverride{Name: c.Name, Image: c.Image, Env: envToEngine(c.Env), Resources: resources, Command: c.Command, Args: c.Args})
+		}
+		for _, c := range override.Configs {
+			item.Configs = append(item.Configs, appsv1alpha1.ConfigOverride{Name: c.Name, Data: c.Data, BinaryData: c.BinaryData})
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func overridesFromEngine(in []appsv1alpha1.PolicyOverride) ([]dto.PolicyOverride, error) {
+	var out []dto.PolicyOverride
+	for _, override := range in {
+		item := dto.PolicyOverride{ClusterSelector: selectorFromEngine(override.ClusterSelector)}
+		for _, c := range override.Containers {
+			env, err := envFromEngine(c.Env)
+			if err != nil {
+				return nil, err
+			}
+			item.Containers = append(item.Containers, dto.ContainerOverride{Name: c.Name, Image: c.Image, Env: env, Resources: requirementsFromEngine(c.Resources), Command: c.Command, Args: c.Args})
+		}
+		for _, c := range override.Configs {
+			item.Configs = append(item.Configs, dto.ConfigOverride{Name: c.Name, Data: c.Data, BinaryData: c.BinaryData})
+		}
+		out = append(out, item)
 	}
 	return out, nil
 }
@@ -313,12 +438,14 @@ func applicationSpec(in dto.ApplicationDesired) (appsv1alpha1.ApplicationSpec, e
 	for _, tol := range in.ClusterTolerations {
 		spec.ClusterTolerations = append(spec.ClusterTolerations, corev1.Toleration{Key: tol.Key, Operator: corev1.TolerationOperator(tol.Operator), Value: tol.Value, Effect: corev1.TaintEffect(tol.Effect), TolerationSeconds: tol.TolerationSeconds})
 	}
-	for i, override := range in.Overrides {
-		item := appsv1alpha1.PolicyOverride{ClusterSelector: selectorToEngine(override.ClusterSelector), Image: override.Image, Env: envToEngine(override.Env), Command: override.Command, Args: override.Args}
-		if item.Resources, err = requirementsToEngine(fmt.Sprintf("overrides[%d].resources", i), override.Resources); err != nil {
-			return appsv1alpha1.ApplicationSpec{}, err
-		}
-		spec.Overrides = append(spec.Overrides, item)
+	if spec.Overrides, err = overridesToEngine(in.Overrides); err != nil {
+		return appsv1alpha1.ApplicationSpec{}, err
+	}
+	if spec.Configs, err = configsToEngine(in.Configs); err != nil {
+		return appsv1alpha1.ApplicationSpec{}, err
+	}
+	if spec.Secrets, err = secretsToEngine(in.Secrets); err != nil {
+		return appsv1alpha1.ApplicationSpec{}, err
 	}
 	if in.Resiliency != nil {
 		spec.Resiliency = &appsv1alpha1.ResiliencyPolicy{MinAvailable: in.Resiliency.MinAvailable, MaxUnavailable: in.Resiliency.MaxUnavailable}
@@ -384,13 +511,11 @@ func applicationDesired(in appsv1alpha1.ApplicationSpec) (dto.ApplicationDesired
 	for _, tol := range in.ClusterTolerations {
 		out.ClusterTolerations = append(out.ClusterTolerations, dto.Toleration{Key: tol.Key, Operator: string(tol.Operator), Value: tol.Value, Effect: string(tol.Effect), TolerationSeconds: tol.TolerationSeconds})
 	}
-	for _, override := range in.Overrides {
-		env, err := envFromEngine(override.Env)
-		if err != nil {
-			return dto.ApplicationDesired{}, err
-		}
-		out.Overrides = append(out.Overrides, dto.PolicyOverride{ClusterSelector: selectorFromEngine(override.ClusterSelector), Image: override.Image, Env: env, Command: override.Command, Args: override.Args, Resources: requirementsFromEngine(override.Resources)})
+	if out.Overrides, err = overridesFromEngine(in.Overrides); err != nil {
+		return dto.ApplicationDesired{}, err
 	}
+	out.Configs = configsFromEngine(in.Configs)
+	out.Secrets = secretsFromEngine(in.Secrets)
 	if in.Resiliency != nil {
 		out.Resiliency = &dto.ResiliencyPolicy{MinAvailable: in.Resiliency.MinAvailable, MaxUnavailable: in.Resiliency.MaxUnavailable}
 	}

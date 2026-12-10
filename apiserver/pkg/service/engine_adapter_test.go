@@ -16,39 +16,58 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
-func TestApplicationAdapterExplicitAdvancedAndSecretRefRoundTrip(t *testing.T) {
+func TestApplicationAdapterConfigAndEnvironmentRoundTrip(t *testing.T) {
 	resources := &dto.ResourceRequirements{Limits: dto.ResourceList{"cpu": "1"}}
 	in := dto.ApplicationDesired{
-		Workload:           dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"},
-		Selector:           &dto.LabelSelector{MatchLabels: map[string]string{"tier": "api"}},
-		Template:           dto.PodTemplate{Labels: map[string]string{"app": "demo"}, Containers: []dto.Container{{Name: "app", Image: "nginx", Env: []dto.EnvironmentVariable{{Name: "MAIN_TOKEN", ValueFrom: &dto.SecretKeyRef{SecretName: "main", Key: "token"}}}}}},
+		Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"},
+		Selector: &dto.LabelSelector{MatchLabels: map[string]string{"tier": "api"}},
+		Template: dto.PodTemplate{Labels: map[string]string{"app": "demo"}, Containers: []dto.Container{{Name: "app", Image: "nginx", Env: []dto.EnvironmentVariable{
+			{Name: "MODE", Value: "prod"},
+			{Name: "MAIN_TOKEN", ValueFrom: &dto.EnvValueSource{Secret: &dto.SecretKeyRef{Name: "main", Key: "token"}}},
+			{Name: "POD_IP", ValueFrom: &dto.EnvValueSource{Pod: dto.PodFieldIP}},
+		}}}},
 		ClusterTolerations: []dto.Toleration{{Key: "dedicated", Operator: "Equal", Value: "api", Effect: "NoSchedule"}},
-		Overrides:          []dto.PolicyOverride{{ClusterSelector: &dto.LabelSelector{MatchLabels: map[string]string{"region": "east"}}, Image: "nginx:2", Env: []dto.EnvironmentVariable{{Name: "OVERRIDE_TOKEN", ValueFrom: &dto.SecretKeyRef{SecretName: "override", Key: "token", Optional: true}}}, Resources: resources, Command: []string{"run"}, Args: []string{"--safe"}}},
+		Overrides: []dto.PolicyOverride{{
+			ClusterSelector: &dto.LabelSelector{MatchLabels: map[string]string{"region": "east"}},
+			Containers:      []dto.ContainerOverride{{Name: "app", Image: "nginx:2", Env: []dto.EnvironmentVariable{{Name: "OVERRIDE_TOKEN", ValueFrom: &dto.EnvValueSource{Secret: &dto.SecretKeyRef{Name: "override", Key: "token", Optional: true}}}}, Resources: resources, Command: []string{"run"}, Args: []string{"--safe"}}},
+			Configs:         []dto.ConfigOverride{{Name: "runtime", Data: map[string]string{"LOG_LEVEL": "debug"}}},
+		}},
+		Configs: []dto.Config{
+			{Name: "runtime", Type: dto.ConfigTypeEnv, Data: map[string]string{"LOG_LEVEL": "info"}},
+			{Name: "scripts", Type: dto.ConfigTypeFile, Path: "/opt/scripts", Mode: "0755", Data: map[string]string{"entry.sh": "#!/bin/sh"}, BinaryData: map[string][]byte{"blob": {1}}, Containers: []string{"app"}},
+		},
+		Secrets: []dto.SecretMount{{Name: "app-tls", Path: "/etc/tls", Mode: "0400", Optional: true}},
+	}
+	if err := validateApplication(in); err != nil {
+		t.Fatal(err)
 	}
 	spec, err := applicationSpec(in)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if *spec.Configs[1].Mode != 0o755 || spec.Configs[1].Type != appsv1alpha1.ConfigTypeFile {
+		t.Fatalf("config mapping=%#v", spec.Configs[1])
+	}
+	var tpl corev1.PodTemplateSpec
+	if err := json.Unmarshal(spec.Template.Raw, &tpl); err != nil {
+		t.Fatal(err)
+	}
+	if ref := tpl.Spec.Containers[0].Env[2].ValueFrom.FieldRef; ref == nil || ref.FieldPath != "status.podIP" {
+		t.Fatalf("pod field mapping=%#v", tpl.Spec.Containers[0].Env[2])
+	}
 	out, err := applicationDesired(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rebuilt, err := applicationSpec(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rebuilt.Overrides) != 1 || rebuilt.Overrides[0].Env[0].ValueFrom == nil || rebuilt.Overrides[0].Env[0].ValueFrom.SecretKeyRef == nil || rebuilt.Overrides[0].Env[0].ValueFrom.SecretKeyRef.Name != "override" {
-		t.Fatalf("override mapping=%#v", rebuilt.Overrides)
-	}
-	if out.Template.Containers[0].Env[0].ValueFrom == nil || out.Template.Containers[0].Env[0].ValueFrom.SecretName != "main" {
-		t.Fatalf("main env mapping=%#v", out.Template.Containers[0].Env)
-	}
-	if out.Overrides[0].Resources == nil || out.Overrides[0].Resources.Limits["cpu"] != "1" {
-		t.Fatal("resources were lost")
+	// JSON is the API's view; it ignores empty versus nil slices.
+	want, _ := json.Marshal(in)
+	got, _ := json.Marshal(out)
+	if string(want) != string(got) {
+		t.Fatalf("round trip changed the application:\nin  %s\nout %s", want, got)
 	}
 }
 
-func TestApplicationAdapterRejectsUnsupportedTemplateAndInlineOverride(t *testing.T) {
+func TestApplicationAdapterRejectsUnsupportedTemplateAndEnvironmentSource(t *testing.T) {
 	template := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx", VolumeMounts: []corev1.VolumeMount{{Name: "data", MountPath: "/data"}}}}, Volumes: []corev1.Volume{{Name: "data"}}}}
 	raw, _ := json.Marshal(template)
 	if _, err := applicationDesired(appsv1alpha1.ApplicationSpec{Workload: appsv1alpha1.WorkloadGVK{APIVersion: "apps/v1", Kind: "Deployment"}, Template: runtime.RawExtension{Raw: raw}}); err == nil {
@@ -56,9 +75,14 @@ func TestApplicationAdapterRejectsUnsupportedTemplateAndInlineOverride(t *testin
 	}
 	supported := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}}}
 	raw, _ = json.Marshal(supported)
-	spec := appsv1alpha1.ApplicationSpec{Workload: appsv1alpha1.WorkloadGVK{APIVersion: "apps/v1", Kind: "Deployment"}, Template: runtime.RawExtension{Raw: raw}, Overrides: []appsv1alpha1.PolicyOverride{{ClusterSelector: &metav1.LabelSelector{}, Env: []corev1.EnvVar{{Name: "TOKEN", Value: "secret"}}}}}
-	if _, err := applicationDesired(spec); err == nil {
-		t.Fatal("inline override was accepted")
+	for name, env := range map[string]corev1.EnvVar{
+		"configMapKeyRef": {Name: "A", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "x"}, Key: "k"}}},
+		"unlisted field":  {Name: "B", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"}}},
+	} {
+		spec := appsv1alpha1.ApplicationSpec{Workload: appsv1alpha1.WorkloadGVK{APIVersion: "apps/v1", Kind: "Deployment"}, Template: runtime.RawExtension{Raw: raw}, Overrides: []appsv1alpha1.PolicyOverride{{ClusterSelector: &metav1.LabelSelector{}, Containers: []appsv1alpha1.ContainerOverride{{Name: "app", Env: []corev1.EnvVar{env}}}}}}
+		if _, err := applicationDesired(spec); err == nil {
+			t.Fatalf("%s override was accepted", name)
+		}
 	}
 }
 
@@ -191,7 +215,7 @@ func TestApplicationAdapterRejectsInvalidTypedFields(t *testing.T) {
 			d.ClusterAffinity = &dto.ClusterAffinity{Preferred: []dto.WeightedClusterSelectorTerm{{Weight: 0, Preference: dto.ClusterSelectorTerm{MatchExpressions: []dto.ClusterSelectorRequirement{{Key: "a", Operator: "Exists"}}}}}}
 		},
 		"bad override quantity": func(d *dto.ApplicationDesired) {
-			d.Overrides = []dto.PolicyOverride{{Resources: &dto.ResourceRequirements{Requests: dto.ResourceList{"memory": "1 GB"}}}}
+			d.Overrides = []dto.PolicyOverride{{Containers: []dto.ContainerOverride{{Name: "app", Resources: &dto.ResourceRequirements{Requests: dto.ResourceList{"memory": "1 GB"}}}}}}
 		},
 	}
 	for name, mutate := range cases {

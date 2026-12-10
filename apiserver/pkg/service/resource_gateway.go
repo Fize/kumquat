@@ -497,18 +497,6 @@ func recordView(r model.ResourceRecord) (dto.ResourceView, error) {
 			return dto.ResourceView{}, fmt.Errorf("decode desired projection: %w", err)
 		}
 	}
-	if desired.Application != nil {
-		for i := range desired.Application.Template.Containers {
-			for j := range desired.Application.Template.Containers[i].Env {
-				desired.Application.Template.Containers[i].Env[j].Value = ""
-			}
-		}
-		for i := range desired.Application.Overrides {
-			for j := range desired.Application.Overrides[i].Env {
-				desired.Application.Overrides[i].Env[j].Value = ""
-			}
-		}
-	}
 	var observed dto.ObservedState
 	if r.ObservedJSON != "" {
 		if err := json.Unmarshal([]byte(r.ObservedJSON), &observed); err != nil {
@@ -1487,33 +1475,14 @@ func validateDesired(kind string, in dto.DesiredState, optional bool) error {
 		if in.Application == nil || in.Workspace != nil {
 			return errors.New("desired.application is required and must be the only desired state")
 		}
+		if err := validateApplication(*in.Application); err != nil {
+			return err
+		}
 		if _, err := applicationSpec(*in.Application); err != nil {
 			return err
 		}
-		for _, container := range in.Application.Template.Containers {
-			if err := validateEnvironment(container.Env); err != nil {
-				return err
-			}
-		}
-		for _, override := range in.Application.Overrides {
-			if err := validateEnvironment(override.Env); err != nil {
-				return err
-			}
-		}
 	default:
 		return fmt.Errorf("unsupported resource kind %q", kind)
-	}
-	return nil
-}
-
-func validateEnvironment(envs []dto.EnvironmentVariable) error {
-	for _, env := range envs {
-		if env.Value != "" {
-			return fmt.Errorf("inline environment value for %s is forbidden; use valueFrom.secretName/key", env.Name)
-		}
-		if env.ValueFrom == nil || env.ValueFrom.SecretName == "" || env.ValueFrom.Key == "" {
-			return fmt.Errorf("environment %s requires valueFrom.secretName and key", env.Name)
-		}
 	}
 	return nil
 }

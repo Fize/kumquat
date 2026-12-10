@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -279,24 +280,21 @@ func TestResourceGatewayConcurrentIdempotencyReturnsWinningOperation(t *testing.
 	}
 }
 
-func TestResourceGatewayRejectsAndRedactsInlineEnvironmentValues(t *testing.T) {
-	db := resourceDB(t)
-	g := NewResourceGateway(db, nil)
-	desired := dto.DesiredState{Application: &dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"}, Template: dto.PodTemplate{Containers: []dto.Container{{Name: "app", Image: "nginx", Env: []dto.EnvironmentVariable{{Name: "TOKEN", Value: "secret"}}}}}}}
-	if err := validateDesired(model.ResourceApplication, desired, false); err == nil {
-		t.Fatal("inline secret accepted")
-	}
-	desired.Application.Template.Containers[0].Env[0] = dto.EnvironmentVariable{Name: "TOKEN", ValueFrom: &dto.SecretKeyRef{SecretName: "app", Key: "token"}}
+func TestResourceGatewayAcceptsAndReturnsLiteralEnvironmentValues(t *testing.T) {
+	desired := dto.DesiredState{Application: &dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"}, Template: dto.PodTemplate{Containers: []dto.Container{{Name: "app", Image: "nginx", Env: []dto.EnvironmentVariable{{Name: "PORT", Value: "8080"}}}}}}}
 	if err := validateDesired(model.ResourceApplication, desired, false); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(desired)
 	view, err := recordView(model.ResourceRecord{DesiredJSON: string(raw)})
 	requireNoError(t, err)
-	if view.Desired.Application.Template.Containers[0].Env[0].Value != "" {
-		t.Fatal("inline value returned")
+	if view.Desired.Application.Template.Containers[0].Env[0].Value != "8080" {
+		t.Fatal("literal value was not returned; an edit would erase it")
 	}
-	_ = g
+	desired.Application.Template.Containers[0].Env[0].ValueFrom = &dto.EnvValueSource{Secret: &dto.SecretKeyRef{Name: "app", Key: "token"}}
+	if err := validateDesired(model.ResourceApplication, desired, false); err == nil {
+		t.Fatal("value and valueFrom together accepted")
+	}
 }
 
 func resourceDB(t *testing.T) *gorm.DB {
@@ -474,29 +472,26 @@ func TestResourceGatewayDeletingAndRevisionGuardsPreventStaleApply(t *testing.T)
 	}
 }
 
-func TestOverrideEnvironmentIsSecretOnlyPersistedAndRedacted(t *testing.T) {
+func TestOverrideTargetsContainersByNameAndPersists(t *testing.T) {
 	db := resourceDB(t)
 	_, project := createOwnershipFixture(t, db, "team", "project")
 	g := NewResourceGateway(db, nil)
 	ctx := context.Background()
 	ws, err := g.Create(ctx, model.ResourceWorkspace, ResourceInput{Name: "workspace", ProjectID: project.PublicID, Desired: dto.DesiredState{Workspace: &dto.WorkspaceDesired{Namespace: "tenant"}}}, "ws")
 	requireNoError(t, err)
-	base := dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"}, Template: dto.PodTemplate{Containers: []dto.Container{{Name: "app", Image: "nginx"}}}, Overrides: []dto.PolicyOverride{{Env: []dto.EnvironmentVariable{{Name: "TOKEN", Value: "plaintext"}}}}}
+	base := dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "Deployment"}, Template: dto.PodTemplate{Containers: []dto.Container{{Name: "app", Image: "nginx"}}}, Overrides: []dto.PolicyOverride{{Containers: []dto.ContainerOverride{{Name: "ghost", Env: []dto.EnvironmentVariable{{Name: "MODE", Value: "eu"}}}}}}}
 	if _, err := g.Create(ctx, model.ResourceApplication, ResourceInput{Name: "bad", WorkspaceID: ws.ResourceID, Desired: dto.DesiredState{Application: &base}}, "bad"); err == nil {
-		t.Fatal("inline override environment accepted")
+		t.Fatal("override of an unknown container accepted")
 	}
-	base.Overrides[0].Env[0] = dto.EnvironmentVariable{Name: "TOKEN", ValueFrom: &dto.SecretKeyRef{SecretName: "credentials", Key: "token"}}
+	base.Overrides[0].Containers[0].Name = "app"
+	base.Overrides[0].Containers[0].Env = append(base.Overrides[0].Containers[0].Env, dto.EnvironmentVariable{Name: "TOKEN", ValueFrom: &dto.EnvValueSource{Secret: &dto.SecretKeyRef{Name: "credentials", Key: "token"}}})
 	op, err := g.Create(ctx, model.ResourceApplication, ResourceInput{Name: "good", WorkspaceID: ws.ResourceID, Desired: dto.DesiredState{Application: &base}}, "good")
 	requireNoError(t, err)
 	var record model.ResourceRecord
 	requireNoError(t, db.First(&record, "id = ?", op.ResourceID).Error)
-	if strings.Contains(record.DesiredJSON, "plaintext") || !strings.Contains(record.DesiredJSON, "credentials") {
-		t.Fatalf("unsafe persistence: %s", record.DesiredJSON)
-	}
 	view, err := recordView(record)
 	requireNoError(t, err)
-	got := view.Desired.Application.Overrides[0].Env[0]
-	if got.Value != "" || got.ValueFrom == nil || got.ValueFrom.SecretName != "credentials" || got.ValueFrom.Key != "token" {
+	if got := view.Desired.Application.Overrides[0].Containers[0]; !reflect.DeepEqual(got, base.Overrides[0].Containers[0]) {
 		t.Fatalf("override round trip=%#v", got)
 	}
 }

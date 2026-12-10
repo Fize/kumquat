@@ -31,6 +31,8 @@ func TestResourceDTOsMatchSchemas(t *testing.T) {
 	}
 	pairs := map[string]interface{}{
 		"Container": dto.Container{}, "PodTemplate": dto.PodTemplate{}, "PolicyOverride": dto.PolicyOverride{},
+		"ContainerOverride": dto.ContainerOverride{}, "ConfigOverride": dto.ConfigOverride{}, "Config": dto.Config{}, "SecretMount": dto.SecretMount{},
+		"EnvironmentVariable": dto.EnvironmentVariable{}, "EnvValueSource": dto.EnvValueSource{}, "SecretKeyRef": dto.SecretKeyRef{},
 		"ResourceRequirements": dto.ResourceRequirements{}, "ApplicationDesired": dto.ApplicationDesired{},
 		"ClusterAffinity": dto.ClusterAffinity{}, "ClusterSelectorTerm": dto.ClusterSelectorTerm{},
 		"ClusterSelectorRequirement": dto.ClusterSelectorRequirement{}, "WeightedClusterSelectorTerm": dto.WeightedClusterSelectorTerm{},

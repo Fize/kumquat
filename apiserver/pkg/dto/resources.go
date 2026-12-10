@@ -31,13 +31,63 @@ type Toleration struct {
 	Effect            string `json:"effect,omitempty"`
 	TolerationSeconds *int64 `json:"tolerationSeconds,omitempty"`
 }
+
+// PolicyOverride changes containers and configs on the clusters it selects.
 type PolicyOverride struct {
-	ClusterSelector *LabelSelector        `json:"clusterSelector,omitempty"`
-	Image           string                `json:"image,omitempty"`
-	Env             []EnvironmentVariable `json:"env,omitempty"`
-	Resources       *ResourceRequirements `json:"resources,omitempty"`
-	Command         []string              `json:"command,omitempty"`
-	Args            []string              `json:"args,omitempty"`
+	ClusterSelector *LabelSelector      `json:"clusterSelector,omitempty"`
+	Containers      []ContainerOverride `json:"containers,omitempty" binding:"omitempty,dive"`
+	Configs         []ConfigOverride    `json:"configs,omitempty" binding:"omitempty,dive"`
+}
+
+// ContainerOverride changes one template container, matched by name.
+type ContainerOverride struct {
+	Name      string                `json:"name" binding:"required"`
+	Image     string                `json:"image,omitempty"`
+	Env       []EnvironmentVariable `json:"env,omitempty"`
+	Resources *ResourceRequirements `json:"resources,omitempty"`
+	Command   []string              `json:"command,omitempty"`
+	Args      []string              `json:"args,omitempty"`
+}
+
+// ConfigOverride replaces or adds keys of one config, matched by name.
+type ConfigOverride struct {
+	Name       string            `json:"name" binding:"required"`
+	Data       map[string]string `json:"data,omitempty"`
+	BinaryData map[string][]byte `json:"binaryData,omitempty"`
+}
+
+// Config types.
+const (
+	ConfigTypeEnv  = "env"
+	ConfigTypeFile = "file"
+)
+
+// Config is configuration data the platform renders into immutable
+// ConfigMaps and injects into the containers: an env config as environment
+// variables, a file config as one read-only file per key under Path.
+type Config struct {
+	Name       string            `json:"name" binding:"required"`
+	Type       string            `json:"type" binding:"required"`
+	Data       map[string]string `json:"data,omitempty"`
+	BinaryData map[string][]byte `json:"binaryData,omitempty"`
+	// Path is the directory of a file config's files; it defaults to
+	// /etc/kumquat/<name>.
+	Path string `json:"path,omitempty"`
+	// Mode is an octal file permission such as "0644".
+	Mode string `json:"mode,omitempty"`
+	// Containers limits injection to the named containers; empty means all.
+	Containers []string `json:"containers,omitempty"`
+}
+
+// SecretMount mounts an existing Secret of the member clusters as a
+// read-only directory. The platform never reads the Secret's data.
+type SecretMount struct {
+	Name     string `json:"name" binding:"required"`
+	Path     string `json:"path" binding:"required"`
+	Mode     string `json:"mode,omitempty"`
+	Optional bool   `json:"optional,omitempty"`
+	// Containers limits the mount to the named containers; empty means all.
+	Containers []string `json:"containers,omitempty"`
 }
 
 // ResourceList maps a resource name (cpu, memory, pods, ...) to a Kubernetes
@@ -177,18 +227,36 @@ type WorkloadRef struct {
 	Kind       string `json:"kind" binding:"required"`
 }
 
+// EnvironmentVariable has either a literal value or a valueFrom source.
 type EnvironmentVariable struct {
-	Name      string        `json:"name" binding:"required"`
-	Value     string        `json:"value,omitempty"`
-	ValueFrom *SecretKeyRef `json:"valueFrom,omitempty"`
+	Name      string          `json:"name" binding:"required"`
+	Value     string          `json:"value,omitempty"`
+	ValueFrom *EnvValueSource `json:"valueFrom,omitempty"`
+}
+
+// Pod fields an environment variable can read.
+const (
+	PodFieldName           = "name"
+	PodFieldNamespace      = "namespace"
+	PodFieldIP             = "ip"
+	PodFieldNodeName       = "nodeName"
+	PodFieldServiceAccount = "serviceAccount"
+)
+
+// EnvValueSource sets exactly one of its members.
+type EnvValueSource struct {
+	Secret *SecretKeyRef `json:"secret,omitempty"`
+	// Pod is a field of the running pod: name, namespace, ip, nodeName or
+	// serviceAccount.
+	Pod string `json:"pod,omitempty"`
 }
 
 // SecretKeyRef is an API-owned reference. Secret values never cross or persist
 // at the business API boundary.
 type SecretKeyRef struct {
-	SecretName string `json:"secretName" binding:"required"`
-	Key        string `json:"key" binding:"required"`
-	Optional   bool   `json:"optional,omitempty"`
+	Name     string `json:"name" binding:"required"`
+	Key      string `json:"key" binding:"required"`
+	Optional bool   `json:"optional,omitempty"`
 }
 
 type Container struct {
@@ -215,9 +283,11 @@ type ApplicationDesired struct {
 	JobAttributes      *JobAttributes    `json:"jobAttributes,omitempty"`
 	ClusterAffinity    *ClusterAffinity  `json:"clusterAffinity,omitempty"`
 	ClusterTolerations []Toleration      `json:"clusterTolerations,omitempty"`
-	Overrides          []PolicyOverride  `json:"overrides,omitempty"`
+	Overrides          []PolicyOverride  `json:"overrides,omitempty" binding:"omitempty,dive"`
 	Resiliency         *ResiliencyPolicy `json:"resiliency,omitempty"`
 	RolloutStrategy    *RolloutStrategy  `json:"rolloutStrategy,omitempty"`
+	Configs            []Config          `json:"configs,omitempty" binding:"omitempty,dive"`
+	Secrets            []SecretMount     `json:"secrets,omitempty" binding:"omitempty,dive"`
 	// RestartedAt, when set, restarts every pod once: it is the time of the
 	// last restart request.
 	RestartedAt *time.Time `json:"restartedAt,omitempty"`
