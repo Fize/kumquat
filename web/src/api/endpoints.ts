@@ -20,6 +20,9 @@ import type {
   OperationState,
   Page,
   Permission,
+  PodEvent,
+  PodLog,
+  PodPage,
   PermissionInput,
   Project,
   ProjectCreate,
@@ -42,7 +45,34 @@ export interface Paging {
   size?: number;
 }
 
+// PodFilter narrows a pod list; every filter matches exactly. namespace
+// applies to clusters only.
+export interface PodFilter extends Paging {
+  cluster?: string;
+  namespace?: string;
+  node?: string;
+  phase?: string;
+  name?: string;
+}
+
+// PodRef names one pod of a resource; namespace is needed for a cluster.
+export interface PodRef {
+  cluster: string;
+  namespace?: string;
+  name: string;
+}
+
+export interface PodLogQuery {
+  container?: string;
+  previous?: boolean;
+  tailLines?: number;
+}
+
+const podParams = (ref: PodRef, q: PodLogQuery = {}) => ({cluster: ref.cluster, namespace: ref.namespace, ...q, previous: q.previous || undefined});
+
 export interface OperationFilter extends Paging {
+  // me keeps the operations the caller submitted.
+  actor?: 'me';
   resourceId?: PublicID;
   state?: OperationState;
   kind?: 'workspace' | 'application' | 'cluster';
@@ -119,6 +149,10 @@ export const endpoints = {
     }),
   listWorkspaceRevisions: (id: PublicID, paging: Paging) =>
     request<Page<WorkspaceRevision>>({url: path('workspaces', id, 'revisions'), params: paging}),
+  listWorkspacePods: (id: PublicID, filter: PodFilter) => request<PodPage>({url: path('workspaces', id, 'pods'), params: filter}),
+  getWorkspacePodLog: (id: PublicID, ref: PodRef, q: PodLogQuery) =>
+    request<PodLog>({url: path('workspaces', id, 'pods', ref.name, 'log'), params: podParams(ref, q)}),
+  listWorkspacePodEvents: (id: PublicID, ref: PodRef) => request<PodEvent[]>({url: path('workspaces', id, 'pods', ref.name, 'events'), params: podParams(ref)}),
   rollbackWorkspace: (id: PublicID, revision: number, key: string) =>
     request<Operation>({method: 'POST', url: path('workspaces', id, 'rollback'), data: {revision}, headers: idem(key)}),
 
@@ -140,6 +174,10 @@ export const endpoints = {
     }),
   listApplicationRevisions: (id: PublicID, paging: Paging) =>
     request<Page<ApplicationRevision>>({url: path('applications', id, 'revisions'), params: paging}),
+  listApplicationPods: (id: PublicID, filter: PodFilter) => request<PodPage>({url: path('applications', id, 'pods'), params: filter}),
+  getApplicationPodLog: (id: PublicID, ref: PodRef, q: PodLogQuery) =>
+    request<PodLog>({url: path('applications', id, 'pods', ref.name, 'log'), params: podParams(ref, q)}),
+  listApplicationPodEvents: (id: PublicID, ref: PodRef) => request<PodEvent[]>({url: path('applications', id, 'pods', ref.name, 'events'), params: podParams(ref)}),
   rollbackApplication: (id: PublicID, revision: number, key: string) =>
     request<Operation>({method: 'POST', url: path('applications', id, 'rollback'), data: {revision}, headers: idem(key)}),
   scaleApplication: (id: PublicID, replicas: number, key: string) =>
@@ -156,6 +194,10 @@ export const endpoints = {
   // clusters
   listClusters: () => request<Items<ClusterResource>>({url: '/clusters'}),
   getCluster: (id: PublicID) => request<ClusterResource>({url: path('clusters', id)}),
+  listClusterPods: (id: PublicID, filter: PodFilter) => request<PodPage>({url: path('clusters', id, 'pods'), params: filter}),
+  getClusterPodLog: (id: PublicID, ref: PodRef, q: PodLogQuery) =>
+    request<PodLog>({url: path('clusters', id, 'pods', ref.name, 'log'), params: podParams(ref, q)}),
+  listClusterPodEvents: (id: PublicID, ref: PodRef) => request<PodEvent[]>({url: path('clusters', id, 'pods', ref.name, 'events'), params: podParams(ref)}),
   registerCluster: (body: ClusterRegistration, key: string) =>
     request<Operation>({method: 'POST', url: '/clusters', data: body, headers: idem(key)}),
   updateCluster: (id: PublicID, body: ClusterUpdate, key: string) =>

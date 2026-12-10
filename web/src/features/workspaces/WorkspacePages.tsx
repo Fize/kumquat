@@ -26,6 +26,7 @@ import {
 } from '../../design';
 import {useSession} from '../../app/session';
 import {useScope} from '../../app/scope';
+import {useTab} from '../../app/urlState';
 import {
   AdoptDialog,
   Conditions,
@@ -33,11 +34,11 @@ import {
  
   IdLink,
   ModuleLink,
-  OperationsTable,
   ProjectLink,
   ResourceStatus,
   Revisions,
 } from '../resources/shared';
+import {PodsPanel} from '../resources/pods';
 import {ConstraintsView, SelectorText} from '../resources/specViews';
 import {usageRatio} from '../../lib/desired';
 
@@ -166,7 +167,10 @@ export function WorkspaceDetailPage() {
   return <QueryState query={query}>{(ws) => <WorkspaceDetail ws={ws} />}</QueryState>;
 }
 
+const workspaceTabs = ['overview', 'apps', 'runtime', 'quota', 'configuration', 'history'] as const;
+
 function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
+  const [tab, setTab] = useTab(workspaceTabs);
   const {t, locale} = useI18n();
   const {user} = useSession();
   const navigate = useNavigate();
@@ -217,6 +221,8 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
       )}
       <Tabs
         label={t('Workspace sections')}
+        value={tab}
+        onChange={(v) => setTab(v)}
         items={[
           {
             value: 'overview',
@@ -313,6 +319,7 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
               </Card>
             ),
           },
+          {value: 'runtime', label: t('Runtime'), content: <PodsPanel scope="workspace" id={ws.id} />},
           {value: 'quota', label: t('Quota usage'), content: <QuotaUsage ws={ws} />},
           {
             value: 'configuration',
@@ -328,8 +335,7 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
               </div>
             ),
           },
-          {value: 'revisions', label: t('Revisions'), content: <Revisions kind="workspace" resource={ws} writable={writable && !unassigned} />},
-          {value: 'operations', label: t('Operations'), content: <OperationsTable resourceId={ws.id} />},
+          {value: 'history', label: t('Change history'), content: <Revisions kind="workspace" resource={ws} writable={writable && !unassigned} />},
         ]}
       />
       <DeleteResource resource={ws} open={removing} onOpenChange={setRemoving} remove={endpoints.deleteWorkspace} listPath="/workspaces" />

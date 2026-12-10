@@ -49,19 +49,22 @@ export function Drawer({
   title,
   children,
   footer,
+  wide,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
+  // wide fits content that needs room to read, such as logs.
+  wide?: boolean;
 }) {
   const {t} = useI18n();
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       <RDialog.Portal>
         <RDialog.Overlay className="overlay" />
-        <RDialog.Content className="drawer">
+        <RDialog.Content className={wide ? 'drawer drawer--wide' : 'drawer'}>
           <header className="drawer__header">
             <RDialog.Title className="dialog__title">{title}</RDialog.Title>
             <RDialog.Description className="visually-hidden">{title}</RDialog.Description>

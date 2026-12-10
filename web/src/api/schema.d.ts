@@ -380,6 +380,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workspaces/{id}/pods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        /** @description Pods in the workspace namespace on every cluster. Read from Engine's cache of the member clusters, ordered by cluster, namespace and name. sources tells, per cluster, whether its pods are included (synced) and whether they are the last ones seen before the cluster went offline (stale). 503 when Engine cannot answer. */
+        get: operations["listWorkspacePods"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{id}/pods/{pod}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+                /** @description Pod name. */
+                pod: components["parameters"]["PodPath"];
+            };
+            cookie?: never;
+        };
+        /** @description The tail of a container log, read from the member cluster through Engine and never cached. cluster is required; container defaults to the first container. previous reads the instance that last terminated, the one that crashed. 404 when the pod is not among the workspace's pods; 400 when the container has no such log yet; 503 when Engine or the member cluster cannot answer. */
+        get: operations["getWorkspacePodLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{id}/pods/{pod}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+                /** @description Pod name. */
+                pod: components["parameters"]["PodPath"];
+            };
+            cookie?: never;
+        };
+        /** @description Events of a pod, newest first, read from the member cluster through Engine. cluster is required; 404 when the pod is not among the workspace's pods; 503 when Engine or the member cluster cannot answer. */
+        get: operations["listWorkspacePodEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workspaces/{id}/rollback": {
         parameters: {
             query?: never;
@@ -483,6 +544,67 @@ export interface paths {
         put?: never;
         /** @description Makes an earlier revision's desired state the next revision. 409 for the current revision or a resource not managed here; 404 for an unknown revision. The rollout control and restart time stay as they are. */
         post: operations["rollbackApplication"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{id}/pods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        /** @description Pods of the application on every cluster it runs on. Read from Engine's cache of the member clusters, ordered by cluster, namespace and name. sources tells, per cluster, whether its pods are included (synced) and whether they are the last ones seen before the cluster went offline (stale). 503 when Engine cannot answer. */
+        get: operations["listApplicationPods"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{id}/pods/{pod}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+                /** @description Pod name. */
+                pod: components["parameters"]["PodPath"];
+            };
+            cookie?: never;
+        };
+        /** @description The tail of a container log, read from the member cluster through Engine and never cached. cluster is required; container defaults to the first container. previous reads the instance that last terminated, the one that crashed. 404 when the pod is not among the application's pods; 400 when the container has no such log yet; 503 when Engine or the member cluster cannot answer. */
+        get: operations["getApplicationPodLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{id}/pods/{pod}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+                /** @description Pod name. */
+                pod: components["parameters"]["PodPath"];
+            };
+            cookie?: never;
+        };
+        /** @description Events of a pod, newest first, read from the member cluster through Engine. cluster is required; 404 when the pod is not among the application's pods; 503 when Engine or the member cluster cannot answer. */
+        get: operations["listApplicationPodEvents"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -634,6 +756,67 @@ export interface paths {
         put?: never;
         /** @description Adopts an Edge cluster its agent registered (state discovered). Engine then takes its heartbeats and schedules onto it. 409 for any other cluster; Hub clusters are managed from creation. */
         post: operations["adoptCluster"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/clusters/{id}/pods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        /** @description Pods of the cluster, in every namespace or in one. Read from Engine's cache of the member clusters, ordered by cluster, namespace and name. sources tells, per cluster, whether its pods are included (synced) and whether they are the last ones seen before the cluster went offline (stale). 503 when Engine cannot answer. */
+        get: operations["listClusterPods"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/clusters/{id}/pods/{pod}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+                /** @description Pod name. */
+                pod: components["parameters"]["PodPath"];
+            };
+            cookie?: never;
+        };
+        /** @description The tail of a container log, read from the member cluster through Engine and never cached. cluster is required; namespace is required. container defaults to the first container. previous reads the instance that last terminated, the one that crashed. 404 when the pod is not among the cluster's pods; 400 when the container has no such log yet; 503 when Engine or the member cluster cannot answer. */
+        get: operations["getClusterPodLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/clusters/{id}/pods/{pod}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+                /** @description Pod name. */
+                pod: components["parameters"]["PodPath"];
+            };
+            cookie?: never;
+        };
+        /** @description Events of a pod, newest first, read from the member cluster through Engine. cluster is required; namespace is required. 404 when the pod is not among the cluster's pods; 503 when Engine or the member cluster cannot answer. */
+        get: operations["listClusterPodEvents"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1591,6 +1774,108 @@ export interface components {
             message: string;
             data: components["schemas"]["ClusterAddonsData"];
         };
+        /** @description Controller of the pod, such as its ReplicaSet or Job. */
+        PodOwner: {
+            kind: string;
+            name: string;
+        };
+        PodContainer: {
+            name: string;
+            image?: string;
+            ready: boolean;
+            /** Format: int32 */
+            restarts: number;
+            /**
+             * @description Empty before the kubelet reports the container.
+             * @enum {string}
+             */
+            state?: "Waiting" | "Running" | "Terminated";
+            /** @description Why a container waits or terminated: CrashLoopBackOff, ImagePullBackOff, OOMKilled, ... */
+            reason?: string;
+        };
+        Pod: {
+            cluster: string;
+            namespace: string;
+            name: string;
+            node?: string;
+            /** @enum {string} */
+            phase: "Pending" | "Running" | "Succeeded" | "Failed" | "Unknown";
+            /** @description The pod's own reason (Evicted, ...) or that of its first container that is not running. */
+            reason?: string;
+            message?: string;
+            ready: boolean;
+            readyContainers: number;
+            /**
+             * Format: int32
+             * @description Restarts of all containers.
+             */
+            restarts: number;
+            podIP?: string;
+            owner?: components["schemas"]["PodOwner"];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            startedAt?: string;
+            deleting: boolean;
+            containers: components["schemas"]["PodContainer"][];
+        };
+        PodSource: {
+            cluster: string;
+            /** @description False while Engine is still loading the cluster's pods or cannot reach it: the page lacks its pods. */
+            synced: boolean;
+            /** @description The cluster is not Ready: its pods are the last ones Engine saw. */
+            stale: boolean;
+            /** Format: date-time */
+            lastHeartbeatAt?: string;
+            message?: string;
+        };
+        PodPage: {
+            /** Format: int64 */
+            total: number;
+            page: number;
+            size: number;
+            list: components["schemas"]["Pod"][];
+            sources: components["schemas"]["PodSource"][];
+        };
+        PodLog: {
+            container: string;
+            previous: boolean;
+            content: string;
+            /** @description The log was cut at Engine's size limit (2 MiB). */
+            truncated: boolean;
+        };
+        PodLogEnvelope: {
+            /** @enum {integer} */
+            code: 0;
+            message: string;
+            data: components["schemas"]["PodLog"];
+        };
+        PodEvent: {
+            /** @description Normal or Warning. */
+            type: string;
+            reason?: string;
+            message?: string;
+            /** Format: int32 */
+            count: number;
+            /** Format: date-time */
+            firstSeenAt?: string;
+            /** Format: date-time */
+            lastSeenAt?: string;
+            /** @description The component that reported it, such as kubelet. */
+            source?: string;
+        };
+        PodEventListEnvelope: {
+            /** @enum {integer} */
+            code: 0;
+            message: string;
+            data: components["schemas"]["PodEvent"][];
+        };
+        PodPageEnvelope: {
+            /** @enum {integer} */
+            code: 0;
+            message: string;
+            data: components["schemas"]["PodPage"];
+        };
     };
     responses: {
         /** @description Login */
@@ -1773,12 +2058,58 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"];
             };
         };
+        /** @description Container log */
+        PodLog: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["PodLogEnvelope"];
+            };
+        };
+        /** @description Pod events */
+        PodEventList: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["PodEventListEnvelope"];
+            };
+        };
+        /** @description Pods */
+        PodPage: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["PodPageEnvelope"];
+            };
+        };
     };
     parameters: {
         PublicID: components["schemas"]["PublicID"];
         IdempotencyKey: string;
         Page: number;
         Size: number;
+        /** @description Only pods of this cluster. */
+        PodCluster: string;
+        /** @description Only pods of this namespace. */
+        PodNamespace: string;
+        /** @description Only pods on this node. */
+        PodNode: string;
+        PodPhase: "Pending" | "Running" | "Succeeded" | "Failed" | "Unknown";
+        /** @description Only the pod of this exact name. */
+        PodName: string;
+        /** @description Pod name. */
+        PodPath: string;
+        /** @description Member cluster the pod runs in. */
+        PodClusterRequired: string;
+        /** @description Container name; defaults to the first container. */
+        PodContainer: string;
+        /** @description Read the log of the instance that last terminated. */
+        PodPrevious: boolean;
+        /** @description Lines from the end, 1 to 5000; default 500. */
+        PodTailLines: number;
     };
     requestBodies: {
         Login: {
@@ -2489,6 +2820,83 @@ export interface operations {
             404: components["responses"]["Error"];
         };
     };
+    listWorkspacePods: {
+        parameters: {
+            query?: {
+                page?: components["parameters"]["Page"];
+                size?: components["parameters"]["Size"];
+                /** @description Only pods of this cluster. */
+                cluster?: components["parameters"]["PodCluster"];
+                /** @description Only pods on this node. */
+                node?: components["parameters"]["PodNode"];
+                phase?: components["parameters"]["PodPhase"];
+                /** @description Only the pod of this exact name. */
+                name?: components["parameters"]["PodName"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["PodPage"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getWorkspacePodLog: {
+        parameters: {
+            query: {
+                /** @description Member cluster the pod runs in. */
+                cluster: components["parameters"]["PodClusterRequired"];
+                /** @description Container name; defaults to the first container. */
+                container?: components["parameters"]["PodContainer"];
+                /** @description Read the log of the instance that last terminated. */
+                previous?: components["parameters"]["PodPrevious"];
+                /** @description Lines from the end, 1 to 5000; default 500. */
+                tailLines?: components["parameters"]["PodTailLines"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+                /** @description Pod name. */
+                pod: components["parameters"]["PodPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["PodLog"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listWorkspacePodEvents: {
+        parameters: {
+            query: {
+                /** @description Member cluster the pod runs in. */
+                cluster: components["parameters"]["PodClusterRequired"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+                /** @description Pod name. */
+                pod: components["parameters"]["PodPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["PodEventList"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
     rollbackWorkspace: {
         parameters: {
             query?: never;
@@ -2640,6 +3048,83 @@ export interface operations {
             400: components["responses"]["Error"];
             404: components["responses"]["Error"];
             409: components["responses"]["Error"];
+        };
+    };
+    listApplicationPods: {
+        parameters: {
+            query?: {
+                page?: components["parameters"]["Page"];
+                size?: components["parameters"]["Size"];
+                /** @description Only pods of this cluster. */
+                cluster?: components["parameters"]["PodCluster"];
+                /** @description Only pods on this node. */
+                node?: components["parameters"]["PodNode"];
+                phase?: components["parameters"]["PodPhase"];
+                /** @description Only the pod of this exact name. */
+                name?: components["parameters"]["PodName"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["PodPage"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getApplicationPodLog: {
+        parameters: {
+            query: {
+                /** @description Member cluster the pod runs in. */
+                cluster: components["parameters"]["PodClusterRequired"];
+                /** @description Container name; defaults to the first container. */
+                container?: components["parameters"]["PodContainer"];
+                /** @description Read the log of the instance that last terminated. */
+                previous?: components["parameters"]["PodPrevious"];
+                /** @description Lines from the end, 1 to 5000; default 500. */
+                tailLines?: components["parameters"]["PodTailLines"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+                /** @description Pod name. */
+                pod: components["parameters"]["PodPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["PodLog"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listApplicationPodEvents: {
+        parameters: {
+            query: {
+                /** @description Member cluster the pod runs in. */
+                cluster: components["parameters"]["PodClusterRequired"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+                /** @description Pod name. */
+                pod: components["parameters"]["PodPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["PodEventList"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     scaleApplication: {
@@ -2836,6 +3321,89 @@ export interface operations {
             409: components["responses"]["Error"];
         };
     };
+    listClusterPods: {
+        parameters: {
+            query?: {
+                page?: components["parameters"]["Page"];
+                size?: components["parameters"]["Size"];
+                /** @description Only pods of this cluster. */
+                cluster?: components["parameters"]["PodCluster"];
+                /** @description Only pods of this namespace. */
+                namespace?: components["parameters"]["PodNamespace"];
+                /** @description Only pods on this node. */
+                node?: components["parameters"]["PodNode"];
+                phase?: components["parameters"]["PodPhase"];
+                /** @description Only the pod of this exact name. */
+                name?: components["parameters"]["PodName"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["PodPage"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    getClusterPodLog: {
+        parameters: {
+            query: {
+                /** @description Member cluster the pod runs in. */
+                cluster: components["parameters"]["PodClusterRequired"];
+                /** @description Only pods of this namespace. */
+                namespace?: components["parameters"]["PodNamespace"];
+                /** @description Container name; defaults to the first container. */
+                container?: components["parameters"]["PodContainer"];
+                /** @description Read the log of the instance that last terminated. */
+                previous?: components["parameters"]["PodPrevious"];
+                /** @description Lines from the end, 1 to 5000; default 500. */
+                tailLines?: components["parameters"]["PodTailLines"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+                /** @description Pod name. */
+                pod: components["parameters"]["PodPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["PodLog"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    listClusterPodEvents: {
+        parameters: {
+            query: {
+                /** @description Member cluster the pod runs in. */
+                cluster: components["parameters"]["PodClusterRequired"];
+                /** @description Only pods of this namespace. */
+                namespace?: components["parameters"]["PodNamespace"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+                /** @description Pod name. */
+                pod: components["parameters"]["PodPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["PodEventList"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
     getClusterAddons: {
         parameters: {
             query?: never;
@@ -2874,6 +3442,8 @@ export interface operations {
                 state?: components["schemas"]["OperationState"];
                 kind?: "workspace" | "application" | "cluster";
                 action?: components["schemas"]["OperationAction"];
+                /** @description me keeps the operations the caller submitted. */
+                actor?: "me";
                 page?: components["parameters"]["Page"];
                 size?: components["parameters"]["Size"];
             };

@@ -1,8 +1,8 @@
 import {useState} from 'react';
-import {QueryClient, useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
+import {keepPreviousData, QueryClient, useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {endpoints, type OperationFilter, type Paging} from './endpoints';
 import {newIdempotencyKey, RequestError} from './client';
-import type {Operation, Page, PublicID, Revision} from './types';
+import type {Operation, Page, PodPage, PublicID, Revision} from './types';
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -151,6 +151,11 @@ export const useRevisions = (kind: 'application' | 'workspace', id: PublicID, pa
     queryFn: (): Promise<Page<Revision>> =>
       kind === 'application' ? endpoints.listApplicationRevisions(id, paging) : endpoints.listWorkspaceRevisions(id, paging),
   });
+
+// usePods polls one page of pods. The previous page stays on screen while
+// a changed filter or page loads.
+export const usePods = (key: readonly unknown[], fetch: () => Promise<PodPage>, enabled = true) =>
+  useQuery({queryKey: key, queryFn: fetch, enabled, refetchInterval: LIVE, placeholderData: keepPreviousData});
 
 const terminal = (op?: Operation) => op?.state === 'succeeded' || op?.state === 'failed';
 export const isTerminal = terminal;

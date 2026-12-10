@@ -17,7 +17,7 @@ interface NavEntry {
 }
 
 const groups: {label?: MessageKey; items: NavEntry[]}[] = [
-  {items: [{to: '/', label: 'Overview', icon: 'home'}]},
+  {items: [{to: '/', label: 'Workbench', icon: 'home'}]},
   {
     label: 'Delivery',
     items: [
@@ -26,10 +26,13 @@ const groups: {label?: MessageKey; items: NavEntry[]}[] = [
     ],
   },
   {
-    label: 'Infrastructure',
+    // The platform is for those who run the clusters. Everyone else follows
+    // their own changes on the workbench and in each resource's history; the
+    // operation log stays reachable from there.
+    label: 'Platform',
     items: [
       {to: '/clusters', label: 'Clusters', icon: 'cluster', resource: 'cluster'},
-      {to: '/operations', label: 'Operations', icon: 'activity'},
+      {to: '/operations', label: 'Operation log', icon: 'activity', resource: 'cluster'},
     ],
   },
   {
@@ -188,7 +191,7 @@ export function RequirePermission({resource, action = 'read'}: {resource: string
       <div className="empty">
         <span className="empty__title">{t('Access denied')}</span>
         <span>{t('Your role does not permit this page.')}</span>
-        <Link to="/">{t('Back to overview')}</Link>
+        <Link to="/">{t('Back to the workbench')}</Link>
       </div>
     );
   }
@@ -202,8 +205,8 @@ export function NotFound() {
   return (
     <div className="empty">
       <span className="empty__title">{t('Page not found')}</span>
-      <span>{t('Nothing lives at this address. Check the link, or start again from the overview.')}</span>
-      <Link to="/">{t('Back to overview')}</Link>
+      <span>{t('Nothing lives at this address. Check the link, or start again from the workbench.')}</span>
+      <Link to="/">{t('Back to the workbench')}</Link>
     </div>
   );
 }

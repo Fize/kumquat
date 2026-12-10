@@ -35,6 +35,7 @@ export function OperationListPage() {
     state: (params.get('state') ?? undefined) as OperationFilter['state'],
     kind: (params.get('kind') ?? undefined) as OperationFilter['kind'],
     action: (params.get('action') ?? undefined) as OperationFilter['action'],
+    actor: (params.get('actor') === 'me' ? 'me' : undefined) as OperationFilter['actor'],
   };
   const [page, setPage] = useState(1);
   const query = useOperations({...filter, page, size: SIZE});
@@ -49,13 +50,23 @@ export function OperationListPage() {
 
   return (
     <>
-      <PageHeader title={t('Operations')} description={t('Asynchronous changes to applications, workspaces and clusters within your module scope.')} />
+      <PageHeader title={t('Operation log')} description={t('Asynchronous changes to applications, workspaces and clusters within your module scope.')} />
       <div className="toolbar">
         <Field label={t('Status')}>
           <Select value={filter.state ?? ''} onChange={(v) => set('state', v)} options={[{value: '', label: t('All')}, ...stateOptions.map((o) => ({value: o.value, label: t(o.label)}))]} />
         </Field>
         <Field label={t('Kind')}>
           <Select value={filter.kind ?? ''} onChange={(v) => set('kind', v)} options={[{value: '', label: t('All')}, ...kindOptions.map((o) => ({value: o.value, label: t(o.label)}))]} />
+        </Field>
+        <Field label={t('Submitted by')}>
+          <Select
+            value={filter.actor ?? ''}
+            onChange={(v) => set('actor', v)}
+            options={[
+              {value: '', label: t('Anyone')},
+              {value: 'me', label: t('Me')},
+            ]}
+          />
         </Field>
         <Field label={t('Action')}>
           <Select
@@ -162,7 +173,7 @@ function OperationDetail({op}: {op: Operation}) {
   return (
     <>
       <PageHeader
-        breadcrumb={<Link to="/operations">{t('Operations')}</Link>}
+        breadcrumb={<Link to="/operations">{t('Operation log')}</Link>}
         title={
           <span className="row">
             <ActionLabel action={op.action} />

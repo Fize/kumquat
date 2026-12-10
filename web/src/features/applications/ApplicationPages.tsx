@@ -2,15 +2,18 @@ import {Fragment, useState} from 'react';
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
 import {endpoints} from '../../api/endpoints';
 import {keys, useApplication, useApplications, useSubmit, useWorkspaces} from '../../api/queries';
-import type {ApplicationDesired, ApplicationResource, ClusterApplicationStatus, Operation} from '../../api/types';
-import {useI18n} from '../../i18n';
+import type {ApplicationDesired, ApplicationResource, ClusterApplicationStatus, Operation, Pod} from '../../api/types';
+import {useI18n, type MessageKey} from '../../i18n';
 import {can, isAdmin} from '../../lib/permissions';
-import {formatTime} from '../../lib/format';
+import {formatTime, relativeTime} from '../../lib/format';
+import {useRecent} from '../../lib/recent';
+import {useTab} from '../../app/urlState';
 import {configDir} from '../../lib/desired';
 import {
   ActionsMenu,
   Button,
   Card,
+  CopyId,
   DataTable,
   Dialog,
   Empty,
@@ -32,15 +35,14 @@ import {
   AdoptDialog,
   Conditions,
   DeleteResource,
- 
   IdLink,
-  OperationsTable,
   ProjectLink,
   ResourceStatus,
   Revisions,
   SubmitError,
   useAccepted,
 } from '../resources/shared';
+import {PodIssues, PodsPanel, podKey} from '../resources/pods';
 import {AffinitySummary, RequirementsText, RolloutSummary, SelectorText, TolerationsText} from '../resources/specViews';
 
 const scalable = new Set(['Deployment', 'StatefulSet', 'ReplicaSet']);
@@ -174,24 +176,28 @@ export function ApplicationListPage() {
 export function ApplicationDetailPage() {
   const {id} = useParams();
   const query = useApplication(id);
+  useRecent(query.data);
   return <QueryState query={query}>{(app) => <ApplicationDetail app={app} />}</QueryState>;
 }
 
 // promotable reports whether some cluster waits at a step the desired state
 // has not approved yet; the API applies the same rule.
-function promotable(app: ApplicationResource): boolean {
+export function promotable(app: ApplicationResource): boolean {
   const control = app.desired.application.rolloutStrategy?.control;
   const next = Math.max(0, ...(app.observed.application?.clusters ?? []).filter((c) => c.rollout?.phase === 'Paused').map((c) => (c.rollout?.currentStep ?? 0) + 1));
   return next > 0 && (control?.approvedStep ?? 0) < next;
 }
 
-type Action = 'scale' | 'restart' | 'pause' | 'resume' | 'promote';
+type Action = 'scale' | 'restart' | 'pause' | 'resume' | 'promote' | 'rollback';
+
+const tabs = ['overview', 'runtime', 'configuration', 'history'] as const;
 
 function ApplicationDetail({app}: {app: ApplicationResource}) {
   const {t, locale} = useI18n();
   const {user} = useSession();
   const navigate = useNavigate();
   const workspaces = useWorkspaces();
+  const [tab, setTab] = useTab(tabs);
   const [removing, setRemoving] = useState(false);
   const [adopting, setAdopting] = useState(false);
   const [action, setAction] = useState<Action | null>(null);
@@ -204,6 +210,10 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
   const rollout = desired.rolloutStrategy;
   const paused = !!rollout?.control?.paused;
   const canPromote = !!rollout && !paused && promotable(app);
+  const openPod = (pod: Pod) => setTab('runtime', {cluster: pod.cluster, pod: podKey(pod)});
+  const unhealthy = (observed?.clusters ?? []).filter((c) => c.phase !== 'Healthy' && c.phase !== 'Progressing');
+  const showPods = () => setTab('runtime', unhealthy.length === 1 ? {cluster: unhealthy[0].clusterName} : {});
+  const notTrue = (observed?.conditions ?? []).filter((c) => c.status !== 'True');
 
   return (
     <>
@@ -215,7 +225,7 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
             <ResourceStatus resource={app} />
           </span>
         }
-        description={<code>{app.id}</code>}
+        description={<CopyId value={app.id} />}
         actions={
           <>
             {unassigned && isAdmin(user) && (
@@ -223,24 +233,28 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
                 {t('Adopt')}
               </Button>
             )}
-            {writable && canPromote && (
-              <Button variant="primary" icon="promote" onClick={() => setAction('promote')}>
-                {t('Promote')}
-              </Button>
-            )}
             {writable && (
               <Button icon="edit" onClick={() => navigate(`/applications/${app.id}/edit`)}>
                 {t('Edit')}
+              </Button>
+            )}
+            {writable && scalable.has(desired.workload.kind) && (
+              <Button icon="scale" onClick={() => setAction('scale')}>
+                {t('Scale')}
+              </Button>
+            )}
+            {writable && (
+              <Button icon="refresh" onClick={() => setAction('restart')}>
+                {t('Restart')}
               </Button>
             )}
             {writable && (
               <ActionsMenu
                 label={t('More actions for {name}', {name: app.name})}
                 actions={[
-                  {label: t('Scale'), icon: 'scale', hidden: !scalable.has(desired.workload.kind), onSelect: () => setAction('scale')},
-                  {label: t('Restart'), icon: 'refresh', onSelect: () => setAction('restart')},
                   {label: t('Pause rollout'), icon: 'pause', hidden: !rollout || paused, onSelect: () => setAction('pause')},
                   {label: t('Resume rollout'), icon: 'play', hidden: !rollout || !paused, onSelect: () => setAction('resume')},
+                  {label: t('Roll back to #{n}', {n: app.revision - 1}), icon: 'undo', hidden: app.revision < 2, onSelect: () => setAction('rollback')},
                   {label: t('Delete'), icon: 'trash', danger: true, onSelect: () => setRemoving(true)},
                 ]}
               />
@@ -248,15 +262,26 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
           </>
         }
       />
-      <StatusMessage app={app} canPromote={writable && canPromote} paused={paused} onPromote={() => setAction('promote')} onResume={() => setAction('resume')} />
+      <ReleaseBanner
+        app={app}
+        writable={writable}
+        canPromote={canPromote}
+        paused={paused}
+        onAction={setAction}
+        onShowPods={showPods}
+      />
       <Tabs
         label={t('Application sections')}
+        value={tab}
+        onChange={(v) => setTab(v)}
         items={[
           {
             value: 'overview',
             label: t('Overview'),
             content: (
               <div className="stack">
+                <ClusterRuntime clusters={observed?.clusters ?? []} rollout={!!rollout} onOpen={(cluster) => setTab('runtime', {cluster})} />
+                <PodIssues id={app.id} onOpen={openPod} />
                 <div className="grid-2">
                   <Card title={t('Summary')}>
                     <dl className="meta">
@@ -273,14 +298,18 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
                       <dt>{t('Images')}</dt>
                       <dd className="mono">{desired.template.containers.map((c) => c.image).join(', ')}</dd>
                       <dt>{t('Revision')}</dt>
-                      <dd>#{app.revision}</dd>
+                      <dd>
+                        <button type="button" className="link-button" onClick={() => setTab('history')}>
+                          #{app.revision}
+                        </button>
+                      </dd>
                       <dt>{t('Source')}</dt>
                       <dd>
                         <Tag>{app.source}</Tag>
                       </dd>
                     </dl>
                   </Card>
-                  <Card title={t('Runtime')}>
+                  <Card title={t('Replicas')}>
                     {observed ? (
                       <dl className="meta">
                         <dt>{t('Ready replicas')}</dt>
@@ -293,38 +322,25 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
                             <dd>{desired.replicas}</dd>
                           </>
                         )}
-                        <dt>{t('Clusters')}</dt>
-                        <dd>{observed.clusters?.length ?? 0}</dd>
                         <dt>{t('Observed at')}</dt>
-                        <dd>{formatTime(app.observedAt, locale)}</dd>
+                        <dd title={formatTime(app.observedAt, locale)}>{relativeTime(app.observedAt, locale)}</dd>
                       </dl>
                     ) : (
                       <Empty title={t('Not observed yet')}>{t('Status appears after the engine reports it.')}</Empty>
                     )}
                   </Card>
                 </div>
-                <Card title={t('Conditions')} flush>
-                  <Conditions conditions={observed?.conditions} />
-                </Card>
+                {notTrue.length > 0 && (
+                  <Card title={t('Conditions not met')} flush>
+                    <Conditions conditions={notTrue} />
+                  </Card>
+                )}
               </div>
             ),
           },
-          {
-            value: 'runtime',
-            label: t('Clusters'),
-            content: <ClusterRuntime clusters={observed?.clusters ?? []} rollout={!!rollout} />,
-          },
-          {
-            value: 'configuration',
-            label: t('Configuration'),
-            content: <Configuration app={app} />,
-          },
-          {
-            value: 'revisions',
-            label: t('Revisions'),
-            content: <Revisions kind="application" resource={app} writable={writable} />,
-          },
-          {value: 'operations', label: t('Operations'), content: <OperationsTable resourceId={app.id} />},
+          {value: 'runtime', label: t('Runtime'), content: <PodsPanel scope="application" id={app.id} />},
+          {value: 'configuration', label: t('Configuration'), content: <Configuration app={app} />},
+          {value: 'history', label: t('Change history'), content: <Revisions kind="application" resource={app} writable={writable} />},
         ]}
       />
       <DeleteResource resource={app} open={removing} onOpenChange={setRemoving} remove={endpoints.deleteApplication} listPath="/applications" />
@@ -337,49 +353,122 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
         adopt={(workspaceId, key) => endpoints.adoptExistingApplication(app.id, workspaceId, key)}
       />
       {action === 'scale' && <ScaleDialog app={app} onClose={() => setAction(null)} />}
-      {action && action !== 'scale' && <ActionDialog app={app} action={action} onClose={() => setAction(null)} />}
+      {action === 'rollback' && <RollbackDialog app={app} onClose={() => setAction(null)} />}
+      {action && action !== 'scale' && action !== 'rollback' && <ActionDialog app={app} action={action} onClose={() => setAction(null)} />}
     </>
   );
 }
 
-// StatusMessage explains a status that needs a decision and offers it.
-function StatusMessage({
+// RolloutProgress is one line per cluster of where a rollout stands.
+function RolloutProgress({clusters}: {clusters: ClusterApplicationStatus[]}) {
+  const {t} = useI18n();
+  const rolling = clusters.filter((c) => c.rollout || c.phase === 'Progressing');
+  if (!rolling.length) return null;
+  return (
+    <ul className="stack stack--s" style={{margin: 0, paddingInlineStart: 'var(--spacing-l)'}}>
+      {rolling.map((c) => (
+        <li key={c.clusterName}>
+          <strong>{c.clusterName}</strong>{' '}
+          {c.rollout
+            ? t('step {n} · {updated} updated · {ready} ready', {n: c.rollout.currentStep + 1, updated: c.rollout.updatedReplicas, ready: c.rollout.readyReplicas})
+            : t('{ready}/{total} ready', {ready: c.readyReplicas, total: c.replicas})}
+          {(c.rollout?.message || c.message) && <span className="text-secondary"> · {c.rollout?.message || c.message}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// ReleaseBanner tells what the application is going through and offers the
+// next step: resume or promote a rollout, or look at the pods and roll back
+// when it is unhealthy. It disappears when everything is healthy.
+function ReleaseBanner({
   app,
+  writable,
   canPromote,
   paused,
-  onPromote,
-  onResume,
+  onAction,
+  onShowPods,
 }: {
   app: ApplicationResource;
+  writable: boolean;
   canPromote: boolean;
   paused: boolean;
-  onPromote: () => void;
-  onResume: () => void;
+  onAction: (a: Action) => void;
+  onShowPods: () => void;
 }) {
   const {t} = useI18n();
+  const clusters = app.observed.application?.clusters ?? [];
+  const rollback =
+    writable && app.revision > 1 ? (
+      <Button icon="undo" onClick={() => onAction('rollback')}>
+        {t('Roll back to #{n}', {n: app.revision - 1})}
+      </Button>
+    ) : null;
   if (paused) {
     return (
-      <Message tone="warning" title={t('The rollout is paused')} actions={<Button onClick={onResume}>{t('Resume rollout')}</Button>}>
+      <Message tone="warning" title={t('The rollout is paused')} actions={writable && <Button onClick={() => onAction('resume')}>{t('Resume rollout')}</Button>}>
         {t('Clusters hold at their current step until the rollout is resumed.')}
+        <RolloutProgress clusters={clusters} />
       </Message>
     );
   }
   if (canPromote) {
     return (
-      <Message tone="info" title={t('Waiting for promotion')} actions={<Button variant="primary" onClick={onPromote}>{t('Promote')}</Button>}>
+      <Message
+        tone="info"
+        title={t('Waiting for promotion')}
+        actions={
+          <>
+            <Button onClick={onShowPods}>{t('View pods')}</Button>
+            <Button variant="primary" icon="promote" onClick={() => onAction('promote')}>
+              {t('Promote')}
+            </Button>
+          </>
+        }
+      >
         {t('The new version runs at the current step. Check it, then promote to continue the rollout.')}
+        <RolloutProgress clusters={clusters} />
       </Message>
     );
   }
-  if (needsAttention(app.status) && (app.status.message || app.status.reason)) {
+  if (needsAttention(app.status)) {
     return (
-      <Message tone={app.status.phase === 'Degraded' || app.status.phase === 'Stale' ? 'warning' : 'danger'} title={app.status.reason ?? app.status.phase}>
-        {app.status.message}
+      <Message
+        tone={app.status.phase === 'Degraded' || app.status.phase === 'Stale' ? 'warning' : 'danger'}
+        title={t(statusTitle(app.status.phase))}
+        actions={
+          <>
+            <Button variant="primary" onClick={onShowPods}>
+              {t('View pods')}
+            </Button>
+            {rollback}
+          </>
+        }
+      >
+        {app.status.message || app.status.reason}
+        <RolloutProgress clusters={clusters} />
+      </Message>
+    );
+  }
+  if (app.status.phase === 'Progressing') {
+    return (
+      <Message tone="info" title={t('Rolling out revision #{n}', {n: app.revision})} actions={<Button onClick={onShowPods}>{t('View pods')}</Button>}>
+        <RolloutProgress clusters={clusters} />
       </Message>
     );
   }
   return null;
 }
+
+const statusTitles: Partial<Record<string, MessageKey>> = {
+  Failed: 'The application failed',
+  PartiallyFailed: 'The application failed on some clusters',
+    Degraded: 'Some replicas are not ready',
+    Unschedulable: 'No cluster can run the application',
+    Stale: 'Clusters stopped reporting',
+};
+const statusTitle = (phase: string): MessageKey => statusTitles[phase] ?? 'The application needs attention';
 
 function ReplicaBar({ready, total}: {ready: number; total: number}) {
   return (
@@ -394,14 +483,17 @@ function ReplicaBar({ready, total}: {ready: number; total: number}) {
   );
 }
 
-function ClusterRuntime({clusters, rollout}: {clusters: ClusterApplicationStatus[]; rollout: boolean}) {
+// ClusterRuntime is one row per cluster the application runs on; a row opens
+// that cluster's pods.
+function ClusterRuntime({clusters, rollout, onOpen}: {clusters: ClusterApplicationStatus[]; rollout: boolean; onOpen: (cluster: string) => void}) {
   const {t} = useI18n();
   return (
-    <Card flush>
+    <Card title={t('Clusters')} flush>
       <DataTable
         caption={t('Clusters')}
         rows={clusters}
         rowKey={(c) => c.clusterName}
+        onRowClick={(c) => onOpen(c.clusterName)}
         empty={<Empty title={t('Not placed on any cluster yet')}>{t('Placement appears after the engine schedules the application.')}</Empty>}
         columns={[
           {key: 'cluster', header: t('Cluster'), sortValue: (c) => c.clusterName, render: (c) => c.clusterName},
@@ -431,9 +523,54 @@ function ClusterRuntime({clusters, rollout}: {clusters: ClusterApplicationStatus
               ]
             : []),
           {key: 'message', header: t('Message'), render: (c) => c.rollout?.message || c.message || '—'},
+          {
+            key: 'pods',
+            header: <span className="visually-hidden">{t('Pods')}</span>,
+            className: 'table__actions',
+            render: (c) => (
+              <Button
+                variant="subtle"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpen(c.clusterName);
+                }}
+              >
+                {t('View pods')}
+              </Button>
+            ),
+          },
         ]}
       />
     </Card>
+  );
+}
+
+// RollbackDialog returns to the previous revision, the usual way out of a
+// bad release.
+function RollbackDialog({app, onClose}: {app: ApplicationResource; onClose: () => void}) {
+  const {t} = useI18n();
+  const n = app.revision - 1;
+  const submit = useSubmit<void>((_, key) => endpoints.rollbackApplication(app.id, n, key), {
+    invalidate: [keys.applications],
+    onAccepted: useAccepted(onClose),
+  });
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      title={t('Roll back to revision #{n}?', {n})}
+      description={t('The desired state of #{n} becomes a new revision and is applied to every cluster. Later revisions stay in the history.', {n})}
+      actions={
+        <>
+          <Button onClick={onClose}>{t('Cancel')}</Button>
+          <Button variant="primary" icon="undo" disabled={submit.isPending} onClick={() => submit.submit()}>
+            {t('Roll back')}
+          </Button>
+        </>
+      }
+    >
+      <SubmitError submit={submit} />
+    </Dialog>
   );
 }
 
@@ -611,7 +748,7 @@ const actionCopy = {
   },
 } as const;
 
-function ActionDialog({app, action, onClose}: {app: ApplicationResource; action: Exclude<Action, 'scale'>; onClose: () => void}) {
+function ActionDialog({app, action, onClose}: {app: ApplicationResource; action: Exclude<Action, 'scale' | 'rollback'>; onClose: () => void}) {
   const {t} = useI18n();
   const copy = actionCopy[action];
   const submit = useSubmit<void>((_, key): Promise<Operation> => copy.run(app.id, key), {

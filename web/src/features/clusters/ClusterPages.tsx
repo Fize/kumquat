@@ -34,7 +34,9 @@ import {
   useToast,
 } from '../../design';
 import {useSession} from '../../app/session';
+import {useTab} from '../../app/urlState';
 import {Conditions, DeleteResource, OperationsTable, ResourceStatus, SubmitError, useAccepted} from '../resources/shared';
+import {PodsPanel} from '../resources/pods';
 import {labelCatalog, taintCatalog, usageRatio} from '../../lib/desired';
 
 // A cluster joins in one of two ways. Registered clusters (source api) are
@@ -223,7 +225,10 @@ export function ClusterDetailPage() {
   return <QueryState query={query}>{(cluster) => <ClusterDetail cluster={cluster} />}</QueryState>;
 }
 
+const clusterTabs = ['overview', 'capacity', 'addons', 'workloads', 'pods', 'conditions', 'operations'] as const;
+
 function ClusterDetail({cluster}: {cluster: ClusterResource}) {
+  const [tab, setTab] = useTab(clusterTabs);
   const {t, locale} = useI18n();
   const {user} = useSession();
   const navigate = useNavigate();
@@ -311,6 +316,8 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
       )}
       <Tabs
         label={t('Cluster sections')}
+        value={tab}
+        onChange={(v) => setTab(v)}
         items={[
           {
             value: 'overview',
@@ -415,6 +422,7 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
               </div>
             ),
           },
+          {value: 'pods', label: t('Pods'), content: <PodsPanel scope="cluster" id={cluster.id} />},
           {
             value: 'conditions',
             label: t('Conditions'),
@@ -426,7 +434,7 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
               </div>
             ),
           },
-          {value: 'operations', label: t('Operations'), content: <OperationsTable resourceId={cluster.id} />},
+          {value: 'operations', label: t('Operation log'), content: <OperationsTable resourceId={cluster.id} />},
         ]}
       />
       <AdoptCluster cluster={cluster} open={adopting} onOpenChange={setAdopting} />

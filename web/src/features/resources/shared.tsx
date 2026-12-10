@@ -6,7 +6,7 @@ import type {ApplicationDesired, ApplicationResource, Condition, Operation, Reso
 import {useI18n, type MessageKey} from '../../i18n';
 import {FieldPath, formatValue} from './fields';
 import {diff, type Change} from '../../lib/desired';
-import {formatTime, resourcePath} from '../../lib/format';
+import {formatTime, relativeTime, resourcePath} from '../../lib/format';
 import {
   Badge,
   Button,
@@ -197,6 +197,10 @@ export function Revisions({
   const [selected, setSelected] = useState<Revision | null>(null);
   const [confirming, setConfirming] = useState(false);
   const query = useRevisions(kind, resource.id, {page, size: 10});
+  // The operation behind each revision tells whether the change went
+  // through; the latest ones are enough for a page of revisions.
+  const ops = useOperations({resourceId: resource.id, page: 1, size: 50});
+  const opById = new Map((ops.data?.list ?? []).map((op) => [op.id, op]));
   const rollback = kind === 'application' ? endpoints.rollbackApplication : endpoints.rollbackWorkspace;
   const submit = useSubmit<number>((revision, key) => rollback(resource.id, revision, key), {
     invalidate: [kind === 'application' ? keys.applications : keys.workspaces],
@@ -213,7 +217,7 @@ export function Revisions({
   const revisionDesired = (r: Revision) => comparable('application' in r.desired ? r.desired.application : r.desired.workspace);
   return (
     <div className="stack">
-      <Card title={t('Revisions')} flush>
+      <Card title={t('Change history')} flush actions={<Link to={`/operations?resourceId=${resource.id}`}>{t('All operations')}</Link>}>
         <QueryState query={query}>
           {(data) => (
             <>
@@ -248,8 +252,22 @@ export function Revisions({
                         <ActionLabel action={r.action} />
                       ),
                   },
+                  {
+                    key: 'state',
+                    header: t('Result'),
+                    render: (r) => {
+                      const op = r.operationId ? opById.get(r.operationId) : undefined;
+                      if (!op) return '—';
+                      return (
+                        <span className="stack" style={{gap: 0}}>
+                          <StatusBadge kind="operation" value={op.state} />
+                          {op.error && <span className="text-small text-danger">{op.error}</span>}
+                        </span>
+                      );
+                    },
+                  },
                   {key: 'actor', header: t('By'), render: (r) => r.actor},
-                  {key: 'created', header: t('Created'), render: (r) => formatTime(r.createdAt, locale)},
+                  {key: 'created', header: t('When'), render: (r) => <span title={formatTime(r.createdAt, locale)}>{relativeTime(r.createdAt, locale)}</span>},
                   {
                     key: 'compare',
                     header: <span className="visually-hidden">{t('Compare')}</span>,

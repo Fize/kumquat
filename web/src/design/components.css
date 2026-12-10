@@ -731,6 +731,10 @@ code,
   box-shadow: var(--shadow-64);
 }
 
+.drawer--wide {
+  inline-size: min(var(--size-drawer-wide), 100vw);
+}
+
 .drawer__header {
   display: flex;
   align-items: center;
@@ -752,6 +756,79 @@ code,
   gap: var(--spacing-s);
   padding: var(--spacing-l) var(--spacing-xxl);
   border-block-start: 1px solid var(--color-stroke-2);
+}
+
+/* A button that reads as a link, for in-page navigation. */
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-brand-rest);
+  font: inherit;
+  cursor: pointer;
+}
+
+.link-button:hover {
+  color: var(--color-brand-hover);
+  text-decoration: underline;
+}
+
+/* Log viewer: a container log, newest line last, kept at the bottom. */
+.log-view {
+  margin: 0;
+  max-block-size: 60vh;
+  min-block-size: 160px;
+  overflow: auto;
+  padding: var(--spacing-m);
+  border-radius: var(--radius-medium);
+  background: var(--color-bg-inverted);
+  color: var(--color-bg-1);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-200);
+  line-height: var(--line-height-200);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Work queue: one row per thing to act on, with its next step at the end. */
+.queue {
+  display: flex;
+  flex-direction: column;
+}
+
+.queue__item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--spacing-m);
+  padding: var(--spacing-m) var(--spacing-l);
+  border-block-start: 1px solid var(--color-stroke-2);
+}
+
+.queue__item:first-child {
+  border-block-start: 0;
+}
+
+.queue__main {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.queue__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-s);
+  font-weight: var(--font-weight-semibold);
+}
+
+.queue__detail {
+  overflow: hidden;
+  color: var(--color-fg-3);
+  font-size: var(--font-size-200);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Toast */

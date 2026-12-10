@@ -104,6 +104,7 @@
   --size-sidebar: 240px;
   --size-topbar: 48px;
   --size-drawer: 560px;
+  --size-drawer-wide: 880px;
   --size-content-max: 1440px;
 
   /* Motion */

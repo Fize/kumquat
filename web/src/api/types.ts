@@ -85,6 +85,13 @@ export interface ClusterResource extends ResourceBase {
 }
 export type Resource = ApplicationResource | WorkspaceResource | ClusterResource;
 
+export type Pod = S['Pod'];
+export type PodPage = S['PodPage'];
+export type PodSource = S['PodSource'];
+export type PodPhase = Pod['phase'];
+export type PodLog = S['PodLog'];
+export type PodEvent = S['PodEvent'];
+
 export interface Page<T> {
   list: T[];
   total: number;
