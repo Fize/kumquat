@@ -1,8 +1,8 @@
 import {useEffect, useState} from 'react';
 import {useQuery} from '@tanstack/react-query';
 import {endpoints, type PodFilter, type PodLogQuery, type PodRef} from '../../api/endpoints';
-import {keys, usePods} from '../../api/queries';
-import type {Pod, PodSource, PublicID} from '../../api/types';
+import {keys, useClusters, usePods} from '../../api/queries';
+import type {Pod, PodPage, PodSource, PublicID} from '../../api/types';
 import {useI18n, type MessageKey} from '../../i18n';
 import {formatTime, relativeTime} from '../../lib/format';
 import {useUrlState} from '../../app/urlState';
@@ -29,6 +29,9 @@ import {
 const SIZE = 20;
 
 export type PodScope = 'application' | 'workspace' | 'cluster';
+// fleet lists pods across every cluster; each pod's log and events are read
+// through the cluster it runs on.
+export type PanelScope = PodScope | 'fleet';
 
 const phases: {value: string; label: MessageKey}[] = [
   {value: '', label: 'All'},
@@ -66,6 +69,10 @@ const fetchers = {
   application: {list: endpoints.listApplicationPods, log: endpoints.getApplicationPodLog, events: endpoints.listApplicationPodEvents, prefix: keys.applications},
   workspace: {list: endpoints.listWorkspacePods, log: endpoints.getWorkspacePodLog, events: endpoints.listWorkspacePodEvents, prefix: keys.workspaces},
   cluster: {list: endpoints.listClusterPods, log: endpoints.getClusterPodLog, events: endpoints.listClusterPodEvents, prefix: keys.clusters},
+};
+const lists: Record<PanelScope, {list: (id: PublicID, filter: PodFilter) => Promise<PodPage>; prefix: readonly string[]}> = {
+  ...fetchers,
+  fleet: {list: (_id, filter) => endpoints.listFleetPods(filter), prefix: ['pods']},
 };
 
 // SourcesNotice says which clusters the page lacks or shows stale.
@@ -291,7 +298,7 @@ function PodDrawer({scope, id, pod, onClose}: {scope: PodScope; id: PublicID; po
 // PodsPanel lists the pods of an application, workspace or cluster across
 // member clusters, read from Engine's cache and refreshed every few seconds.
 // Filters, page and the open pod live in the URL so a link reopens them.
-export function PodsPanel({scope, id}: {scope: PodScope; id: PublicID}) {
+export function PodsPanel({scope, id = ''}: {scope: PanelScope; id?: PublicID}) {
   const {t, locale} = useI18n();
   const [url, setUrl] = useUrlState(['cluster', 'phase', 'ns', 'node', 'page', 'pod'] as const);
   const page = Math.max(1, Number(url.page) || 1);
@@ -303,9 +310,10 @@ export function PodsPanel({scope, id}: {scope: PodScope; id: PublicID}) {
   const filter: PodFilter = {page, size: SIZE};
   if (url.cluster) filter.cluster = url.cluster;
   if (url.phase) filter.phase = url.phase;
-  if (scope === 'cluster' && url.ns) filter.namespace = url.ns;
+  const spansNamespaces = scope === 'cluster' || scope === 'fleet';
+  if (spansNamespaces && url.ns) filter.namespace = url.ns;
   if (url.node) filter.node = url.node;
-  const f = fetchers[scope];
+  const f = lists[scope];
   const query = usePods([...f.prefix, id, 'pods', filter], () => f.list(id, filter));
 
   useEffect(() => {
@@ -318,10 +326,14 @@ export function PodsPanel({scope, id}: {scope: PodScope; id: PublicID}) {
   const [cluster, , name] = url.pod.split('/');
   const direct = usePods(
     [...f.prefix, id, 'pods', 'one', url.pod],
-    () => f.list(id, {cluster, name, namespace: scope === 'cluster' ? url.pod.split('/')[1] : undefined, page: 1, size: 1}),
+    () => f.list(id, {cluster, name, namespace: spansNamespaces ? url.pod.split('/')[1] : undefined, page: 1, size: 1}),
     !!url.pod && !!query.data && !listed,
   );
   const opened = listed ?? (url.pod && !query.isPending ? direct.data?.list[0] : undefined);
+  // Across the fleet, a pod's log and events are read through its cluster.
+  const fleetClusters = useClusters(scope === 'fleet');
+  const target: {scope: PodScope; id: PublicID} | undefined =
+    scope !== 'fleet' ? {scope, id} : opened && (fleetClusters.data ?? []).filter((c) => c.name === opened.cluster).map((c) => ({scope: 'cluster' as const, id: c.id}))[0];
 
   return (
     <div className="stack">
@@ -331,7 +343,7 @@ export function PodsPanel({scope, id}: {scope: PodScope; id: PublicID}) {
             <Select value={url.cluster} onChange={(v) => refine({cluster: v})} options={[{value: '', label: t('All')}, ...clusters.map((c) => ({value: c, label: c}))]} />
           </Field>
         )}
-        {scope === 'cluster' && (
+        {spansNamespaces && (
           <Field label={t('Namespace')}>
             <Input value={url.ns} placeholder={t('All namespaces')} onChange={(e) => refine({ns: e.target.value.trim()})} />
           </Field>
@@ -366,7 +378,7 @@ export function PodsPanel({scope, id}: {scope: PodScope; id: PublicID}) {
                     key: 'name',
                     header: t('Name'),
                     render: (p) =>
-                      scope === 'cluster' ? (
+                      spansNamespaces ? (
                         <span className="stack" style={{gap: 0}}>
                           <span>{p.name}</span>
                           <span className="text-secondary">{p.namespace}</span>
@@ -389,7 +401,7 @@ export function PodsPanel({scope, id}: {scope: PodScope; id: PublicID}) {
           </>
         )}
       </QueryState>
-      {opened && <PodDrawer key={podKey(opened)} scope={scope} id={id} pod={opened} onClose={() => setUrl({pod: undefined})} />}
+      {opened && target && <PodDrawer key={podKey(opened)} scope={target.scope} id={target.id} pod={opened} onClose={() => setUrl({pod: undefined})} />}
     </div>
   );
 }

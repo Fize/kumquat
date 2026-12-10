@@ -1,13 +1,13 @@
-import {useEffect, useState, type FormEvent} from 'react';
+import {useEffect} from 'react';
 import {Link, NavLink, Outlet, useLocation, useNavigate} from 'react-router-dom';
 import {DropdownMenu} from 'radix-ui';
 import {useI18n, type Language, type MessageKey} from '../i18n';
 import {can, type Action} from '../lib/permissions';
-import {resourcePath} from '../lib/format';
-import {Button, Icon, Input, Select, type IconName} from '../design';
+import {Button, Icon, Select, type IconName} from '../design';
 import {useSession} from './session';
 import {ActivityTray} from './activity';
 import {ScopeSelect} from './scope';
+import {GlobalSearch} from './search';
 
 interface NavEntry {
   to: string;
@@ -32,6 +32,7 @@ const groups: {label?: MessageKey; items: NavEntry[]}[] = [
     label: 'Platform',
     items: [
       {to: '/clusters', label: 'Clusters', icon: 'cluster', resource: 'cluster'},
+      {to: '/pods', label: 'Pods', icon: 'pod', resource: 'cluster'},
       {to: '/operations', label: 'Operation log', icon: 'activity', resource: 'cluster'},
     ],
   },
@@ -88,7 +89,7 @@ export function Shell() {
       <div className="main">
         <header className="topbar">
           <ScopeSelect />
-          <IdJump />
+          <GlobalSearch />
           <div className="grow" />
           <ActivityTray />
           <LanguageSelect />
@@ -100,39 +101,6 @@ export function Shell() {
         </main>
       </div>
     </div>
-  );
-}
-
-// IdJump opens any resource by its public ID; the prefix selects the page.
-function IdJump() {
-  const {t} = useI18n();
-  const navigate = useNavigate();
-  const [value, setValue] = useState('');
-  const [invalid, setInvalid] = useState(false);
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    const path = resourcePath(value);
-    if (!path) {
-      setInvalid(true);
-      return;
-    }
-    setValue('');
-    setInvalid(false);
-    navigate(path);
-  };
-  return (
-    <form className="topbar__search row" role="search" onSubmit={submit}>
-      <Input
-        aria-label={t('Go to ID')}
-        placeholder={t('Go to ID, e.g. application_…')}
-        value={value}
-        aria-invalid={invalid || undefined}
-        onChange={(e) => {
-          setValue(e.target.value);
-          setInvalid(false);
-        }}
-      />
-    </form>
   );
 }
 

@@ -333,6 +333,18 @@ export function quantityValue(value: string | undefined): number {
   return scale === undefined || q.amount === '' ? NaN : Number(q.amount) * scale;
 }
 
+// NEARLY_FULL is the share of a quota or of allocatable capacity from which
+// the console warns: meters turn amber and the workbench lists it.
+export const NEARLY_FULL = 0.85;
+
+// nearlyFull returns the resources at or above NEARLY_FULL, fullest first.
+export function nearlyFull(items: {name: string; used: string | undefined; hard: string | undefined}[]): {name: string; ratio: number}[] {
+  return items
+    .map((i) => ({name: i.name, ratio: usageRatio(i.used, i.hard)}))
+    .filter((i): i is {name: string; ratio: number} => i.ratio !== null && i.ratio >= NEARLY_FULL)
+    .sort((a, b) => b.ratio - a.ratio);
+}
+
 // usageRatio is used / hard between 0 and 1, or null when either is unknown.
 export function usageRatio(used: string | undefined, hard: string | undefined): number | null {
   const u = quantityValue(used ?? '0');

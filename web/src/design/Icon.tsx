@@ -5,6 +5,7 @@ const paths = {
   app: 'M4 7l8-4 8 4v10l-8 4-8-4zM4 7l8 4 8-4M12 11v10',
   workspace: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5M3 17.5l9 5 9-5',
   cluster: 'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01',
+  pod: 'M5 5h6v6H5zM13 5h6v6h-6zM5 13h6v6H5zM13 13h6v6h-6z',
   activity: 'M3 12h4l3-8 4 16 3-8h4',
   module: 'M6 3h5v5H6zM13 16h5v5h-5zM6 16h5v5H6zM8.5 8v4h7v4M8.5 12v4',
   project: 'M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',

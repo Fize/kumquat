@@ -12,6 +12,7 @@ import {WorkspaceDetailPage, WorkspaceListPage} from '../features/workspaces/Wor
 import {WorkspaceCreatePage, WorkspaceEditPage} from '../features/workspaces/WorkspaceForm';
 import {ClusterDetailPage, ClusterListPage} from '../features/clusters/ClusterPages';
 import {OperationDetailPage, OperationListPage} from '../features/operations/OperationPages';
+import {FleetPodsPage} from '../features/clusters/FleetPodsPage';
 import {ModulesPage} from '../features/organization/ModulesPage';
 import {ProjectsPage} from '../features/organization/ProjectsPage';
 import {UsersPage} from '../features/organization/UsersPage';
@@ -68,6 +69,7 @@ export function App() {
           <Route element={<RequirePermission resource="cluster" />}>
             <Route path="clusters" element={<ClusterListPage />} />
             <Route path="clusters/:id" element={<ClusterDetailPage />} />
+            <Route path="pods" element={<FleetPodsPage />} />
           </Route>
           <Route path="operations" element={<OperationListPage />} />
           <Route path="operations/:id" element={<OperationDetailPage />} />

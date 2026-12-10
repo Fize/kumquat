@@ -1,12 +1,13 @@
 import type {ReactNode} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {isTerminal, useApplications, useClusters, useOperations, useWorkspaces} from '../../api/queries';
-import type {ApplicationResource, ClusterResource, Operation} from '../../api/types';
+import type {ApplicationResource, ClusterResource, Operation, WorkspaceResource} from '../../api/types';
 import {useI18n} from '../../i18n';
 import {can, isAdmin} from '../../lib/permissions';
 import {formatTime, relativeTime} from '../../lib/format';
 import {moduleLabel} from '../../lib/modules';
 import {recentApplications} from '../../lib/recent';
+import {nearlyFull} from '../../lib/desired';
 import {Button, Card, DataTable, Empty, Icon, PageHeader, Skeleton, Stat, needsAttention, type IconName, type Tone} from '../../design';
 import {useSession} from '../../app/session';
 import {useScope} from '../../app/scope';
@@ -72,6 +73,7 @@ export function WorkbenchPage() {
   const canApps = can(user, 'application', 'read');
   const canWriteApps = can(user, 'application', 'write');
   const canClusters = can(user, 'cluster', 'read');
+  const canWriteSpaces = can(user, 'workspace', 'write');
   const admin = isAdmin(user);
   const apps = useApplications(canApps);
   const spaces = useWorkspaces(can(user, 'workspace', 'read'));
@@ -85,6 +87,7 @@ export function WorkbenchPage() {
   const appPath = (a: ApplicationResource, query = '') => `/applications/${a.id}${query}`;
 
   const tasks: Task[] = [];
+  const percent = (items: {name: string; ratio: number}[]) => items.map((i) => `${i.name} ${Math.round(i.ratio * 100)}%`).join(' · ');
   for (const a of scoped) {
     const paused = !!a.desired.application.rolloutStrategy?.control?.paused;
     if (paused) {
@@ -111,8 +114,16 @@ export function WorkbenchPage() {
     }
   }
   const now = Date.now();
+  // A failure on a resource that has since been deleted has nothing left to
+  // fix; it stays in the operation log.
+  const live: Record<string, Set<string> | undefined> = {
+    application: apps.data && new Set(apps.data.map((r) => r.id)),
+    workspace: spaces.data && new Set(spaces.data.map((r) => r.id)),
+    cluster: clusters.data && new Set(clusters.data.map((r) => r.id)),
+  };
+  const gone = (op: Operation) => !!op.resourceKind && !!live[op.resourceKind] && !live[op.resourceKind]!.has(op.resourceId);
   const failures = latestPerResource([...(mine.data?.list ?? []), ...(failed.data?.list ?? [])]).filter(
-    (op) => op.state === 'failed' && now - Date.parse(op.updatedAt) < FAILED_WINDOW,
+    (op) => op.state === 'failed' && now - Date.parse(op.updatedAt) < FAILED_WINDOW && !gone(op),
   );
   for (const op of failures) {
     tasks.push({
@@ -149,6 +160,37 @@ export function WorkbenchPage() {
             .join(' · '),
           to: `/clusters/${c.id}`,
           label: t('View'),
+        });
+      }
+      const full = nearlyFull((c.observed.cluster?.resources ?? []).map((r) => ({name: r.name, used: r.allocated, hard: r.allocatable})));
+      if (full.length) {
+        tasks.push({
+          key: `${c.id}/capacity`,
+          tone: 'warning',
+          icon: 'warning',
+          title: c.name,
+          detail: t('Requests near capacity: {resources}', {resources: percent(full)}),
+          to: `/clusters/${c.id}`,
+          label: t('View'),
+        });
+      }
+    }
+  }
+  // Those who can raise a quota hear when one is nearly used up.
+  if (canWriteSpaces) {
+    for (const ws of (spaces.data ?? []).filter((w: WorkspaceResource) => inScope(w.moduleId))) {
+      const full = (ws.observed.workspace?.quota ?? []).flatMap((q) =>
+        nearlyFull(Object.entries(q.hard ?? {}).map(([name, hard]) => ({name, used: q.used?.[name], hard}))).map((i) => ({...i, name: `${q.cluster} ${i.name}`})),
+      );
+      if (full.length) {
+        tasks.push({
+          key: `${ws.id}/quota`,
+          tone: 'warning',
+          icon: 'warning',
+          title: ws.name,
+          detail: t('Quota nearly used up: {resources}', {resources: percent(full.sort((a, b) => b.ratio - a.ratio))}),
+          to: `/workspaces/${ws.id}`,
+          label: t('View quota'),
         });
       }
     }
@@ -303,17 +345,16 @@ function Fleet({clusters, loading}: {clusters: ClusterResource[]; loading: boole
   if (!loading && clusters.length === 0) {
     return (
       <Card title={t('Clusters')}>
-        <Empty title={t('No clusters registered')}>{can(user, 'cluster', 'write') && <Link to="/clusters">{t('Connect the first cluster')}</Link>}</Empty>
+        <Empty title={t('No clusters registered')}>{can(user, 'cluster', 'write') && <Link to="/clusters?register=1">{t('Connect the first cluster')}</Link>}</Empty>
       </Card>
     );
   }
   return (
     <Card title={t('Fleet')} flush actions={<Link to="/clusters">{t('All clusters')}</Link>}>
-      <div className="grid-4" style={{padding: 'var(--spacing-l)'}}>
+      <div className="grid-3" style={{padding: 'var(--spacing-l)'}}>
         <Stat label={t('Clusters ready')} value={dash(`${ready}/${clusters.length}`)} />
         <Stat label={t('Nodes ready')} value={dash(`${readyNodes}/${nodes}`)} />
         <Stat label={t('Awaiting adoption')} value={dash(awaiting)} hint={awaiting ? <Link to="/clusters?show=discovered">{t('Review')}</Link> : undefined} />
-        <Stat label={t('Operation log')} value={<Link to="/operations">{t('Open')}</Link>} />
       </div>
       <DataTable
         caption={t('Clusters')}

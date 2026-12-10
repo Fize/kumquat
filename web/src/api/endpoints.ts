@@ -210,6 +210,9 @@ export const endpoints = {
   updateClusterAddons: (id: PublicID, addons: ClusterAddon[]) =>
     request<ClusterAddons>({method: 'PUT', url: path('clusters', id, 'addons'), data: {addons}}),
 
+  // pods across every cluster; logs and events go through the pod's cluster
+  listFleetPods: (filter: PodFilter) => request<PodPage>({url: '/pods', params: filter}),
+
   // operations
   listOperations: (filter: OperationFilter) => request<Page<Operation>>({url: '/operations', params: filter}),
   getOperation: (id: PublicID) => request<Operation>({url: path('operations', id)}),

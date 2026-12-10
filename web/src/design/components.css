@@ -758,6 +758,18 @@ code,
   border-block-start: 1px solid var(--color-stroke-2);
 }
 
+/* Disclosure: optional settings folded under a summary line. */
+.disclosure > summary {
+  cursor: pointer;
+  color: var(--color-brand-rest);
+  font-weight: var(--font-weight-semibold);
+  padding-block: var(--spacing-xs);
+}
+
+.disclosure[open] > summary {
+  margin-block-end: var(--spacing-m);
+}
+
 /* A button that reads as a link, for in-page navigation. */
 .link-button {
   padding: 0;

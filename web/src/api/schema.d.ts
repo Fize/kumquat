@@ -841,6 +841,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/pods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Pods across every member cluster, for finding what runs on a node or in a namespace. Requires the cluster read permission. Same ordering, filters and sources as the pods of a cluster; read a pod's log and events through the cluster it runs on. 503 when Engine cannot answer. */
+        get: operations["listFleetPods"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/operations": {
         parameters: {
             query?: never;
@@ -3433,6 +3450,32 @@ export interface operations {
             200: components["responses"]["Message"];
             400: components["responses"]["Error"];
             404: components["responses"]["Error"];
+        };
+    };
+    listFleetPods: {
+        parameters: {
+            query?: {
+                page?: components["parameters"]["Page"];
+                size?: components["parameters"]["Size"];
+                /** @description Only pods of this cluster. */
+                cluster?: components["parameters"]["PodCluster"];
+                /** @description Only pods of this namespace. */
+                namespace?: components["parameters"]["PodNamespace"];
+                /** @description Only pods on this node. */
+                node?: components["parameters"]["PodNode"];
+                phase?: components["parameters"]["PodPhase"];
+                /** @description Only the pod of this exact name. */
+                name?: components["parameters"]["PodName"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["PodPage"];
+            400: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     listOperations: {

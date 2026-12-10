@@ -1,4 +1,4 @@
-import {useMemo, useState} from 'react';
+import {useMemo, useState, type ReactNode} from 'react';
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
 import {endpoints} from '../../api/endpoints';
 import {keys, useApplication, useApplications, useClusters, useSubmit, useWorkspaces} from '../../api/queries';
@@ -37,6 +37,21 @@ import {ConfigOverridesEditor, ConfigsEditor, ContainerOverridesEditor, SecretMo
 import {ClusterAffinityEditor, ResourceRequirementsEditor, RolloutStrategyEditor} from '../../design/specEditors';
 import {DesiredForm, errorFor, type Section} from '../resources/DesiredForm';
 import {SubmitError, useAccepted} from '../resources/shared';
+import {useSession} from '../../app/session';
+import {useScope} from '../../app/scope';
+import {can} from '../../lib/permissions';
+
+// ContainerMore folds the optional container settings away while a new
+// application is created; they stay open once anything in them is set.
+function ContainerMore({open, children}: {open: boolean; children: ReactNode}) {
+  const {t} = useI18n();
+  return (
+    <details className="disclosure" open={open}>
+      <summary>{t('Command, environment variables and resources')}</summary>
+      <div className="stack">{children}</div>
+    </details>
+  );
+}
 
 export function ApplicationCreatePage() {
   return <ApplicationForm />;
@@ -81,6 +96,9 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
   const [desired, setDesired] = useState<ApplicationDesired>(() => original ?? defaultApplication());
   const [touched, setTouched] = useState(false);
   const workspaces = useWorkspaces();
+  const {user} = useSession();
+  const {inScope} = useScope();
+  const selectable = (workspaces.data ?? []).filter((w) => w.state !== 'unassigned' && w.syncState !== 'deleting' && (w.id === workspaceId || inScope(w.moduleId)));
   const clusters = useClusters();
   const apps = useApplications();
   const adopted = (clusters.data ?? []).filter((c) => c.state !== 'discovered');
@@ -134,14 +152,20 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
           <Field label={t('Workspace')} required hint={editing ? t('The workspace cannot be changed.') : undefined} error={touched && !editing && !workspaceId ? t('Required') : undefined}>
             {editing ? (
               <Input value={workspaces.data?.find((w) => w.id === existing.parentId)?.name ?? existing.parentId ?? ''} disabled />
+            ) : workspaces.data && selectable.length === 0 ? (
+              <span className="text-secondary">
+                {can(user, 'workspace', 'write') ? (
+                  <Link to="/workspaces/new">{t('Create a workspace first: applications run in one.')}</Link>
+                ) : (
+                  t('Applications run in a workspace. Ask an administrator for one.')
+                )}
+              </span>
             ) : (
               <Select
                 value={workspaceId}
                 onChange={setWorkspaceId}
                 placeholder={t('Select…')}
-                options={(workspaces.data ?? [])
-                  .filter((w) => w.state !== 'unassigned' && w.syncState !== 'deleting')
-                  .map((w) => ({value: w.id, label: `${w.name} (${w.desired.workspace.namespace ?? ''})`}))}
+                options={selectable.map((w) => ({value: w.id, label: `${w.name} (${w.desired.workspace.namespace ?? ''})`}))}
               />
             )}
           </Field>
@@ -230,6 +254,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
                   <Input list="known-images" value={c.image} placeholder="registry/app:1.0.0" onChange={(e) => setContainer(i, {image: e.target.value})} />
                 </Field>
               </div>
+              <ContainerMore open={editing || !!(c.command?.length || c.args?.length || c.env?.length || c.resources)}>
               <div className="grid-2">
                 <Fieldset legend={t('Command')} hint={t('Overrides the image entrypoint.')}>
                   <StringListEditor value={c.command} onChange={(command) => setContainer(i, {command})} itemLabel={t('Command')} addLabel={t('Add command part')} />
@@ -244,6 +269,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
               <Fieldset legend={t('Resources')} hint={t('Requests reserve capacity for scheduling; limits cap what the container may use.')}>
                 <ResourceRequirementsEditor value={c.resources} onChange={(resources) => setContainer(i, {resources})} />
               </Fieldset>
+              </ContainerMore>
             </div>
           ))}
           <div>
@@ -261,6 +287,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
     },
     {
       id: 'configuration',
+      advanced: true,
       title: 'Configuration',
       content: (
         <>
@@ -281,6 +308,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
     },
     {
       id: 'labels',
+      advanced: true,
       title: 'Labels and selector',
       content: (
         <>
@@ -300,6 +328,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
     },
     {
       id: 'scheduling',
+      advanced: true,
       title: 'Cluster scheduling',
       content: (
         <>
@@ -318,6 +347,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
     },
     {
       id: 'overrides',
+      advanced: true,
       title: 'Per-cluster overrides',
       content: (
         <>
@@ -351,6 +381,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
     },
     {
       id: 'resiliency',
+      advanced: true,
       title: 'Resiliency',
       content: (
         <div className="grid-2">
@@ -371,6 +402,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
     },
     {
       id: 'rollout',
+      advanced: true,
       title: 'Rollout strategy',
       content: (
         <RolloutStrategyEditor
@@ -406,6 +438,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
       </datalist>
       <DesiredForm
         sections={sections}
+        collapseAdvanced={!editing}
         desired={desired}
         original={original}
         errors={touched ? errors : []}

@@ -2,16 +2,17 @@ import {useState} from 'react';
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
 import {endpoints} from '../../api/endpoints';
 import {useAllProjects, useApplications, useWorkspace, useWorkspaces} from '../../api/queries';
-import type {WorkspaceResource} from '../../api/types';
+import type {ApplicationResource, WorkspaceResource} from '../../api/types';
 import {useI18n} from '../../i18n';
 import {can, isAdmin} from '../../lib/permissions';
 import {effectiveSelector} from '../../lib/desired';
-import {formatTime} from '../../lib/format';
+import {formatTime, relativeTime} from '../../lib/format';
 import {
   ActionsMenu,
   Badge,
   Button,
   Card,
+  CopyId,
   DataTable,
   Empty,
   Field,
@@ -40,7 +41,7 @@ import {
 } from '../resources/shared';
 import {PodsPanel} from '../resources/pods';
 import {ConstraintsView, SelectorText} from '../resources/specViews';
-import {usageRatio} from '../../lib/desired';
+import {NEARLY_FULL, usageRatio} from '../../lib/desired';
 
 export function SelectorSummary({ws}: {ws: WorkspaceResource}) {
   const {t} = useI18n();
@@ -107,7 +108,16 @@ export function WorkspaceListPage() {
                 rows={rows}
                 rowKey={(w) => w.id}
                 onRowClick={(w) => navigate(`/workspaces/${w.id}`)}
-                empty={<Empty title={items.length ? t('No matching workspaces') : t('No workspaces yet')} />}
+                empty={
+                  <Empty title={items.length ? t('No matching workspaces') : t('No workspaces yet')}>
+                    {items.length === 0 &&
+                      (writable ? (
+                        <Link to="/workspaces/new">{t('Create the first workspace: applications run in one.')}</Link>
+                      ) : (
+                        <span>{t('Applications run in a workspace. Ask an administrator for one.')}</span>
+                      ))}
+                  </Empty>
+                }
                 columns={[
                   {
                     key: 'name',
@@ -167,7 +177,7 @@ export function WorkspaceDetailPage() {
   return <QueryState query={query}>{(ws) => <WorkspaceDetail ws={ws} />}</QueryState>;
 }
 
-const workspaceTabs = ['overview', 'apps', 'runtime', 'quota', 'configuration', 'history'] as const;
+const workspaceTabs = ['overview', 'apps', 'runtime', 'configuration', 'history'] as const;
 
 function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
   const [tab, setTab] = useTab(workspaceTabs);
@@ -182,6 +192,7 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
   const children = (apps.data ?? []).filter((a) => a.parentId === ws.id);
   const observed = ws.observed.workspace;
   const projects = useAllProjects(adopting);
+  const notTrue = (observed?.conditions ?? []).filter((c) => c.status !== 'True');
 
   return (
     <>
@@ -193,9 +204,14 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
             <ResourceStatus resource={ws} />
           </span>
         }
-        description={<code>{ws.id}</code>}
+        description={<CopyId value={ws.id} />}
         actions={
           <>
+            {!unassigned && can(user, 'application', 'write') && (
+              <Button variant="primary" icon="plus" onClick={() => navigate(`/applications/new?workspaceId=${ws.id}`)}>
+                {t('Deploy application')}
+              </Button>
+            )}
             {unassigned && isAdmin(user) && (
               <Button variant="primary" icon="adopt" onClick={() => setAdopting(true)}>
                 {t('Adopt')}
@@ -229,6 +245,7 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
             label: t('Overview'),
             content: (
               <div className="stack">
+                <AppHealth apps={children} onOpen={() => setTab('apps')} />
               <div className="grid-2">
                 <Card title={t('Summary')}>
                   <dl className="meta">
@@ -255,7 +272,7 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
                       <Tag>{ws.source}</Tag>
                     </dd>
                     <dt>{t('Observed at')}</dt>
-                    <dd>{formatTime(ws.observedAt, locale)}</dd>
+                    <dd title={formatTime(ws.observedAt, locale)}>{relativeTime(ws.observedAt, locale)}</dd>
                   </dl>
                 </Card>
                 <Card title={t('Cluster provisioning')}>
@@ -281,9 +298,12 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
                   )}
                 </Card>
               </div>
-              <Card title={t('Conditions')} flush>
-                <Conditions conditions={observed?.conditions} />
-              </Card>
+                <QuotaUsage ws={ws} />
+                {notTrue.length > 0 && (
+                  <Card title={t('Conditions not met')} flush>
+                    <Conditions conditions={notTrue} />
+                  </Card>
+                )}
               </div>
             ),
           },
@@ -308,7 +328,11 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
                   rows={children}
                   rowKey={(a) => a.id}
                   onRowClick={(a) => navigate(`/applications/${a.id}`)}
-                  empty={<Empty title={t('No applications in this workspace')} />}
+                  empty={
+                    <Empty title={t('No applications in this workspace')}>
+                      {can(user, 'application', 'write') && !unassigned && <Link to={`/applications/new?workspaceId=${ws.id}`}>{t('Deploy the first application')}</Link>}
+                    </Empty>
+                  }
                   columns={[
                     {key: 'name', header: t('Name'), render: (a) => <Link to={`/applications/${a.id}`}>{a.name}</Link>},
                     {key: 'kind', header: t('Workload'), render: (a) => <Tag>{a.desired.application.workload.kind}</Tag>},
@@ -320,7 +344,6 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
             ),
           },
           {value: 'runtime', label: t('Runtime'), content: <PodsPanel scope="workspace" id={ws.id} />},
-          {value: 'quota', label: t('Quota usage'), content: <QuotaUsage ws={ws} />},
           {
             value: 'configuration',
             label: t('Configuration'),
@@ -358,7 +381,7 @@ function QuotaUsage({ws}: {ws: WorkspaceResource}) {
   const quota = ws.observed.workspace?.quota ?? [];
   if (!quota.length) {
     return (
-      <Card>
+      <Card title={t('Quota usage')}>
         <Empty title={t('No quota reported')}>
           {ws.desired.workspace.resourceConstraints?.quota ? t('Usage appears after the engine reports it.') : t('This workspace sets no quota. Edit it to add one.')}
         </Empty>
@@ -366,9 +389,11 @@ function QuotaUsage({ws}: {ws: WorkspaceResource}) {
     );
   }
   return (
+    <Card title={t('Quota usage')}>
     <div className="grid-2">
       {quota.map((q) => (
-        <Card key={q.cluster} title={q.cluster}>
+        <div key={q.cluster} className="stack stack--s">
+          <strong>{q.cluster}</strong>
           <div className="stack stack--s">
             {Object.entries(q.hard ?? {}).map(([name, hard]) => {
               const used = q.used?.[name] ?? '0';
@@ -377,7 +402,7 @@ function QuotaUsage({ws}: {ws: WorkspaceResource}) {
                 <div key={name} className="meter">
                   <span className="mono text-small">{name}</span>
                   <div className="bar" role="meter" aria-label={name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={ratio === null ? undefined : Math.round(ratio * 100)}>
-                    <div className={`bar__fill ${ratio !== null && ratio >= 0.9 ? 'bar__fill--warning' : ''}`} style={{inlineSize: `${(ratio ?? 0) * 100}%`}} />
+                    <div className={`bar__fill ${ratio !== null && ratio >= NEARLY_FULL ? 'bar__fill--warning' : ''}`} style={{inlineSize: `${(ratio ?? 0) * 100}%`}} />
                   </div>
                   <span className="mono text-small">
                     {used} / {hard}
@@ -386,8 +411,41 @@ function QuotaUsage({ws}: {ws: WorkspaceResource}) {
               );
             })}
           </div>
-        </Card>
+        </div>
       ))}
     </div>
+    </Card>
+  );
+}
+
+// AppHealth sums up the workspace's applications and names the ones that
+// need a look.
+function AppHealth({apps, onOpen}: {apps: ApplicationResource[]; onOpen: () => void}) {
+  const {t} = useI18n();
+  const troubled = apps.filter((a) => needsAttention(a.status));
+  const rolling = apps.filter((a) => a.status.phase === 'Progressing');
+  return (
+    <Card title={t('Applications')} actions={<button type="button" className="link-button" onClick={onOpen}>{t('All applications ({count})', {count: apps.length})}</button>}>
+      {apps.length === 0 ? (
+        <span className="text-secondary">{t('No applications in this workspace')}</span>
+      ) : (
+        <div className="stack stack--s">
+          <span>
+            {t('{healthy} healthy · {rolling} rolling out · {troubled} need attention', {
+              healthy: apps.length - troubled.length - rolling.length,
+              rolling: rolling.length,
+              troubled: troubled.length,
+            })}
+          </span>
+          {troubled.map((a) => (
+            <span key={a.id} className="row">
+              <Link to={`/applications/${a.id}?tab=runtime`}>{a.name}</Link>
+              <ResourceStatus resource={a} />
+              <span className="text-secondary text-small">{a.status.message || a.status.reason}</span>
+            </span>
+          ))}
+        </div>
+      )}
+    </Card>
   );
 }

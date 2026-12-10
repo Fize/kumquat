@@ -212,3 +212,14 @@ test('catalogs gather the keys and values already in use', () => {
   assert.deepEqual(desired.labelCatalog([{env: 'prod', region: 'bj'}, {env: 'dev'}, undefined]), {env: ['dev', 'prod'], region: ['bj']});
   assert.deepEqual(desired.taintCatalog([{key: 'gpu', effect: 'NoSchedule'}, {key: 'tier', value: 'edge', effect: 'NoExecute'}]), {gpu: [], tier: ['edge']});
 });
+
+test('nearlyFull lists resources at or above the threshold, fullest first', () => {
+  const full = desired.nearlyFull([
+    {name: 'cpu', used: '3400m', hard: '4'},
+    {name: 'memory', used: '15Gi', hard: '16Gi'},
+    {name: 'pods', used: '10', hard: '110'},
+    {name: 'unknown', used: '1', hard: undefined},
+  ]);
+  assert.deepEqual(full.map((i) => i.name), ['memory', 'cpu']);
+  assert.equal(desired.nearlyFull([{name: 'cpu', used: '3', hard: '4'}]).length, 0);
+});

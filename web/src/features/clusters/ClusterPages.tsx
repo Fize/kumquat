@@ -10,6 +10,7 @@ import {
   Badge,
   Button,
   Card,
+  CopyId,
   DataTable,
   Dialog,
   Empty,
@@ -37,7 +38,7 @@ import {useSession} from '../../app/session';
 import {useTab} from '../../app/urlState';
 import {Conditions, DeleteResource, OperationsTable, ResourceStatus, SubmitError, useAccepted} from '../resources/shared';
 import {PodsPanel} from '../resources/pods';
-import {labelCatalog, taintCatalog, usageRatio} from '../../lib/desired';
+import {NEARLY_FULL, labelCatalog, taintCatalog, usageRatio} from '../../lib/desired';
 
 // A cluster joins in one of two ways. Registered clusters (source api) are
 // dialled by Kumquat with the kubeconfig given here and are managed from this
@@ -129,7 +130,8 @@ export function ClusterListPage() {
   const [search, setSearch] = useState('');
   const [params, setParams] = useSearchParams();
   const filter = params.get('show') ?? '';
-  const [registering, setRegistering] = useState(false);
+  // ?register=1, from the workbench, opens the registration right away.
+  const [registering, setRegistering] = useState(params.get('register') === '1');
   return (
     <>
       <PageHeader
@@ -178,7 +180,15 @@ export function ClusterListPage() {
                 rows={rows}
                 rowKey={(c) => c.id}
                 onRowClick={(c) => navigate(`/clusters/${c.id}`)}
-                empty={<Empty title={items.length ? t('No matching clusters') : t('No clusters registered')} />}
+                empty={
+                  <Empty title={items.length ? t('No matching clusters') : t('No clusters registered')}>
+                    {items.length === 0 && can(user, 'cluster', 'write') && (
+                      <Button variant="primary" icon="plus" onClick={() => setRegistering(true)}>
+                        {t('Register cluster')}
+                      </Button>
+                    )}
+                  </Empty>
+                }
                 columns={[
                   {
                     key: 'name',
@@ -225,7 +235,7 @@ export function ClusterDetailPage() {
   return <QueryState query={query}>{(cluster) => <ClusterDetail cluster={cluster} />}</QueryState>;
 }
 
-const clusterTabs = ['overview', 'capacity', 'addons', 'workloads', 'pods', 'conditions', 'operations'] as const;
+const clusterTabs = ['overview', 'workloads', 'pods', 'addons', 'conditions', 'operations'] as const;
 
 function ClusterDetail({cluster}: {cluster: ClusterResource}) {
   const [tab, setTab] = useTab(clusterTabs);
@@ -270,7 +280,7 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
             <ResourceStatus resource={cluster} />
           </span>
         }
-        description={<code>{cluster.id}</code>}
+        description={<CopyId value={cluster.id} />}
         actions={
           writable && (
             <>
@@ -323,6 +333,7 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
             value: 'overview',
             label: t('Overview'),
             content: (
+              <div className="stack">
               <div className="grid-2">
                 <Card title={t('Summary')}>
                   <dl className="meta">
@@ -348,7 +359,7 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
                     <dt>{t('Agent')}</dt>
                     <dd>{observed?.agentVersion ?? '—'}</dd>
                     <dt>{t('Last heartbeat')}</dt>
-                    <dd>{formatTime(observed?.lastKeepAliveTime, locale)}</dd>
+                    <dd title={formatTime(observed?.lastKeepAliveTime, locale)}>{relativeTime(observed?.lastKeepAliveTime, locale)}</dd>
                     <dt>{t('Configuration sync')}</dt>
                     <dd>
                       <StatusBadge kind="sync" value={cluster.syncState} />
@@ -370,10 +381,10 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
                   </Card>
                 </div>
               </div>
+              <Capacity cluster={cluster} />
+              </div>
             ),
           },
-          {value: 'capacity', label: t('Capacity'), content: <Capacity cluster={cluster} />},
-          {value: 'addons', label: t('Add-ons'), content: <AddonsPanel cluster={cluster} />},
           {
             value: 'workloads',
             label: t('Workloads'),
@@ -423,6 +434,7 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
             ),
           },
           {value: 'pods', label: t('Pods'), content: <PodsPanel scope="cluster" id={cluster.id} />},
+          {value: 'addons', label: t('Add-ons'), content: <AddonsPanel cluster={cluster} />},
           {
             value: 'conditions',
             label: t('Conditions'),
@@ -680,7 +692,7 @@ function Capacity({cluster}: {cluster: ClusterResource}) {
   const resources = observed?.resources ?? [];
   if (!observed?.nodes && !resources.length) {
     return (
-      <Card>
+      <Card title={t('Capacity')}>
         <Empty title={t('No capacity reported')}>{t('Capacity appears once the cluster is adopted and reports its nodes.')}</Empty>
       </Card>
     );
@@ -708,7 +720,7 @@ function Capacity({cluster}: {cluster: ClusterResource}) {
                 <div className="meter">
                   <span className="mono text-small">{r.name}</span>
                   <div className="bar" role="meter" aria-label={r.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={ratio === null ? undefined : Math.round(ratio * 100)}>
-                    <div className={`bar__fill ${ratio !== null && ratio >= 0.85 ? 'bar__fill--warning' : ''}`} style={{inlineSize: `${(ratio ?? 0) * 100}%`}} />
+                    <div className={`bar__fill ${ratio !== null && ratio >= NEARLY_FULL ? 'bar__fill--warning' : ''}`} style={{inlineSize: `${(ratio ?? 0) * 100}%`}} />
                   </div>
                   <span className="mono text-small">
                     {r.allocated} / {r.allocatable}
