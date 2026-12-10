@@ -2,9 +2,11 @@
 // directly; these functions supply defaults, keep kind-specific fields
 // consistent, validate, compact and compare.
 import type {
+  AppConfig,
   ApplicationDesired,
   ClusterAffinity,
   ClusterSelectorRequirement,
+  EnvVar,
   Json,
   LabelSelector,
   LabelSelectorRequirement,
@@ -66,7 +68,76 @@ export type ValidationMessage =
   | 'Must be an integer or a percentage'
   | 'Values are required for In and NotIn'
   | 'Values must be empty for Exists and DoesNotExist'
-  | 'Add at least one label or expression to select clusters';
+  | 'Add at least one label or expression to select clusters'
+  | 'Set the Secret and its key'
+  | 'Must be a valid variable name'
+  | 'Reserved for the platform'
+  | 'Variable names must be unique'
+  | 'Lowercase letters, digits and hyphens, at most 40'
+  | 'Config names must be unique'
+  | 'Must be an absolute path'
+  | 'Must be an octal permission such as 0644'
+  | 'Must be a valid file name';
+
+// The Engine injects KUMQUAT_CLUSTER and keeps the prefix for itself.
+const reservedEnvPrefix = 'KUMQUAT_';
+const envNamePattern = /^[-._a-zA-Z][-._a-zA-Z0-9]*$/;
+const configNamePattern = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
+const fileNamePattern = /^[-._a-zA-Z0-9]+$/;
+const modePattern = /^0?[0-7]{3}$/;
+
+// configDir is the directory a file config's files land in.
+export function configDir(c: Pick<AppConfig, 'name' | 'path'>): string {
+  return c.path || `/etc/kumquat/${c.name || '<name>'}`;
+}
+
+function validateEnvList(env: EnvVar[] | undefined, path: string, errors: FieldError[]) {
+  const seen = new Set<string>();
+  (env ?? []).forEach((e, j) => {
+    const p = `${path}.${j}`;
+    if (!e.name?.trim()) errors.push({path: `${p}.name`, message: 'Required'});
+    else if (!envNamePattern.test(e.name)) errors.push({path: `${p}.name`, message: 'Must be a valid variable name'});
+    else if (e.name.startsWith(reservedEnvPrefix)) errors.push({path: `${p}.name`, message: 'Reserved for the platform'});
+    else if (seen.has(e.name)) errors.push({path: `${p}.name`, message: 'Variable names must be unique'});
+    seen.add(e.name);
+    const secret = e.valueFrom?.secret;
+    if (secret && (!secret.name?.trim() || !secret.key?.trim())) errors.push({path: `${p}.valueFrom`, message: 'Set the Secret and its key'});
+  });
+}
+
+function validateDataKeys(data: Record<string, string> | undefined, type: AppConfig['type'], path: string, errors: FieldError[]) {
+  for (const key of Object.keys(data ?? {})) {
+    if (type === 'env') {
+      if (!envNamePattern.test(key)) errors.push({path, message: 'Must be a valid variable name'});
+      else if (key.startsWith(reservedEnvPrefix)) errors.push({path, message: 'Reserved for the platform'});
+    } else if (!fileNamePattern.test(key)) {
+      errors.push({path, message: 'Must be a valid file name'});
+    }
+  }
+}
+
+const isMountDir = (p: string) => p.startsWith('/') && p !== '/' && !p.endsWith('/') && !p.split('/').includes('..');
+
+function validateConfigs(desired: ApplicationDesired, errors: FieldError[]) {
+  const names = new Set<string>();
+  (desired.configs ?? []).forEach((c, i) => {
+    const p = `configs.${i}`;
+    if (!c.name?.trim()) errors.push({path: `${p}.name`, message: 'Required'});
+    else if (!configNamePattern.test(c.name) || c.name.length > 40) errors.push({path: `${p}.name`, message: 'Lowercase letters, digits and hyphens, at most 40'});
+    else if (names.has(c.name)) errors.push({path: `${p}.name`, message: 'Config names must be unique'});
+    names.add(c.name);
+    if (c.path && !isMountDir(c.path)) errors.push({path: `${p}.path`, message: 'Must be an absolute path'});
+    if (c.mode && !modePattern.test(c.mode)) errors.push({path: `${p}.mode`, message: 'Must be an octal permission such as 0644'});
+    validateDataKeys(c.data, c.type, `${p}.data`, errors);
+  });
+  (desired.secrets ?? []).forEach((s, i) => {
+    const p = `secrets.${i}`;
+    if (!s.name?.trim()) errors.push({path: `${p}.name`, message: 'Required'});
+    if (!s.path?.trim()) errors.push({path: `${p}.path`, message: 'Required'});
+    else if (!isMountDir(s.path)) errors.push({path: `${p}.path`, message: 'Must be an absolute path'});
+    if (s.mode && !modePattern.test(s.mode)) errors.push({path: `${p}.mode`, message: 'Must be an octal permission such as 0644'});
+  });
+}
 
 const isNonNegativeInt = (v: unknown) => Number.isInteger(v) && (v as number) >= 0;
 const isIntOrPercent = (v: unknown) =>
@@ -101,12 +172,7 @@ export function validateApplication(desired: ApplicationDesired): FieldError[] {
     else if (names.has(c.name)) errors.push({path: `template.containers.${i}.name`, message: 'Container names must be unique'});
     names.add(c.name);
     if (!c.image?.trim()) errors.push({path: `template.containers.${i}.image`, message: 'Required'});
-    (c.env ?? []).forEach((e, j) => {
-      const p = `template.containers.${i}.env.${j}`;
-      if (!e.name?.trim()) errors.push({path: `${p}.name`, message: 'Required'});
-      if (!e.valueFrom?.secretName?.trim()) errors.push({path: `${p}.secretName`, message: 'Required'});
-      if (!e.valueFrom?.key?.trim()) errors.push({path: `${p}.key`, message: 'Required'});
-    });
+    validateEnvList(c.env, `template.containers.${i}.env`, errors);
   });
   if (traits.replicas && !isNonNegativeInt(desired.replicas)) {
     errors.push({path: 'replicas', message: 'Must be a non-negative integer'});
@@ -124,7 +190,15 @@ export function validateApplication(desired: ApplicationDesired): FieldError[] {
     errors.push({path: 'resiliency.maxUnavailable', message: 'Must be an integer or a percentage'});
   }
   validateSelector(desired.selector, 'selector', errors);
-  (desired.overrides ?? []).forEach((o, i) => validateSelector(o.clusterSelector, `overrides.${i}.clusterSelector`, errors));
+  (desired.overrides ?? []).forEach((o, i) => {
+    validateSelector(o.clusterSelector, `overrides.${i}.clusterSelector`, errors);
+    (o.containers ?? []).forEach((c, j) => validateEnvList(c.env, `overrides.${i}.containers.${j}.env`, errors));
+    (o.configs ?? []).forEach((c, j) => {
+      const base = desired.configs?.find((x) => x.name === c.name);
+      if (base) validateDataKeys(c.data, base.type, `overrides.${i}.configs.${j}.data`, errors);
+    });
+  });
+  validateConfigs(desired, errors);
   return errors;
 }
 

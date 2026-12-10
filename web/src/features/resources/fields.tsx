@@ -21,8 +21,11 @@ const fieldLabels: Record<string, MessageKey> = {
   clusters: 'Clusters',
   command: 'Command',
   completions: 'Completions',
+  configs: 'Configs',
   containers: 'Containers',
   control: 'Control',
+  data: 'Content',
+  binaryData: 'Content',
   default: 'Default limit',
   defaultRequest: 'Default request',
   durationSeconds: 'Duration (seconds)',
@@ -49,6 +52,8 @@ const fieldLabels: Record<string, MessageKey> = {
   namespace: 'Namespace',
   operator: 'Operator',
   overrides: 'Per-cluster overrides',
+  path: 'Directory',
+  pod: 'Pod field',
   parallelism: 'Parallelism',
   pause: 'Pause',
   paused: 'Paused',
@@ -68,7 +73,8 @@ const fieldLabels: Record<string, MessageKey> = {
   rolloutStrategy: 'Rollout strategy',
   scaleDownDelaySeconds: 'Scale down old version after (s)',
   schedule: 'Schedule',
-  secretName: 'Secret',
+  secret: 'Secret',
+  secrets: 'Secret mounts',
   selector: 'Selector',
   steps: 'Canary steps',
   successfulJobsHistoryLimit: 'Successful jobs to keep',
@@ -79,6 +85,7 @@ const fieldLabels: Record<string, MessageKey> = {
   ttlSecondsAfterFinished: 'TTL after finished (s)',
   type: 'Type',
   value: 'Value',
+  valueFrom: 'Source',
   values: 'Values',
   weight: 'Weight',
   workload: 'Workload',
@@ -86,7 +93,7 @@ const fieldLabels: Record<string, MessageKey> = {
 
 // Children of these fields are keys the user chose (label keys, resource
 // names), shown as written rather than looked up.
-const userKeyed = new Set(['labels', 'matchLabels', 'clusterMatchLabels', 'hard', 'requests', 'limits', 'default', 'defaultRequest', 'max', 'min', 'maxLimitRequestRatio', 'quota', 'providerConfig']);
+const userKeyed = new Set(['data', 'binaryData', 'labels', 'matchLabels', 'clusterMatchLabels', 'hard', 'requests', 'limits', 'default', 'defaultRequest', 'max', 'min', 'maxLimitRequestRatio', 'quota', 'providerConfig']);
 // The kind wrapper of a desired state ("application.replicas") adds nothing.
 const wrappers = new Set(['application', 'workspace', 'cluster']);
 

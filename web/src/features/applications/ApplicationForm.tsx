@@ -33,6 +33,7 @@ import {
   Switch,
   TolerationsEditor,
 } from '../../design';
+import {ConfigOverridesEditor, ConfigsEditor, ContainerOverridesEditor, SecretMountsEditor} from '../../design/configEditors';
 import {ClusterAffinityEditor, ResourceRequirementsEditor, RolloutStrategyEditor} from '../../design/specEditors';
 import {DesiredForm, errorFor, type Section} from '../resources/DesiredForm';
 import {SubmitError, useAccepted} from '../resources/shared';
@@ -100,6 +101,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
   const containers = desired.template?.containers ?? [];
   const setContainer = (i: number, c: Partial<Container>) =>
     patch({template: {...desired.template, containers: containers.map((x, j) => (j === i ? {...x, ...c} : x))}});
+  const containerNames = containers.map((c) => c.name).filter(Boolean);
   const overrides = desired.overrides ?? [];
   const setOverride = (i: number, o: Partial<PolicyOverride>) =>
     patch({overrides: overrides.map((x, j) => (j === i ? {...x, ...o} : x))});
@@ -236,7 +238,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
                   <StringListEditor value={c.args} onChange={(args) => setContainer(i, {args})} itemLabel={t('Arguments')} addLabel={t('Add argument')} />
                 </Fieldset>
               </div>
-              <Fieldset legend={t('Environment variables')} hint={t('Values come from Secrets only; inline values are not accepted.')}>
+              <Fieldset legend={t('Environment variables')} hint={t('Values are stored in plain text: read passwords and keys from a Secret. These win over env configs of the same name.')}>
                 <EnvEditor value={c.env} onChange={(env) => setContainer(i, {env})} />
               </Fieldset>
               <Fieldset legend={t('Resources')} hint={t('Requests reserve capacity for scheduling; limits cap what the container may use.')}>
@@ -254,6 +256,26 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
               {t('Add container')}
             </Button>
           </div>
+        </>
+      ),
+    },
+    {
+      id: 'configuration',
+      title: 'Configuration',
+      content: (
+        <>
+          <span className="text-secondary">
+            {t('Configs reach every container without any mount or variable to set: env configs as variables, file configs as files. A change rolls the pods out like a new image. Keep passwords and keys in Secrets.')}
+          </span>
+          <Fieldset legend={t('Configs')}>
+            <ConfigsEditor value={desired.configs} onChange={(configs) => patch({configs})} containers={containerNames} errorFor={err} />
+          </Fieldset>
+          <Fieldset
+            legend={t('Secret mounts')}
+            hint={t('Existing Secrets of the member clusters, mounted read-only. The directory shows only the Secret, and rotated values reach running pods. A missing Secret keeps the application off that cluster.')}
+          >
+            <SecretMountsEditor value={desired.secrets} onChange={(secrets) => patch({secrets})} containers={containerNames} />
+          </Fieldset>
         </>
       ),
     },
@@ -309,23 +331,14 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
               <Fieldset legend={t('Target clusters')}>
                 <SelectorEditor value={o.clusterSelector} onChange={(clusterSelector) => setOverride(i, {clusterSelector})} catalog={clusterCatalog} />
               </Fieldset>
-              <Field label={t('Image')}>
-                <Input list="known-images" value={o.image ?? ''} onChange={(e) => setOverride(i, {image: e.target.value || undefined})} />
-              </Field>
-              <div className="grid-2">
-                <Fieldset legend={t('Command')}>
-                  <StringListEditor value={o.command} onChange={(command) => setOverride(i, {command})} itemLabel={t('Command')} addLabel={t('Add command part')} />
-                </Fieldset>
-                <Fieldset legend={t('Arguments')}>
-                  <StringListEditor value={o.args} onChange={(args) => setOverride(i, {args})} itemLabel={t('Arguments')} addLabel={t('Add argument')} />
-                </Fieldset>
-              </div>
-              <Fieldset legend={t('Environment variables')}>
-                <EnvEditor value={o.env} onChange={(env) => setOverride(i, {env})} />
+              <Fieldset legend={t('Containers')}>
+                <ContainerOverridesEditor value={o.containers} onChange={(containers) => setOverride(i, {containers})} containers={containerNames} />
               </Fieldset>
-              <Fieldset legend={t('Resources')}>
-                <ResourceRequirementsEditor value={o.resources} onChange={(resources) => setOverride(i, {resources})} />
-              </Fieldset>
+              {(desired.configs ?? []).length > 0 && (
+                <Fieldset legend={t('Configs')}>
+                  <ConfigOverridesEditor value={o.configs} onChange={(configs) => setOverride(i, {configs})} configs={desired.configs ?? []} />
+                </Fieldset>
+              )}
             </div>
           ))}
           <div>

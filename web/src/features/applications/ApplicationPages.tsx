@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {Fragment, useState} from 'react';
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
 import {endpoints} from '../../api/endpoints';
 import {keys, useApplication, useApplications, useSubmit, useWorkspaces} from '../../api/queries';
@@ -6,6 +6,7 @@ import type {ApplicationDesired, ApplicationResource, ClusterApplicationStatus, 
 import {useI18n} from '../../i18n';
 import {can, isAdmin} from '../../lib/permissions';
 import {formatTime} from '../../lib/format';
+import {configDir} from '../../lib/desired';
 import {
   ActionsMenu,
   Button,
@@ -514,6 +515,38 @@ function Configuration({app}: {app: ApplicationResource}) {
           </dl>
         </Card>
       </div>
+      <Card title={t('Configuration')}>
+        <dl className="meta">
+          {(d.configs ?? []).map((c) => (
+            <Fragment key={c.name}>
+              <dt className="mono">{c.name}</dt>
+              <dd>
+                {c.type === 'env' ? (
+                  <span className="mono">{Object.keys(c.data ?? {}).join(', ') || t('None')}</span>
+                ) : (
+                  <span className="mono">
+                    {[...Object.keys(c.data ?? {}), ...Object.keys(c.binaryData ?? {})].map((k) => `${configDir(c)}/${k}`).join(', ') || t('None')}
+                  </span>
+                )}
+              </dd>
+            </Fragment>
+          ))}
+          {(d.secrets ?? []).map((s) => (
+            <Fragment key={`secret/${s.name}`}>
+              <dt>
+                {t('Secret')} <span className="mono">{s.name}</span>
+              </dt>
+              <dd className="mono">{s.path}</dd>
+            </Fragment>
+          ))}
+          {!d.configs?.length && !d.secrets?.length && (
+            <>
+              <dt>{t('Configs')}</dt>
+              <dd>{t('None')}</dd>
+            </>
+          )}
+        </dl>
+      </Card>
       <Card title={t('Rollout strategy')}>
         <RolloutSummary strategy={d.rolloutStrategy} />
       </Card>

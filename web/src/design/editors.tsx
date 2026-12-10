@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {useI18n} from '../i18n';
-import type {EnvVar, LabelSelector, LabelSelectorRequirement, SelectorOperator, Taint, Toleration} from '../api/types';
+import type {EnvVar, LabelSelector, LabelSelectorRequirement, PodField, SelectorOperator, Taint, Toleration} from '../api/types';
 import type {Catalog} from '../lib/desired';
 import {ChoiceInput, MultiChoiceInput} from './choice';
 import {Button, IconButton, Input, NumberInput, Select} from './primitives';
@@ -351,34 +351,86 @@ export function TaintsEditor({value, onChange, catalog}: {value: Taint[] | undef
   );
 }
 
-/* Secret-referenced environment variables -------------------------------- */
+/* Environment variables --------------------------------------------------- */
 
-const envRows = (v: EnvVar[] | undefined) =>
-  (v ?? []).map((e) => ({name: e.name, secretName: e.valueFrom?.secretName ?? '', key: e.valueFrom?.key ?? '', optional: e.valueFrom?.optional}));
-type EnvRow = ReturnType<typeof envRows>[number];
-const envValue = (rows: EnvRow[]): EnvVar[] =>
-  rows.map((r) => ({
-    name: r.name,
-    valueFrom: {secretName: r.secretName, key: r.key, ...(r.optional ? {optional: true} : {})},
+type EnvSource = 'value' | 'secret' | 'pod';
+type EnvRow = {name: string; source: EnvSource; value: string; secretName: string; key: string; optional?: boolean; pod: PodField};
+
+export const podFields: PodField[] = ['name', 'namespace', 'ip', 'nodeName', 'serviceAccount'];
+
+const envRows = (v: EnvVar[] | undefined): EnvRow[] =>
+  (v ?? []).map((e) => ({
+    name: e.name,
+    source: e.valueFrom?.secret ? 'secret' : e.valueFrom?.pod ? 'pod' : 'value',
+    value: e.value ?? '',
+    secretName: e.valueFrom?.secret?.name ?? '',
+    key: e.valueFrom?.secret?.key ?? '',
+    optional: e.valueFrom?.secret?.optional,
+    pod: e.valueFrom?.pod ?? 'name',
   }));
+const envValue = (rows: EnvRow[]): EnvVar[] =>
+  rows.map((r) => {
+    switch (r.source) {
+      case 'secret':
+        return {name: r.name, valueFrom: {secret: {name: r.secretName, key: r.key, ...(r.optional ? {optional: true} : {})}}};
+      case 'pod':
+        return {name: r.name, valueFrom: {pod: r.pod}};
+      default:
+        return {name: r.name, value: r.value};
+    }
+  });
 
+// EnvEditor edits variables whose value is typed in, read from a Secret of
+// the member cluster, or read from the running pod.
 export function EnvEditor({value, onChange}: {value: EnvVar[] | undefined; onChange: (value: EnvVar[]) => void}) {
   const {t} = useI18n();
   const [rows, setRows] = useRows(value, envRows, envValue, onChange);
   const set = (i: number, patch: Partial<EnvRow>) => setRows(rows.map((r, j) => (j === i ? {...r, ...patch} : r)));
+  const podLabels: Record<PodField, string> = {
+    name: t('Pod name'),
+    namespace: t('Namespace'),
+    ip: t('Pod IP'),
+    nodeName: t('Node name'),
+    serviceAccount: t('Service account'),
+  };
   return (
     <div className="editor-rows">
       {rows.map((row, i) => (
-        <div className="editor-row editor-row--3" key={i}>
+        <div className="editor-row editor-row--env" key={i}>
           <Input aria-label={t('Variable name')} placeholder={t('Variable name')} value={row.name} onChange={(e) => set(i, {name: e.target.value})} />
-          <Input aria-label={t('Secret')} placeholder={t('Secret')} value={row.secretName} onChange={(e) => set(i, {secretName: e.target.value})} />
-          <Input aria-label={t('Secret key')} placeholder={t('Secret key')} value={row.key} onChange={(e) => set(i, {key: e.target.value})} />
+          <Select
+            aria-label={t('Source')}
+            value={row.source}
+            onChange={(source) => set(i, {source: source as EnvSource})}
+            options={[
+              {value: 'value', label: t('Value')},
+              {value: 'secret', label: t('Secret')},
+              {value: 'pod', label: t('Pod field')},
+            ]}
+          />
+          {row.source === 'value' && (
+            <Input aria-label={t('Value')} placeholder={t('Value')} value={row.value} onChange={(e) => set(i, {value: e.target.value})} />
+          )}
+          {row.source === 'secret' && (
+            <div className="editor-row__pair">
+              <Input aria-label={t('Secret')} placeholder={t('Secret')} value={row.secretName} onChange={(e) => set(i, {secretName: e.target.value})} />
+              <Input aria-label={t('Secret key')} placeholder={t('Secret key')} value={row.key} onChange={(e) => set(i, {key: e.target.value})} />
+            </div>
+          )}
+          {row.source === 'pod' && (
+            <Select
+              aria-label={t('Pod field')}
+              value={row.pod}
+              onChange={(pod) => set(i, {pod: pod as PodField})}
+              options={podFields.map((f) => ({value: f, label: podLabels[f]}))}
+            />
+          )}
           <IconButton label={t('Remove')} icon="trash" onClick={() => setRows(rows.filter((_, j) => j !== i))} />
         </div>
       ))}
       <div>
-        <Button icon="key" onClick={() => setRows([...rows, {name: '', secretName: '', key: '', optional: undefined}])}>
-          {t('Add secret reference')}
+        <Button icon="plus" onClick={() => setRows([...rows, {name: '', source: 'value', value: '', secretName: '', key: '', pod: 'name'}])}>
+          {t('Add variable')}
         </Button>
       </div>
     </div>

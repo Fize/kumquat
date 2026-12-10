@@ -869,6 +869,24 @@ code,
   grid-template-columns: minmax(0, 1fr) 140px minmax(0, 1.5fr) var(--size-control);
 }
 
+.editor-row--env {
+  grid-template-columns: minmax(0, 1fr) 140px minmax(0, 1.5fr) var(--size-control);
+}
+
+.editor-row__pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--spacing-s);
+}
+
+.editor-row--mount {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 96px minmax(0, 1fr) var(--size-control);
+}
+
+.editor-row--file {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) var(--size-control);
+}
+
 .editor-row--single {
   grid-template-columns: minmax(0, 1fr) var(--size-control);
 }

@@ -810,22 +810,81 @@ export interface components {
             /** @enum {string} */
             kind: "Deployment" | "StatefulSet" | "DaemonSet" | "ReplicaSet" | "Job" | "CronJob";
         };
+        /** @description Reference to a key of an existing Secret in the member clusters. The platform never reads or stores the value. */
         SecretKeyRef: {
-            secretName: string;
+            name: string;
             key: string;
             optional?: boolean;
         };
+        /** @description Exactly one member is set. */
+        EnvValueSource: {
+            secret?: components["schemas"]["SecretKeyRef"];
+            /**
+             * @description A field of the running pod.
+             * @enum {string}
+             */
+            pod?: "name" | "namespace" | "ip" | "nodeName" | "serviceAccount";
+        };
+        /** @description Set value or valueFrom, not both. Names starting with KUMQUAT_ are reserved; every container gets KUMQUAT_CLUSTER, the member cluster name. */
         EnvironmentVariable: {
             name: string;
-            valueFrom: components["schemas"]["SecretKeyRef"];
+            /** @description Literal value. It is stored in plain text: use valueFrom.secret for sensitive values. */
+            value?: string;
+            valueFrom?: components["schemas"]["EnvValueSource"];
         };
+        /** @description Changes containers and configs on the clusters the selector matches; later overrides win. */
         PolicyOverride: {
             clusterSelector?: components["schemas"]["LabelSelector"];
+            containers?: components["schemas"]["ContainerOverride"][];
+            configs?: components["schemas"]["ConfigOverride"][];
+        };
+        /** @description Changes the template container with this name. Environment variables merge by name. */
+        ContainerOverride: {
+            name: string;
             image?: string;
             env?: components["schemas"]["EnvironmentVariable"][];
             resources?: components["schemas"]["ResourceRequirements"];
             command?: string[];
             args?: string[];
+        };
+        /** @description Replaces or adds keys of the config with this name. Its type, path and mode cannot change. */
+        ConfigOverride: {
+            name: string;
+            data?: {
+                [key: string]: string;
+            };
+            binaryData?: {
+                [key: string]: string;
+            };
+        };
+        /** @description Plain-text configuration rendered into an immutable ConfigMap per cluster and injected without any container setting: an env config as environment variables, a file config as one read-only file per key under path. Changing it rolls the pods out like an image change. Up to 256 KiB per config and 512 KiB per application, overrides included. Do not put secrets here. */
+        Config: {
+            name: string;
+            /** @enum {string} */
+            type: "env" | "file";
+            data?: {
+                [key: string]: string;
+            };
+            /** @description File configs only. */
+            binaryData?: {
+                [key: string]: string;
+            };
+            /** @description File configs only. Absolute directory of the files; defaults to /etc/kumquat/<name>. Files are mounted one by one, so the rest of the directory stays. */
+            path?: string;
+            /** @description File configs only. Octal permission; defaults to 0644. */
+            mode?: string;
+            /** @description Containers to inject into; empty means all. */
+            containers?: string[];
+        };
+        /** @description Mounts an existing Secret of the member clusters as a read-only directory, which hides what the image keeps there. Rotated Secrets reach running pods. A missing non-optional Secret keeps the workload off that cluster and is reported in its status. */
+        SecretMount: {
+            name: string;
+            path: string;
+            /** @description Octal permission; defaults to 0400. */
+            mode?: string;
+            optional?: boolean;
+            /** @description Containers to mount into; empty means all. */
+            containers?: string[];
         };
         /** @description Resource name (cpu, memory, pods, ...) to quantity. */
         ResourceList: {
@@ -982,6 +1041,8 @@ export interface components {
             overrides?: components["schemas"]["PolicyOverride"][];
             resiliency?: components["schemas"]["ResiliencyPolicy"];
             rolloutStrategy?: components["schemas"]["RolloutStrategy"];
+            configs?: components["schemas"]["Config"][];
+            secrets?: components["schemas"]["SecretMount"][];
             /**
              * Format: date-time
              * @description Time of the last restart request (POST /applications/{id}/restart). An update keeps the current value.

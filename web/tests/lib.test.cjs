@@ -64,6 +64,48 @@ test('validateApplication', () => {
   assert.ok(desired.validateApplication(cron).some((e) => e.path === 'schedule'));
 });
 
+test('validateApplication checks variables, configs and secret mounts', () => {
+  const ok = desired.defaultApplication();
+  ok.template.containers[0].image = 'nginx';
+  ok.template.containers[0].env = [
+    {name: 'PORT', value: '8080'},
+    {name: 'TOKEN', valueFrom: {secret: {name: 'db', key: 'token'}}},
+    {name: 'POD_IP', valueFrom: {pod: 'ip'}},
+  ];
+  ok.configs = [
+    {name: 'runtime', type: 'env', data: {LOG_LEVEL: 'info'}},
+    {name: 'nginx', type: 'file', path: '/etc/nginx', mode: '0644', data: {'nginx.conf': 'x'}},
+  ];
+  ok.secrets = [{name: 'tls', path: '/etc/tls'}];
+  ok.overrides = [{configs: [{name: 'runtime', data: {LOG_LEVEL: 'debug'}}]}];
+  assert.deepEqual(desired.validateApplication(ok), []);
+
+  const bad = desired.clone(ok);
+  bad.template.containers[0].env.push({name: 'KUMQUAT_CLUSTER', value: 'x'}, {name: 'PORT', value: '1'}, {name: 'S', valueFrom: {secret: {name: '', key: ''}}});
+  bad.configs.push({name: 'runtime', type: 'env'}, {name: 'Bad', type: 'file', path: 'rel', mode: '999', data: {'a b': ''}});
+  bad.configs[0].data['1X'] = 'y';
+  bad.secrets.push({name: 'x', path: ''});
+  bad.overrides[0].configs[0].data['KUMQUAT_X'] = 'z';
+  const paths = desired.validateApplication(bad).map((e) => `${e.path}:${e.message}`);
+  for (const want of [
+    'template.containers.0.env.3.name:Reserved for the platform',
+    'template.containers.0.env.4.name:Variable names must be unique',
+    'template.containers.0.env.5.valueFrom:Set the Secret and its key',
+    'configs.0.data:Must be a valid variable name',
+    'configs.2.name:Config names must be unique',
+    'configs.3.name:Lowercase letters, digits and hyphens, at most 40',
+    'configs.3.path:Must be an absolute path',
+    'configs.3.mode:Must be an octal permission such as 0644',
+    'configs.3.data:Must be a valid file name',
+    'secrets.1.path:Required',
+    'overrides.0.configs.0.data:Reserved for the platform',
+  ]) {
+    assert.ok(paths.includes(want), `${want} missing from ${paths.join(', ')}`);
+  }
+  assert.equal(desired.configDir({name: 'app'}), '/etc/kumquat/app');
+  assert.equal(desired.configDir({name: 'app', path: '/etc/x'}), '/etc/x');
+});
+
 test('validateWorkspace rejects an empty cluster selector', () => {
   const ws = desired.defaultWorkspace();
   const messages = desired.validateWorkspace(ws).map((e) => e.message);
