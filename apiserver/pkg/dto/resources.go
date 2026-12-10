@@ -3,6 +3,8 @@ package dto
 import (
 	"encoding/json"
 	"time"
+
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 type LabelSelector struct {
@@ -33,13 +35,141 @@ type PolicyOverride struct {
 	ClusterSelector *LabelSelector        `json:"clusterSelector,omitempty"`
 	Image           string                `json:"image,omitempty"`
 	Env             []EnvironmentVariable `json:"env,omitempty"`
-	Resources       json.RawMessage       `json:"resources,omitempty"`
+	Resources       *ResourceRequirements `json:"resources,omitempty"`
 	Command         []string              `json:"command,omitempty"`
 	Args            []string              `json:"args,omitempty"`
 }
+
+// ResourceList maps a resource name (cpu, memory, pods, ...) to a Kubernetes
+// quantity such as "500m" or "1Gi".
+type ResourceList map[string]string
+
+// ResourceRequirements are the compute requests and limits of a container.
+type ResourceRequirements struct {
+	Requests ResourceList `json:"requests,omitempty"`
+	Limits   ResourceList `json:"limits,omitempty"`
+}
+
 type ResiliencyPolicy struct {
-	MinAvailable   json.RawMessage `json:"minAvailable,omitempty"`
-	MaxUnavailable json.RawMessage `json:"maxUnavailable,omitempty"`
+	MinAvailable   *intstr.IntOrString `json:"minAvailable,omitempty"`
+	MaxUnavailable *intstr.IntOrString `json:"maxUnavailable,omitempty"`
+}
+
+// ClusterAffinity selects the clusters an application may go to, by their
+// labels. A cluster qualifies when it matches any required term; among those,
+// the ones matching preferred terms score higher by the terms' weights.
+type ClusterAffinity struct {
+	Required  []ClusterSelectorTerm         `json:"required,omitempty"`
+	Preferred []WeightedClusterSelectorTerm `json:"preferred,omitempty"`
+}
+
+// ClusterSelectorTerm matches a cluster when every expression matches.
+type ClusterSelectorTerm struct {
+	MatchExpressions []ClusterSelectorRequirement `json:"matchExpressions"`
+}
+
+// ClusterSelectorRequirement compares one cluster label. Operator is In,
+// NotIn, Exists, DoesNotExist, Gt or Lt.
+type ClusterSelectorRequirement struct {
+	Key      string   `json:"key"`
+	Operator string   `json:"operator"`
+	Values   []string `json:"values,omitempty"`
+}
+
+type WeightedClusterSelectorTerm struct {
+	Weight     int32               `json:"weight"`
+	Preference ClusterSelectorTerm `json:"preference"`
+}
+
+// RolloutStrategy releases a new version cluster by cluster, in canary steps
+// or as a blue-green switch. Control is changed through the rollout actions
+// (pause, resume, promote), never through a desired-state update.
+type RolloutStrategy struct {
+	Provider       string                 `json:"provider"`
+	Type           string                 `json:"type"`
+	Canary         *CanaryStrategy        `json:"canary,omitempty"`
+	BlueGreen      *BlueGreenStrategy     `json:"blueGreen,omitempty"`
+	ClusterOrder   *ClusterOrder          `json:"clusterOrder,omitempty"`
+	Control        *RolloutControl        `json:"control,omitempty"`
+	ProviderConfig *RolloutProviderConfig `json:"providerConfig,omitempty"`
+}
+
+type CanaryStrategy struct {
+	Steps []CanaryStep `json:"steps"`
+}
+
+// CanaryStep moves Replicas (a count or a percentage such as "20%") to the
+// new version, then optionally pauses: until promoted (manual) or for a time.
+type CanaryStep struct {
+	Replicas intstr.IntOrString `json:"replicas"`
+	Pause    *RolloutPause      `json:"pause,omitempty"`
+}
+
+type RolloutPause struct {
+	Manual          *bool  `json:"manual,omitempty"`
+	DurationSeconds *int32 `json:"durationSeconds,omitempty"`
+}
+
+type BlueGreenStrategy struct {
+	ActiveService         string `json:"activeService"`
+	PreviewService        string `json:"previewService,omitempty"`
+	PromotionPolicy       string `json:"promotionPolicy"`
+	ScaleDownDelaySeconds *int32 `json:"scaleDownDelaySeconds,omitempty"`
+}
+
+// ClusterOrder releases to the clusters one after another (Sequential, in the
+// given order) or all at once (Parallel).
+type ClusterOrder struct {
+	Mode     string   `json:"mode"`
+	Clusters []string `json:"clusters,omitempty"`
+}
+
+type RolloutControl struct {
+	Paused       bool   `json:"paused,omitempty"`
+	ApprovedStep *int32 `json:"approvedStep,omitempty"`
+}
+
+type RolloutProviderConfig struct {
+	Kruise *KruiseProviderConfig `json:"kruise,omitempty"`
+}
+
+type KruiseProviderConfig struct {
+	Patches []RolloutPatch `json:"patches,omitempty"`
+}
+
+// RolloutPatch is a JSON patch (RFC 6902) applied to the Kruise Rollout the
+// adapter generates.
+type RolloutPatch struct {
+	Op    string          `json:"op"`
+	Path  string          `json:"path"`
+	Value json.RawMessage `json:"value,omitempty"`
+}
+
+// WorkspaceConstraints are the quota and default limits of the workspace
+// namespace on every cluster.
+type WorkspaceConstraints struct {
+	Quota      *WorkspaceQuota      `json:"quota,omitempty"`
+	LimitRange *WorkspaceLimitRange `json:"limitRange,omitempty"`
+}
+
+type WorkspaceQuota struct {
+	Hard ResourceList `json:"hard"`
+}
+
+type WorkspaceLimitRange struct {
+	Limits []LimitRangeItem `json:"limits"`
+}
+
+// LimitRangeItem bounds the resources of each Container, Pod or
+// PersistentVolumeClaim, and gives containers their default requests and
+// limits.
+type LimitRangeItem struct {
+	Type                 string       `json:"type"`
+	Max                  ResourceList `json:"max,omitempty"`
+	Min                  ResourceList `json:"min,omitempty"`
+	Default              ResourceList `json:"default,omitempty"`
+	DefaultRequest       ResourceList `json:"defaultRequest,omitempty"`
+	MaxLimitRequestRatio ResourceList `json:"maxLimitRequestRatio,omitempty"`
 }
 
 type WorkloadRef struct {
@@ -62,11 +192,12 @@ type SecretKeyRef struct {
 }
 
 type Container struct {
-	Name    string                `json:"name" binding:"required"`
-	Image   string                `json:"image" binding:"required"`
-	Command []string              `json:"command,omitempty"`
-	Args    []string              `json:"args,omitempty"`
-	Env     []EnvironmentVariable `json:"env,omitempty"`
+	Name      string                `json:"name" binding:"required"`
+	Image     string                `json:"image" binding:"required"`
+	Command   []string              `json:"command,omitempty"`
+	Args      []string              `json:"args,omitempty"`
+	Env       []EnvironmentVariable `json:"env,omitempty"`
+	Resources *ResourceRequirements `json:"resources,omitempty"`
 }
 
 type PodTemplate struct {
@@ -82,18 +213,21 @@ type ApplicationDesired struct {
 	Suspend            *bool             `json:"suspend,omitempty"`
 	Selector           *LabelSelector    `json:"selector,omitempty"`
 	JobAttributes      *JobAttributes    `json:"jobAttributes,omitempty"`
-	ClusterAffinity    json.RawMessage   `json:"clusterAffinity,omitempty"`
+	ClusterAffinity    *ClusterAffinity  `json:"clusterAffinity,omitempty"`
 	ClusterTolerations []Toleration      `json:"clusterTolerations,omitempty"`
 	Overrides          []PolicyOverride  `json:"overrides,omitempty"`
 	Resiliency         *ResiliencyPolicy `json:"resiliency,omitempty"`
-	RolloutStrategy    json.RawMessage   `json:"rolloutStrategy,omitempty"`
+	RolloutStrategy    *RolloutStrategy  `json:"rolloutStrategy,omitempty"`
+	// RestartedAt, when set, restarts every pod once: it is the time of the
+	// last restart request.
+	RestartedAt *time.Time `json:"restartedAt,omitempty"`
 }
 
 type WorkspaceDesired struct {
-	Namespace           string            `json:"namespace,omitempty"`
-	ClusterMatchLabels  map[string]string `json:"clusterMatchLabels,omitempty"`
-	ClusterSelector     *LabelSelector    `json:"clusterSelector,omitempty"`
-	ResourceConstraints json.RawMessage   `json:"resourceConstraints,omitempty"`
+	Namespace           string                `json:"namespace,omitempty"`
+	ClusterMatchLabels  map[string]string     `json:"clusterMatchLabels,omitempty"`
+	ClusterSelector     *LabelSelector        `json:"clusterSelector,omitempty"`
+	ResourceConstraints *WorkspaceConstraints `json:"resourceConstraints,omitempty"`
 }
 
 type DesiredState struct {
@@ -112,12 +246,37 @@ type ClusterDesired struct {
 	Taints    []Taint           `json:"taints,omitempty"`
 }
 
+// Condition is one observation Engine reports about an object, such as why
+// an application is not scheduled.
+type Condition struct {
+	Type               string    `json:"type"`
+	Status             string    `json:"status"`
+	Reason             string    `json:"reason,omitempty"`
+	Message            string    `json:"message,omitempty"`
+	LastTransitionTime time.Time `json:"lastTransitionTime"`
+}
+
+// RolloutProgress is the release of a new version on one cluster.
+// CurrentStep counts from 0.
+type RolloutProgress struct {
+	Phase             string     `json:"phase"`
+	CurrentStep       int32      `json:"currentStep"`
+	CandidateReplicas int32      `json:"candidateReplicas"`
+	StableReplicas    int32      `json:"stableReplicas"`
+	UpdatedReplicas   int32      `json:"updatedReplicas"`
+	ReadyReplicas     int32      `json:"readyReplicas"`
+	Message           string     `json:"message,omitempty"`
+	LastUpdateTime    *time.Time `json:"lastUpdateTime,omitempty"`
+}
+
 type ClusterApplicationStatus struct {
-	ClusterName   string `json:"clusterName"`
-	Phase         string `json:"phase"`
-	Replicas      int32  `json:"replicas"`
-	ReadyReplicas int32  `json:"readyReplicas"`
-	Message       string `json:"message,omitempty"`
+	ClusterName       string           `json:"clusterName"`
+	Phase             string           `json:"phase"`
+	Replicas          int32            `json:"replicas"`
+	ReadyReplicas     int32            `json:"readyReplicas"`
+	AvailableReplicas int32            `json:"availableReplicas"`
+	Message           string           `json:"message,omitempty"`
+	Rollout           *RolloutProgress `json:"rollout,omitempty"`
 }
 
 type ApplicationObserved struct {
@@ -126,6 +285,7 @@ type ApplicationObserved struct {
 	GlobalReplicas      int32                      `json:"globalReplicas"`
 	GlobalReadyReplicas int32                      `json:"globalReadyReplicas"`
 	Clusters            []ClusterApplicationStatus `json:"clusters,omitempty"`
+	Conditions          []Condition                `json:"conditions,omitempty"`
 }
 
 type WorkspaceClusterError struct {
@@ -134,10 +294,19 @@ type WorkspaceClusterError struct {
 	LastTransitionTime time.Time `json:"lastTransitionTime"`
 }
 
+// WorkspaceQuotaUsage is the quota of the workspace namespace on one cluster.
+type WorkspaceQuotaUsage struct {
+	Cluster string       `json:"cluster"`
+	Hard    ResourceList `json:"hard,omitempty"`
+	Used    ResourceList `json:"used,omitempty"`
+}
+
 type WorkspaceObserved struct {
 	Ready           bool                    `json:"ready"`
 	AppliedClusters []string                `json:"appliedClusters,omitempty"`
 	FailedClusters  []WorkspaceClusterError `json:"failedClusters,omitempty"`
+	Quota           []WorkspaceQuotaUsage   `json:"quota,omitempty"`
+	Conditions      []Condition             `json:"conditions,omitempty"`
 }
 
 // Taint keeps applications off a cluster unless they tolerate it
@@ -168,6 +337,26 @@ type ClusterObserved struct {
 	// workspace namespaces, or a running Edge agent).
 	Deleting        bool   `json:"deleting,omitempty"`
 	DeletionBlocked string `json:"deletionBlocked,omitempty"`
+	// Nodes counts the cluster's nodes; Resources sums its schedulable
+	// capacity. Both come from the cluster's heartbeat.
+	Nodes      *NodeCount             `json:"nodes,omitempty"`
+	Resources  []ClusterResourceUsage `json:"resources,omitempty"`
+	Conditions []Condition            `json:"conditions,omitempty"`
+}
+
+type NodeCount struct {
+	Total int `json:"total"`
+	Ready int `json:"ready"`
+}
+
+// ClusterResourceUsage is one resource of a cluster: what its nodes can run
+// (allocatable), what running pods request (allocated) and what pending pods
+// wait for (allocating). Values are Kubernetes quantities.
+type ClusterResourceUsage struct {
+	Name        string `json:"name"`
+	Allocatable string `json:"allocatable"`
+	Allocated   string `json:"allocated"`
+	Allocating  string `json:"allocating,omitempty"`
 }
 
 type ObservedState struct {
@@ -176,17 +365,30 @@ type ObservedState struct {
 	Cluster     *ClusterObserved     `json:"cluster,omitempty"`
 }
 
+// ResourceStatus is the one status of a resource, derived from its lifecycle,
+// configuration sync and what Engine observes. Phase is the state to show;
+// Reason is a machine-readable cause and Message explains it.
+type ResourceStatus struct {
+	Phase   string `json:"phase"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
 type ResourceView struct {
-	ID         string        `json:"id"`
-	Kind       string        `json:"kind"`
-	Name       string        `json:"name"`
-	ParentID   string        `json:"parentId,omitempty"`
-	ProjectID  string        `json:"projectId,omitempty"`
-	ModuleID   string        `json:"moduleId,omitempty"`
-	Desired    DesiredState  `json:"desired"`
-	Observed   ObservedState `json:"observed"`
-	ObservedAt *time.Time    `json:"observedAt,omitempty"`
-	SyncState  string        `json:"syncState"`
-	Source     string        `json:"source"`
-	State      string        `json:"state,omitempty"`
+	ID         string         `json:"id"`
+	Kind       string         `json:"kind"`
+	Name       string         `json:"name"`
+	ParentID   string         `json:"parentId,omitempty"`
+	ProjectID  string         `json:"projectId,omitempty"`
+	ModuleID   string         `json:"moduleId,omitempty"`
+	Desired    DesiredState   `json:"desired"`
+	Observed   ObservedState  `json:"observed"`
+	ObservedAt *time.Time     `json:"observedAt,omitempty"`
+	SyncState  string         `json:"syncState"`
+	Source     string         `json:"source"`
+	State      string         `json:"state,omitempty"`
+	Status     ResourceStatus `json:"status"`
+	// Revision is the current desired-state revision (0 for resources
+	// discovered in Engine that have none).
+	Revision uint64 `json:"revision"`
 }

@@ -106,12 +106,12 @@ func TestResourceGatewayScopesDescendantsAndExcludesSiblings(t *testing.T) {
 	if _, err = gateway.Operation(siblingActor, operation.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("sibling actor operation = %v", err)
 	}
-	ops, total, err := gateway.ListOperations(otherActor, "", 1, 20)
+	ops, total, err := gateway.ListOperations(otherActor, OperationFilter{}, 1, 20)
 	requireNoError(t, err)
 	if total != 1 || len(ops) != 1 || ops[0].ID != operation.ID {
 		t.Fatalf("scoped operation list = %d %+v", total, ops)
 	}
-	if _, total, err = gateway.ListOperations(adminActor, "", 1, 20); err != nil || total != 2 {
+	if _, total, err = gateway.ListOperations(adminActor, OperationFilter{}, 1, 20); err != nil || total != 2 {
 		t.Fatalf("admin operation list = %d, %v", total, err)
 	}
 	_, err = gateway.Update(actor, operation.ResourceID, model.ResourceWorkspace, ResourceInput{Desired: desired}, "descendant-update")
@@ -302,7 +302,7 @@ func TestResourceGatewayRejectsAndRedactsInlineEnvironmentValues(t *testing.T) {
 func resourceDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db := testdb.Open(t)
-	if err := db.AutoMigrate(&model.Module{}, &model.Project{}, &model.ResourceRecord{}, &model.Operation{}, &model.OutboxEvent{}); err != nil {
+	if err := db.AutoMigrate(&model.Role{}, &model.User{}, &model.Module{}, &model.Project{}, &model.ResourceRecord{}, &model.Operation{}, &model.OutboxEvent{}, &model.ResourceRevision{}, &model.OperationEvent{}); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -976,7 +976,7 @@ func TestGatewayRejectsUnsupportedRolloutBeforePersistence(t *testing.T) {
 	// A nil DB deliberately proves this invalid input never reaches DB/outbox code.
 	g := NewResourceGateway(nil, nil)
 	for _, raw := range []string{`{"provider":"Kruise","type":"Canary","canary":{"steps":[{"weight":20}]}}`, `{"provider":"Kumquat","type":"Canary","canary":{"steps":[{"replicas":1}]}}`, `{"provider":"Kruise","type":"BlueGreen","blueGreen":{"activeService":"active","promotionPolicy":"Automatic","previewService":"preview"}}`} {
-		_, err := g.Create(context.Background(), model.ResourceApplication, ResourceInput{Name: "bad", Desired: dto.DesiredState{Application: &dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "StatefulSet"}, Template: dto.PodTemplate{Containers: []dto.Container{{Name: "app", Image: "nginx"}}}, RolloutStrategy: json.RawMessage(raw)}}}, "invalid-rollout")
+		_, err := g.Create(context.Background(), model.ResourceApplication, ResourceInput{Name: "bad", Desired: dto.DesiredState{Application: &dto.ApplicationDesired{Workload: dto.WorkloadRef{APIVersion: "apps/v1", Kind: "StatefulSet"}, Template: dto.PodTemplate{Containers: []dto.Container{{Name: "app", Image: "nginx"}}}, RolloutStrategy: rolloutFromJSON(t, raw)}}}, "invalid-rollout")
 		if err == nil {
 			t.Fatalf("invalid rollout persisted: %s", raw)
 		}
@@ -1166,5 +1166,63 @@ func TestResourceGatewayTerminalDeleteFailureRemainsVisible(t *testing.T) {
 	}
 	if _, err := gateway.Get(ctx, op.ResourceID, model.ResourceWorkspace); err != nil {
 		t.Fatalf("failed deletion should remain visible for a new explicit request: %v", err)
+	}
+}
+
+// A resource found in Engine and never adopted leaves the projection with
+// its Engine object, instead of waiting for an adoption that cannot happen.
+func TestDiscoveredResourceLeavesWithItsEngineObject(t *testing.T) {
+	db := resourceDB(t)
+	scheme := runtime.NewScheme()
+	requireNoError(t, workspacev1alpha1.AddToScheme(scheme))
+	requireNoError(t, appsv1alpha1.AddToScheme(scheme))
+	template, _ := json.Marshal(map[string]interface{}{"spec": map[string]interface{}{"containers": []interface{}{map[string]interface{}{"name": "app", "image": "nginx"}}}})
+	workspace := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "probe-ws"}, Spec: workspacev1alpha1.WorkspaceSpec{Name: "probe"}}
+	application := &appsv1alpha1.Application{ObjectMeta: metav1.ObjectMeta{Name: "probe-app", Namespace: "probe"}, Spec: appsv1alpha1.ApplicationSpec{Workload: appsv1alpha1.WorkloadGVK{APIVersion: "apps/v1", Kind: "Deployment"}, Template: runtime.RawExtension{Raw: template}}}
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, application).Build()
+	g := NewResourceGateway(db, k8s)
+	ctx := context.Background()
+	requireNoError(t, g.DiscoverEngineResources(ctx))
+	var app model.ResourceRecord
+	requireNoError(t, db.Where("kind = ? AND engine_name = ?", model.ResourceApplication, "probe-app").First(&app).Error)
+
+	requireNoError(t, k8s.Delete(ctx, application))
+	requireNoError(t, k8s.Delete(ctx, workspace))
+	requireNoError(t, g.SyncObserved(ctx))
+
+	var active int64
+	requireNoError(t, resourceActive(db.Model(&model.ResourceRecord{})).Where("kind IN ?", []string{model.ResourceWorkspace, model.ResourceApplication}).Count(&active).Error)
+	if active != 0 {
+		t.Fatalf("vanished discovered resources remain listed: %d", active)
+	}
+	if _, err := g.Get(ctx, app.ID, model.ResourceApplication); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("vanished discovered application remains visible: %v", err)
+	}
+
+	// Found again later, it is discovered afresh.
+	workspace.ResourceVersion = ""
+	requireNoError(t, k8s.Create(ctx, workspace))
+	requireNoError(t, g.DiscoverEngineResources(ctx))
+	requireNoError(t, resourceActive(db.Model(&model.ResourceRecord{})).Where("kind = ? AND engine_name = ? AND state = ?", model.ResourceWorkspace, "probe-ws", "unassigned").Count(&active).Error)
+	if active != 1 {
+		t.Fatalf("expected the workspace discovered again, got %d", active)
+	}
+}
+
+// A resource deleted here is archived as soon as Engine accepts the delete;
+// while its Engine object finishes deleting it is not discovered again.
+func TestDeletingEngineObjectIsNotDiscovered(t *testing.T) {
+	db := resourceDB(t)
+	scheme := runtime.NewScheme()
+	requireNoError(t, workspacev1alpha1.AddToScheme(scheme))
+	requireNoError(t, appsv1alpha1.AddToScheme(scheme))
+	now := metav1.Now()
+	workspace := &workspacev1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "leaving", DeletionTimestamp: &now, Finalizers: []string{"kumquat.io/cleanup"}}}
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
+	requireNoError(t, NewResourceGateway(db, k8s).DiscoverEngineResources(context.Background()))
+	var count int64
+	requireNoError(t, db.Model(&model.ResourceRecord{}).Where("engine_name = ?", "leaving").Count(&count).Error)
+	if count != 0 {
+		t.Fatalf("a workspace being deleted was discovered")
 	}
 }

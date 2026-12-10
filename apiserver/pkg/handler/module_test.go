@@ -89,9 +89,8 @@ func TestModuleController_Create_Success(t *testing.T) {
 	router.POST("/api/v1/modules", authMiddleware.Auth(), testPrincipal(db), handler)
 
 	body := map[string]interface{}{
-		"name":  "test-module",
-		"sort":  1,
-		"level": 1,
+		"name": "test-module",
+		"sort": 1,
 	}
 	jsonBody, _ := json.Marshal(body)
 

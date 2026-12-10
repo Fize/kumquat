@@ -59,14 +59,51 @@ paths:
       requestBody: {$ref: '#/components/requestBodies/UserUpdate'}
       responses: {'200': {$ref: '#/components/responses/User'}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}
     delete: {operationId: deleteUser, responses: {'200': {$ref: '#/components/responses/Message'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}}
+  /users/{id}/reset-password:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    post:
+      operationId: resetUserPassword
+      description: Sets a new password for another user. Your own password is changed with /auth/change-password (409 here). Only admins reset an admin's password.
+      requestBody: {$ref: '#/components/requestBodies/PasswordReset'}
+      responses: {'200': {$ref: '#/components/responses/Message'}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /users/{id}/disable:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    post:
+      operationId: disableUser
+      description: A disabled user cannot sign in, and every request with a token they already hold is refused with 401. Not for your own account (409); the last active admin cannot be disabled (403).
+      responses: {'200': {$ref: '#/components/responses/User'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /users/{id}/enable:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    post:
+      operationId: enableUser
+      responses: {'200': {$ref: '#/components/responses/User'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
   /roles:
     get: {operationId: listRoles, responses: {'200': {$ref: '#/components/responses/RoleList'}, '403': {$ref: '#/components/responses/Error'}}}
+    post:
+      operationId: createRole
+      description: Creates a custom role. A non-admin can only grant what their own role allows (403).
+      requestBody: {$ref: '#/components/requestBodies/RoleCreate'}
+      responses: {'200': {$ref: '#/components/responses/Role'}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
   /roles/{id}:
     parameters: [{$ref: '#/components/parameters/PublicID'}]
     get: {operationId: getRole, responses: {'200': {$ref: '#/components/responses/Role'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}}
+    put:
+      operationId: renameRole
+      description: Renames a custom role; builtin roles keep their names (409).
+      requestBody: {$ref: '#/components/requestBodies/RoleRename'}
+      responses: {'200': {$ref: '#/components/responses/Role'}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+    delete:
+      operationId: deleteRole
+      description: Deletes a custom role. Builtin roles and roles held by users are 409.
+      responses: {'200': {$ref: '#/components/responses/Message'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
   /roles/{id}/permissions:
     parameters: [{$ref: '#/components/parameters/PublicID'}]
     get: {operationId: getRolePermissions, responses: {'200': {$ref: '#/components/responses/PermissionList'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}}
+    put:
+      operationId: setRolePermissions
+      description: Replaces the whole permission table. The admin role's table is fixed (409); a non-admin can neither change their own role nor grant what they lack (403).
+      requestBody: {$ref: '#/components/requestBodies/RolePermissions'}
+      responses: {'200': {$ref: '#/components/responses/PermissionList'}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
   /modules:
     get: {operationId: listModules, responses: {'200': {$ref: '#/components/responses/ModuleList'}}}
     post:
@@ -106,7 +143,7 @@ paths:
       - {name: moduleId, in: path, required: true, schema: {$ref: '#/components/schemas/PublicID'}}
       - {$ref: '#/components/parameters/Page'}
       - {$ref: '#/components/parameters/Size'}
-    get: {operationId: listProjectsByModule, responses: {'200': {$ref: '#/components/responses/ProjectList'}, '404': {$ref: '#/components/responses/Error'}}}
+    get: {operationId: listProjectsByModule, description: 'Projects of the module and of every module beneath it.', responses: {'200': {$ref: '#/components/responses/ProjectList'}, '404': {$ref: '#/components/responses/Error'}}}
   /workspaces:
     get: {operationId: listWorkspaces, responses: {'200': {$ref: '#/components/responses/ResourceList'}}}
     post:
@@ -133,6 +170,21 @@ paths:
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {$ref: '#/components/requestBodies/WorkspaceAdoption'}
       responses: {'202': {$ref: '#/components/responses/Accepted'}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /workspaces/{id}/revisions:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    get:
+      operationId: listWorkspaceRevisions
+      description: Desired-state history, newest first. Every change (create, update, action, rollback) is one revision.
+      parameters: [{$ref: '#/components/parameters/Page'}, {$ref: '#/components/parameters/Size'}]
+      responses: {'200': {$ref: '#/components/responses/WorkspaceRevisionList'}, '404': {$ref: '#/components/responses/Error'}}
+  /workspaces/{id}/rollback:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    post:
+      operationId: rollbackWorkspace
+      description: Makes an earlier revision's desired state the next revision. 409 for the current revision or a resource not managed here; 404 for an unknown revision. The namespace cannot change while the workspace has applications (409).
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {$ref: '#/components/requestBodies/Rollback'}
+      responses: {'202': {$ref: '#/components/responses/Accepted'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
   /applications:
     get: {operationId: listApplications, responses: {'200': {$ref: '#/components/responses/ResourceList'}}}
     post:
@@ -159,6 +211,57 @@ paths:
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {$ref: '#/components/requestBodies/ApplicationAdoption'}
       responses: {'202': {$ref: '#/components/responses/Accepted'}, '400': {$ref: '#/components/responses/Error'}, '403': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /applications/{id}/revisions:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    get:
+      operationId: listApplicationRevisions
+      description: Desired-state history, newest first. Every change (create, update, action, rollback) is one revision.
+      parameters: [{$ref: '#/components/parameters/Page'}, {$ref: '#/components/parameters/Size'}]
+      responses: {'200': {$ref: '#/components/responses/ApplicationRevisionList'}, '404': {$ref: '#/components/responses/Error'}}
+  /applications/{id}/rollback:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    post:
+      operationId: rollbackApplication
+      description: Makes an earlier revision's desired state the next revision. 409 for the current revision or a resource not managed here; 404 for an unknown revision. The rollout control and restart time stay as they are.
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {$ref: '#/components/requestBodies/Rollback'}
+      responses: {'202': {$ref: '#/components/responses/Accepted'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /applications/{id}/scale:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    post:
+      operationId: scaleApplication
+      description: Sets the replica count. Deployment, StatefulSet and ReplicaSet only (409 otherwise).
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {$ref: '#/components/requestBodies/Scale'}
+      responses: {'202': {$ref: '#/components/responses/Accepted'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /applications/{id}/restart:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    post:
+      operationId: restartApplication
+      description: Restarts every pod once by stamping the pod template with the request time (desired.application.restartedAt).
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      responses: {'202': {$ref: '#/components/responses/Accepted'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /applications/{id}/rollout/pause:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    post:
+      operationId: pauseApplicationRollout
+      description: Holds the rollout at its current step on every cluster. 409 without a rollout strategy or when already paused.
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      responses: {'202': {$ref: '#/components/responses/Accepted'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /applications/{id}/rollout/resume:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    post:
+      operationId: resumeApplicationRollout
+      description: Continues a paused rollout. 409 when it is not paused.
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      responses: {'202': {$ref: '#/components/responses/Accepted'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /applications/{id}/rollout/promote:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    post:
+      operationId: promoteApplicationRollout
+      description: Approves the step clusters wait at (observed rollout phase Paused), so they continue to the next one. 409 when no cluster waits.
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      responses: {'202': {$ref: '#/components/responses/Accepted'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
   /clusters:
     get: {operationId: listClusters, responses: {'200': {$ref: '#/components/responses/ResourceList'}}}
     post:
@@ -221,12 +324,25 @@ paths:
       description: Newest first. Scoped principals see operations on resources inside their module subtree (from any submitter, Web or CLI) plus their own operations on module-less resources such as clusters.
       parameters:
         - {name: resourceId, in: query, required: false, schema: {$ref: '#/components/schemas/PublicID'}}
+        - {name: state, in: query, required: false, schema: {$ref: '#/components/schemas/OperationState'}}
+        - {name: kind, in: query, required: false, schema: {type: string, enum: [workspace, application, cluster]}}
+        - {name: action, in: query, required: false, schema: {$ref: '#/components/schemas/OperationAction'}}
         - {$ref: '#/components/parameters/Page'}
         - {$ref: '#/components/parameters/Size'}
       responses: {'200': {$ref: '#/components/responses/OperationList'}, '403': {$ref: '#/components/responses/Error'}}
   /operations/{id}:
     parameters: [{$ref: '#/components/parameters/PublicID'}]
-    get: {operationId: getOperation, responses: {'200': {$ref: '#/components/responses/Operation'}, '404': {$ref: '#/components/responses/Error'}}}
+    get: {operationId: getOperation, description: 'Includes the timeline (events): accepted, then every Engine attempt.', responses: {'200': {$ref: '#/components/responses/Operation'}, '404': {$ref: '#/components/responses/Error'}}}
+  /operations/{id}/retry:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    post:
+      operationId: retryOperation
+      description: >-
+        Queues a failed operation again. Requires write permission on the kind of resource it changed. Only the latest
+        desired revision can be retried, with nothing else queued for the resource (409 otherwise); to undo later changes,
+        roll back instead. Operations cannot be cancelled: a desired revision, once accepted, is converged to until a
+        newer one replaces it.
+      responses: {'202': {$ref: '#/components/responses/Accepted'}, '403': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -254,11 +370,24 @@ components:
     ClusterAddonsUpdate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ClusterAddonsUpdate'}}}}
     ClusterRegistration: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ClusterRegistration'}}}}
     ClusterUpdate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ClusterUpdate'}}}}
+    PasswordReset: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PasswordResetRequest'}}}}
+    RoleCreate: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RoleCreate'}}}}
+    RoleRename: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RoleRename'}}}}
+    RolePermissions: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RolePermissions'}}}}
+    Rollback: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RollbackRequest'}}}}
+    Scale: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ScaleRequest'}}}}
   schemas:
     PublicID: {type: string, minLength: 3, maxLength: 40, pattern: '^[a-z]+_[a-f0-9]+$'}
     LoginRequest: {type: object, additionalProperties: false, required: [username, password], properties: {username: {type: string}, password: {type: string, format: password}}}
 
     ChangePasswordRequest: {type: object, additionalProperties: false, required: [oldPassword, newPassword], properties: {oldPassword: {type: string, format: password}, newPassword: {type: string, format: password, minLength: 6, maxLength: 32}}}
+    PasswordResetRequest: {type: object, additionalProperties: false, required: [newPassword], properties: {newPassword: {type: string, format: password, minLength: 6, maxLength: 32}}}
+    PermissionInput: {type: object, additionalProperties: false, required: [resource, action, effect], properties: {resource: {type: string, enum: ['*', module, project, user, role, cluster, addon, application, workspace]}, action: {type: string, enum: ['*', read, write], description: 'write also authorizes deletes.'}, effect: {type: string, enum: [allow, deny]}}}
+    RoleCreate: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, pattern: '^[a-z][a-z0-9-]{1,31}$'}, permissions: {type: array, items: {$ref: '#/components/schemas/PermissionInput'}}}}
+    RoleRename: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, pattern: '^[a-z][a-z0-9-]{1,31}$'}}}
+    RolePermissions: {type: object, additionalProperties: false, required: [permissions], properties: {permissions: {type: array, items: {$ref: '#/components/schemas/PermissionInput'}}}}
+    RollbackRequest: {type: object, additionalProperties: false, required: [revision], properties: {revision: {type: integer, format: int64, minimum: 1}}}
+    ScaleRequest: {type: object, additionalProperties: false, required: [replicas], properties: {replicas: {type: integer, format: int32, minimum: 0}}}
     UserCreate: {type: object, additionalProperties: false, required: [username, email, password, roleId], properties: {username: {type: string, minLength: 3, maxLength: 32}, email: {type: string, format: email}, password: {type: string, minLength: 6, maxLength: 32}, nickname: {type: string}, roleId: {$ref: '#/components/schemas/PublicID'}, moduleId: {$ref: '#/components/schemas/PublicID'}}}
     UserUpdate: {type: object, additionalProperties: false, description: 'Partial update; omitted fields are unchanged. username, email and password cannot be changed here (use /auth/change-password for the caller''s own password).', properties: {nickname: {type: string}, roleId: {$ref: '#/components/schemas/PublicID'}, moduleId: {type: string, pattern: '^([a-z]+_[a-f0-9]+)?$', maxLength: 40, description: 'Public module ID; an empty string clears the assignment.'}}}
     ModuleCreate: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string}, parentId: {$ref: '#/components/schemas/PublicID'}, sort: {type: integer}}}
@@ -269,32 +398,53 @@ components:
     WorkloadRef: {type: object, additionalProperties: false, required: [apiVersion, kind], properties: {apiVersion: {type: string}, kind: {type: string, enum: [Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob]}}}
     SecretKeyRef: {type: object, additionalProperties: false, required: [secretName, key], properties: {secretName: {type: string, minLength: 1}, key: {type: string, minLength: 1}, optional: {type: boolean}}}
     EnvironmentVariable: {type: object, additionalProperties: false, required: [name, valueFrom], properties: {name: {type: string}, valueFrom: {$ref: '#/components/schemas/SecretKeyRef'}}}
-    PolicyOverride: {type: object, additionalProperties: false, properties: {clusterSelector: {$ref: '#/components/schemas/LabelSelector'}, image: {type: string}, env: {type: array, items: {$ref: '#/components/schemas/EnvironmentVariable'}}, resources: {type: object}, command: {type: array, items: {type: string}}, args: {type: array, items: {type: string}}}}
-    Container: {type: object, additionalProperties: false, required: [name, image], properties: {name: {type: string}, image: {type: string}, command: {type: array, items: {type: string}}, args: {type: array, items: {type: string}}, env: {type: array, items: {$ref: '#/components/schemas/EnvironmentVariable'}}}}
+    PolicyOverride: {type: object, additionalProperties: false, properties: {clusterSelector: {$ref: '#/components/schemas/LabelSelector'}, image: {type: string}, env: {type: array, items: {$ref: '#/components/schemas/EnvironmentVariable'}}, resources: {$ref: '#/components/schemas/ResourceRequirements'}, command: {type: array, items: {type: string}}, args: {type: array, items: {type: string}}}}
+    ResourceList: {type: object, additionalProperties: {type: string, description: 'Kubernetes quantity, such as 500m, 2 or 1Gi.'}, description: 'Resource name (cpu, memory, pods, ...) to quantity.'}
+    ResourceRequirements: {type: object, additionalProperties: false, properties: {requests: {$ref: '#/components/schemas/ResourceList'}, limits: {$ref: '#/components/schemas/ResourceList'}}}
+    Container: {type: object, additionalProperties: false, required: [name, image], properties: {name: {type: string}, image: {type: string}, command: {type: array, items: {type: string}}, args: {type: array, items: {type: string}}, env: {type: array, items: {$ref: '#/components/schemas/EnvironmentVariable'}}, resources: {$ref: '#/components/schemas/ResourceRequirements'}}}
     PodTemplate: {type: object, additionalProperties: false, required: [containers], properties: {labels: {type: object, additionalProperties: {type: string}}, containers: {type: array, minItems: 1, items: {$ref: '#/components/schemas/Container'}}}}
     LabelSelectorRequirement: {type: object, additionalProperties: false, required: [key, operator], properties: {key: {type: string}, operator: {type: string, enum: [In, NotIn, Exists, DoesNotExist]}, values: {type: array, items: {type: string}}}}
     LabelSelector: {type: object, additionalProperties: false, properties: {matchLabels: {type: object, additionalProperties: {type: string}}, matchExpressions: {type: array, items: {$ref: '#/components/schemas/LabelSelectorRequirement'}}}}
     JobAttributes: {type: object, additionalProperties: false, properties: {completions: {type: integer, format: int32}, parallelism: {type: integer, format: int32}, backoffLimit: {type: integer, format: int32}, ttlSecondsAfterFinished: {type: integer, format: int32}, successfulJobsHistoryLimit: {type: integer, format: int32}, failedJobsHistoryLimit: {type: integer, format: int32}}}
     Toleration: {type: object, additionalProperties: false, properties: {key: {type: string}, operator: {type: string}, value: {type: string}, effect: {type: string}, tolerationSeconds: {type: integer, format: int64}}}
     ResiliencyPolicy: {type: object, additionalProperties: false, properties: {minAvailable: {oneOf: [{type: integer}, {type: string}]}, maxUnavailable: {oneOf: [{type: integer}, {type: string}]}}}
-    ApplicationDesired: {type: object, additionalProperties: false, required: [workload, template], properties: {workload: {$ref: '#/components/schemas/WorkloadRef'}, selector: {$ref: '#/components/schemas/LabelSelector'}, replicas: {type: integer, format: int32, minimum: 0}, template: {$ref: '#/components/schemas/PodTemplate'}, schedule: {type: string}, suspend: {type: boolean}, jobAttributes: {$ref: '#/components/schemas/JobAttributes'}, clusterAffinity: {type: object}, clusterTolerations: {type: array, items: {$ref: '#/components/schemas/Toleration'}}, overrides: {type: array, items: {$ref: '#/components/schemas/PolicyOverride'}}, resiliency: {$ref: '#/components/schemas/ResiliencyPolicy'}, rolloutStrategy: {type: object}}}
-    WorkspaceDesired: {type: object, additionalProperties: false, properties: {namespace: {type: string}, clusterMatchLabels: {type: object, additionalProperties: {type: string}}, clusterSelector: {$ref: '#/components/schemas/LabelSelector'}, resourceConstraints: {type: object}}}
+    ClusterSelectorRequirement: {type: object, additionalProperties: false, required: [key, operator], properties: {key: {type: string}, operator: {type: string, enum: [In, NotIn, Exists, DoesNotExist, Gt, Lt]}, values: {type: array, items: {type: string}}}}
+    ClusterSelectorTerm: {type: object, additionalProperties: false, required: [matchExpressions], description: 'Matches a cluster when every expression matches its labels.', properties: {matchExpressions: {type: array, minItems: 1, items: {$ref: '#/components/schemas/ClusterSelectorRequirement'}}}}
+    WeightedClusterSelectorTerm: {type: object, additionalProperties: false, required: [weight, preference], properties: {weight: {type: integer, format: int32, minimum: 1, maximum: 100}, preference: {$ref: '#/components/schemas/ClusterSelectorTerm'}}}
+    ClusterAffinity: {type: object, additionalProperties: false, description: 'A cluster qualifies when it matches any required term; among qualifying clusters, those matching preferred terms score higher by the weights.', properties: {required: {type: array, items: {$ref: '#/components/schemas/ClusterSelectorTerm'}}, preferred: {type: array, items: {$ref: '#/components/schemas/WeightedClusterSelectorTerm'}}}}
+    IntOrPercent: {oneOf: [{type: integer}, {type: string, pattern: '^[0-9]+%$'}]}
+    RolloutPause: {type: object, additionalProperties: false, description: 'Exactly one of manual (wait for promotion) or durationSeconds.', properties: {manual: {type: boolean, enum: [true]}, durationSeconds: {type: integer, format: int32, minimum: 0}}}
+    CanaryStep: {type: object, additionalProperties: false, required: [replicas], properties: {replicas: {$ref: '#/components/schemas/IntOrPercent'}, pause: {$ref: '#/components/schemas/RolloutPause'}}}
+    CanaryStrategy: {type: object, additionalProperties: false, required: [steps], properties: {steps: {type: array, minItems: 1, items: {$ref: '#/components/schemas/CanaryStep'}}}}
+    BlueGreenStrategy: {type: object, additionalProperties: false, required: [activeService, promotionPolicy], properties: {activeService: {type: string}, previewService: {type: string}, promotionPolicy: {type: string, enum: [Automatic, Manual]}, scaleDownDelaySeconds: {type: integer, format: int32, minimum: 0}}}
+    ClusterOrder: {type: object, additionalProperties: false, required: [mode], properties: {mode: {type: string, enum: [Sequential, Parallel]}, clusters: {type: array, items: {type: string}, description: 'Required for Sequential: every placed cluster, in release order.'}}}
+    RolloutControl: {type: object, additionalProperties: false, description: 'Changed by the rollout actions (pause, resume, promote); an update keeps the current control.', properties: {paused: {type: boolean}, approvedStep: {type: integer, format: int32, minimum: 1, description: 'Steps up to this one (1-based) are approved.'}}}
+    RolloutPatch: {type: object, additionalProperties: false, required: [op, path], properties: {op: {type: string, enum: [add, remove, replace, test]}, path: {type: string}, value: {description: 'Any JSON value.'}}}
+    RolloutProviderConfig: {type: object, additionalProperties: false, properties: {kruise: {type: object, additionalProperties: false, properties: {patches: {type: array, items: {$ref: '#/components/schemas/RolloutPatch'}}}}}}
+    RolloutStrategy: {type: object, additionalProperties: false, required: [provider, type], properties: {provider: {type: string, enum: [Kumquat, Kruise]}, type: {type: string, enum: [Canary, BlueGreen]}, canary: {$ref: '#/components/schemas/CanaryStrategy'}, blueGreen: {$ref: '#/components/schemas/BlueGreenStrategy'}, clusterOrder: {$ref: '#/components/schemas/ClusterOrder'}, control: {$ref: '#/components/schemas/RolloutControl'}, providerConfig: {$ref: '#/components/schemas/RolloutProviderConfig'}}}
+    ApplicationDesired: {type: object, additionalProperties: false, required: [workload, template], properties: {workload: {$ref: '#/components/schemas/WorkloadRef'}, selector: {$ref: '#/components/schemas/LabelSelector'}, replicas: {type: integer, format: int32, minimum: 0}, template: {$ref: '#/components/schemas/PodTemplate'}, schedule: {type: string}, suspend: {type: boolean}, jobAttributes: {$ref: '#/components/schemas/JobAttributes'}, clusterAffinity: {$ref: '#/components/schemas/ClusterAffinity'}, clusterTolerations: {type: array, items: {$ref: '#/components/schemas/Toleration'}}, overrides: {type: array, items: {$ref: '#/components/schemas/PolicyOverride'}}, resiliency: {$ref: '#/components/schemas/ResiliencyPolicy'}, rolloutStrategy: {$ref: '#/components/schemas/RolloutStrategy'}, restartedAt: {type: string, format: date-time, description: 'Time of the last restart request (POST /applications/{id}/restart). An update keeps the current value.'}}}
+    LimitRangeItem: {type: object, additionalProperties: false, required: [type], properties: {type: {type: string, enum: [Container, Pod, PersistentVolumeClaim]}, max: {$ref: '#/components/schemas/ResourceList'}, min: {$ref: '#/components/schemas/ResourceList'}, default: {$ref: '#/components/schemas/ResourceList'}, defaultRequest: {$ref: '#/components/schemas/ResourceList'}, maxLimitRequestRatio: {$ref: '#/components/schemas/ResourceList'}}}
+    WorkspaceConstraints: {type: object, additionalProperties: false, description: 'Quota and default limits of the workspace namespace on every cluster.', properties: {quota: {type: object, additionalProperties: false, required: [hard], properties: {hard: {$ref: '#/components/schemas/ResourceList'}}}, limitRange: {type: object, additionalProperties: false, required: [limits], properties: {limits: {type: array, items: {$ref: '#/components/schemas/LimitRangeItem'}}}}}}
+    WorkspaceDesired: {type: object, additionalProperties: false, properties: {namespace: {type: string}, clusterMatchLabels: {type: object, additionalProperties: {type: string}}, clusterSelector: {$ref: '#/components/schemas/LabelSelector'}, resourceConstraints: {$ref: '#/components/schemas/WorkspaceConstraints'}}}
     WorkspaceDesiredState: {type: object, additionalProperties: false, required: [workspace], properties: {workspace: {$ref: '#/components/schemas/WorkspaceDesired'}}}
     ApplicationDesiredState: {type: object, additionalProperties: false, required: [application], properties: {application: {$ref: '#/components/schemas/ApplicationDesired'}}}
     WorkspaceCreate: {type: object, additionalProperties: false, required: [name, projectId, desired], properties: {name: {type: string}, projectId: {$ref: '#/components/schemas/PublicID'}, desired: {$ref: '#/components/schemas/WorkspaceDesiredState'}}}
     WorkspaceUpdate: {type: object, additionalProperties: false, description: 'desired, when present, replaces the whole desired state; send the full object obtained from GET. The effective namespace cannot change while the workspace has applications (409).', properties: {name: {type: string, description: 'Immutable. Omit, or send the current name; a different value returns 409.'}, projectId: {allOf: [{$ref: '#/components/schemas/PublicID'}], description: 'Immutable. Omit, or send the current project; a different value returns 409.'}, desired: {$ref: '#/components/schemas/WorkspaceDesiredState'}}}
     ApplicationCreate: {type: object, additionalProperties: false, required: [name, workspaceId, desired], properties: {name: {type: string}, workspaceId: {$ref: '#/components/schemas/PublicID'}, desired: {$ref: '#/components/schemas/ApplicationDesiredState'}}}
-    ApplicationUpdate: {type: object, additionalProperties: false, description: 'desired, when present, replaces the whole desired state; send the full object obtained from GET. There is no separate scale endpoint: change replicas through this full update.', properties: {name: {type: string, description: 'Immutable. Omit, or send the current name; a different value returns 409.'}, workspaceId: {allOf: [{$ref: '#/components/schemas/PublicID'}], description: 'Immutable. Omit, or send the current workspace; a different value returns 409.'}, desired: {$ref: '#/components/schemas/ApplicationDesiredState'}}}
+    ApplicationUpdate: {type: object, additionalProperties: false, description: 'desired, when present, replaces the whole desired state; send the full object obtained from GET. The rollout control and restartedAt belong to the actions (scale, restart, rollout/*) and keep their current values.', properties: {name: {type: string, description: 'Immutable. Omit, or send the current name; a different value returns 409.'}, workspaceId: {allOf: [{$ref: '#/components/schemas/PublicID'}], description: 'Immutable. Omit, or send the current workspace; a different value returns 409.'}, desired: {$ref: '#/components/schemas/ApplicationDesiredState'}}}
     WorkspaceAdoption: {type: object, additionalProperties: false, required: [projectId], properties: {projectId: {$ref: '#/components/schemas/PublicID'}}}
     ApplicationAdoption: {type: object, additionalProperties: false, required: [workspaceId], properties: {workspaceId: {$ref: '#/components/schemas/PublicID'}}}
     ClusterAddon: {type: object, additionalProperties: false, required: [name, enabled], properties: {name: {type: string}, enabled: {type: boolean}, config: {type: object, additionalProperties: {type: string}}}}
     AddonStatus: {type: object, additionalProperties: false, required: [name, state], properties: {name: {type: string}, state: {type: string}, message: {type: string}}}
     ClusterAddonsData: {type: object, additionalProperties: false, properties: {addons: {type: array, items: {$ref: '#/components/schemas/ClusterAddon'}}, statuses: {type: array, items: {$ref: '#/components/schemas/AddonStatus'}}}}
     ClusterAddonsUpdate: {type: object, additionalProperties: false, required: [addons], description: 'Replaces the complete addon list (JSON merge patch of spec.addons). Send every addon that should remain; omitting an entry removes it. Synchronous: success acknowledges the configuration only; observe statuses via GET.', properties: {addons: {type: array, items: {$ref: '#/components/schemas/ClusterAddon'}}}}
-    ClusterApplicationStatus: {type: object, additionalProperties: false, required: [clusterName, phase, replicas, readyReplicas], properties: {clusterName: {type: string}, phase: {type: string}, replicas: {type: integer, format: int32}, readyReplicas: {type: integer, format: int32}, message: {type: string}}}
-    ApplicationObserved: {type: object, additionalProperties: false, required: [schedulingPhase, healthPhase, globalReplicas, globalReadyReplicas], properties: {schedulingPhase: {type: string}, healthPhase: {type: string}, globalReplicas: {type: integer, format: int32}, globalReadyReplicas: {type: integer, format: int32}, clusters: {type: array, items: {$ref: '#/components/schemas/ClusterApplicationStatus'}}}}
+    Condition: {type: object, additionalProperties: false, required: [type, status, lastTransitionTime], properties: {type: {type: string}, status: {type: string, enum: ['True', 'False', Unknown]}, reason: {type: string}, message: {type: string}, lastTransitionTime: {type: string, format: date-time}}}
+    RolloutProgress: {type: object, additionalProperties: false, required: [phase, currentStep, candidateReplicas, stableReplicas, updatedReplicas, readyReplicas], properties: {phase: {type: string, enum: [Pending, Initial, Progressing, Paused, Succeeded, Failed]}, currentStep: {type: integer, format: int32, description: 'Counts from 0.'}, candidateReplicas: {type: integer, format: int32}, stableReplicas: {type: integer, format: int32}, updatedReplicas: {type: integer, format: int32}, readyReplicas: {type: integer, format: int32}, message: {type: string}, lastUpdateTime: {type: string, format: date-time}}}
+    ClusterApplicationStatus: {type: object, additionalProperties: false, required: [clusterName, phase, replicas, readyReplicas, availableReplicas], properties: {clusterName: {type: string}, phase: {type: string}, replicas: {type: integer, format: int32}, readyReplicas: {type: integer, format: int32}, availableReplicas: {type: integer, format: int32}, message: {type: string}, rollout: {$ref: '#/components/schemas/RolloutProgress'}}}
+    ApplicationObserved: {type: object, additionalProperties: false, required: [schedulingPhase, healthPhase, globalReplicas, globalReadyReplicas], properties: {schedulingPhase: {type: string}, healthPhase: {type: string}, globalReplicas: {type: integer, format: int32}, globalReadyReplicas: {type: integer, format: int32}, clusters: {type: array, items: {$ref: '#/components/schemas/ClusterApplicationStatus'}}, conditions: {type: array, description: 'Engine observations, such as Scheduled with the reason no cluster fits.', items: {$ref: '#/components/schemas/Condition'}}}}
     WorkspaceClusterError: {type: object, additionalProperties: false, required: [name, message, lastTransitionTime], properties: {name: {type: string}, message: {type: string}, lastTransitionTime: {type: string, format: date-time}}}
-    WorkspaceObserved: {type: object, additionalProperties: false, required: [ready], properties: {ready: {type: boolean}, appliedClusters: {type: array, items: {type: string}}, failedClusters: {type: array, items: {$ref: '#/components/schemas/WorkspaceClusterError'}}}}
+    WorkspaceQuotaUsage: {type: object, additionalProperties: false, required: [cluster], properties: {cluster: {type: string}, hard: {$ref: '#/components/schemas/ResourceList'}, used: {$ref: '#/components/schemas/ResourceList'}}}
+    WorkspaceObserved: {type: object, additionalProperties: false, required: [ready], properties: {ready: {type: boolean}, appliedClusters: {type: array, items: {type: string}}, failedClusters: {type: array, items: {$ref: '#/components/schemas/WorkspaceClusterError'}}, quota: {type: array, description: 'Quota of the workspace namespace on each cluster.', items: {$ref: '#/components/schemas/WorkspaceQuotaUsage'}}, conditions: {type: array, items: {$ref: '#/components/schemas/Condition'}}}}
     ClusterLabels: {type: object, additionalProperties: {type: string}, description: 'Kubernetes label syntax. Matched by workspace clusterMatchLabels / clusterSelector. kumquat.io/registration-source and app.kubernetes.io/managed-by are reserved.'}
     ClusterRegistration: {type: object, additionalProperties: false, required: [name, kubeconfig], properties: {name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}, kubeconfig: {type: string, writeOnly: true, description: 'Kubeconfig whose current context embeds certificate-authority-data and a token or client-certificate-data/client-key-data. File references, exec/auth-provider plugins, basic auth and insecure-skip-tls-verify are rejected.'}, labels: {$ref: '#/components/schemas/ClusterLabels'}, taints: {$ref: '#/components/schemas/ClusterTaints'}}}
     ClusterUpdate: {type: object, additionalProperties: false, required: [labels], properties: {kubeconfig: {type: string, writeOnly: true, description: 'Optional, API-registered clusters only; rotates endpoint and credentials.'}, labels: {$ref: '#/components/schemas/ClusterLabels'}, taints: {$ref: '#/components/schemas/ClusterTaints'}}}
@@ -302,19 +452,41 @@ components:
     Taint: {type: object, additionalProperties: false, required: [key, effect], properties: {key: {type: string}, value: {type: string}, effect: {type: string, enum: [NoSchedule, PreferNoSchedule, NoExecute]}}}
     ClusterTaints: {type: array, items: {$ref: '#/components/schemas/Taint'}, description: 'Keep applications off the cluster unless they tolerate the taint (clusterTolerations). The full set; omitted means none.'}
     ClusterDesiredState: {type: object, additionalProperties: false, required: [cluster], properties: {cluster: {$ref: '#/components/schemas/ClusterDesired'}}}
-    ClusterObserved: {type: object, additionalProperties: false, required: [connectionMode, state], properties: {connectionMode: {type: string, enum: [Hub, Edge], description: 'Hub: Engine dials the cluster. Edge: the cluster agent dials Engine.'}, state: {type: string}, apiServer: {type: string, description: 'Endpoint Engine reaches the cluster at; in-cluster:// is the Engine host cluster.'}, labels: {type: object, additionalProperties: {type: string}, description: 'Cluster labels matched by workspace clusterMatchLabels / clusterSelector.'}, kubernetesVersion: {type: string}, agentVersion: {type: string}, lastKeepAliveTime: {type: string, format: date-time, nullable: true}, taints: {$ref: '#/components/schemas/ClusterTaints'}, deleting: {type: boolean, description: 'The cluster is being deleted.'}, deletionBlocked: {type: string, description: 'What the deletion still waits for: applications placed on a Hub cluster, workspace namespaces, or a running Edge agent.'}}}
+    ClusterObserved: {type: object, additionalProperties: false, required: [connectionMode, state], properties: {connectionMode: {type: string, enum: [Hub, Edge], description: 'Hub: Engine dials the cluster. Edge: the cluster agent dials Engine.'}, state: {type: string}, apiServer: {type: string, description: 'Endpoint Engine reaches the cluster at; in-cluster:// is the Engine host cluster.'}, labels: {type: object, additionalProperties: {type: string}, description: 'Cluster labels matched by workspace clusterMatchLabels / clusterSelector.'}, kubernetesVersion: {type: string}, agentVersion: {type: string}, lastKeepAliveTime: {type: string, format: date-time, nullable: true}, taints: {$ref: '#/components/schemas/ClusterTaints'}, deleting: {type: boolean, description: 'The cluster is being deleted.'}, deletionBlocked: {type: string, description: 'What the deletion still waits for: applications placed on a Hub cluster, workspace namespaces, or a running Edge agent.'}, nodes: {$ref: '#/components/schemas/NodeCount'}, resources: {type: array, items: {$ref: '#/components/schemas/ClusterResourceUsage'}}, conditions: {type: array, items: {$ref: '#/components/schemas/Condition'}}}}
+    NodeCount: {type: object, additionalProperties: false, required: [total, ready], properties: {total: {type: integer}, ready: {type: integer}}}
+    ClusterResourceUsage: {type: object, additionalProperties: false, required: [name, allocatable, allocated], description: 'One resource of the cluster, summed over its nodes. Quantities as strings.', properties: {name: {type: string}, allocatable: {type: string, description: 'What the nodes can run.'}, allocated: {type: string, description: 'Requested by running pods.'}, allocating: {type: string, description: 'Requested by pods waiting to be scheduled.'}}}
     ObservedState: {type: object, additionalProperties: false, properties: {application: {$ref: '#/components/schemas/ApplicationObserved'}, workspace: {$ref: '#/components/schemas/WorkspaceObserved'}, cluster: {$ref: '#/components/schemas/ClusterObserved'}}}
     EmptyDesiredState: {type: object, additionalProperties: false, maxProperties: 0}
-    ResourceBase: {type: object, required: [id, kind, name, observed, syncState, source], properties: {id: {$ref: '#/components/schemas/PublicID'}, kind: {type: string, enum: [workspace, application, cluster]}, name: {type: string}, parentId: {$ref: '#/components/schemas/PublicID'}, projectId: {$ref: '#/components/schemas/PublicID'}, moduleId: {$ref: '#/components/schemas/PublicID'}, observed: {$ref: '#/components/schemas/ObservedState'}, observedAt: {type: string, format: date-time}, syncState: {type: string, enum: [pending, retrying, synced, failed, deleting, stale]}, source: {type: string, enum: [api, agent, engine]}, state: {type: string, enum: [discovered, adopting, adopted, deleting, archived, unassigned]}}}
+    ResourceStatus:
+      type: object
+      additionalProperties: false
+      required: [phase]
+      description: >-
+        The one status of a resource, derived from its lifecycle, configuration sync and what Engine observes.
+        A resource takes the first phase of its kind that applies, in this order.
+        Cluster: Deleting, AwaitingAdoption, Adopting, Failed, Rejected, Offline, Connecting, Progressing (labels being applied), Ready.
+        Application: Deleting, Unsupported, AwaitingAdoption, Adopting, Failed, Stale, Unschedulable, PartiallyFailed (Failed when no cluster took the workload), Degraded, Paused, Suspended, Progressing, Healthy, Unknown.
+        Workspace: Deleting, Unsupported, AwaitingAdoption, Adopting, Failed, Stale, PartiallyFailed, Progressing, Ready.
+      properties:
+        phase: {type: string, enum: [Deleting, AwaitingAdoption, Adopting, Unsupported, Failed, Stale, Rejected, Offline, Connecting, Ready, Unschedulable, Degraded, Paused, Suspended, Progressing, Healthy, Unknown, PartiallyFailed]}
+        reason: {type: string, description: 'Machine-readable cause, such as AgentRegistered, HeartbeatTimedOut, Unschedulable, AwaitingPromotion or RetryingApply.'}
+        message: {type: string, description: 'Explains the reason.'}
+    ResourceBase: {type: object, required: [id, kind, name, observed, syncState, source, status, revision], properties: {status: {$ref: '#/components/schemas/ResourceStatus'}, revision: {type: integer, format: int64, description: 'Current desired-state revision.'}, id: {$ref: '#/components/schemas/PublicID'}, kind: {type: string, enum: [workspace, application, cluster]}, name: {type: string}, parentId: {$ref: '#/components/schemas/PublicID'}, projectId: {$ref: '#/components/schemas/PublicID'}, moduleId: {$ref: '#/components/schemas/PublicID'}, observed: {$ref: '#/components/schemas/ObservedState'}, observedAt: {type: string, format: date-time}, syncState: {type: string, enum: [pending, retrying, synced, failed, deleting, stale]}, source: {type: string, enum: [api, agent, engine]}, state: {type: string, enum: [discovered, adopting, adopted, deleting, archived, unassigned]}}}
     WorkspaceResource: {allOf: [{$ref: '#/components/schemas/ResourceBase'}, {type: object, required: [desired], properties: {kind: {type: string, enum: [workspace]}, desired: {$ref: '#/components/schemas/WorkspaceDesiredState'}}}]}
     ApplicationResource: {allOf: [{$ref: '#/components/schemas/ResourceBase'}, {type: object, required: [desired], properties: {kind: {type: string, enum: [application]}, desired: {$ref: '#/components/schemas/ApplicationDesiredState'}}}]}
     ClusterResource: {allOf: [{$ref: '#/components/schemas/ResourceBase'}, {type: object, required: [desired], properties: {kind: {type: string, enum: [cluster]}, desired: {description: 'ClusterDesiredState for source api, and for agent and engine clusters once labels or taints were set here; empty otherwise.', oneOf: [{$ref: '#/components/schemas/ClusterDesiredState'}, {$ref: '#/components/schemas/EmptyDesiredState'}]}}}]}
     Resource: {oneOf: [{$ref: '#/components/schemas/WorkspaceResource'}, {$ref: '#/components/schemas/ApplicationResource'}, {$ref: '#/components/schemas/ClusterResource'}], discriminator: {propertyName: kind}}
-    Operation: {type: object, additionalProperties: false, required: [id, resourceId, action, state, createdAt, updatedAt], properties: {id: {$ref: '#/components/schemas/PublicID'}, resourceId: {$ref: '#/components/schemas/PublicID'}, action: {type: string, enum: [apply, configure, delete, adopt, adopt-existing]}, state: {type: string, enum: [pending, retrying, succeeded, failed]}, error: {type: string}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}}}
+    OperationAction: {type: string, enum: [apply, configure, delete, adopt, adopt-existing, scale, restart, rollout-pause, rollout-resume, rollout-promote, rollback]}
+    OperationState: {type: string, enum: [pending, running, retrying, succeeded, failed]}
+    OperationEvent: {type: object, additionalProperties: false, required: [type, at], properties: {type: {type: string, enum: [accepted, started, attempt-failed, succeeded, failed, discarded, retried]}, message: {type: string}, at: {type: string, format: date-time}}}
+    Operation: {type: object, additionalProperties: false, required: [id, resourceId, action, state, createdAt, updatedAt], properties: {id: {$ref: '#/components/schemas/PublicID'}, resourceId: {$ref: '#/components/schemas/PublicID'}, action: {$ref: '#/components/schemas/OperationAction'}, state: {$ref: '#/components/schemas/OperationState'}, error: {type: string}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}, actor: {type: string, description: 'Username of the submitter; system for repairs Kumquat queued itself. Absent on the 202 of a new request.'}, resourceName: {type: string}, resourceKind: {type: string, enum: [workspace, application, cluster]}, events: {type: array, description: 'Timeline, only on GET /operations/{id} and retry.', items: {$ref: '#/components/schemas/OperationEvent'}}}}
+    RevisionBase: {type: object, required: [revision, action, actor, createdAt, current], properties: {revision: {type: integer, format: int64}, action: {type: string, description: 'create, adopt, apply (update), an action name or rollback.'}, actor: {type: string}, operationId: {$ref: '#/components/schemas/PublicID'}, createdAt: {type: string, format: date-time}, current: {type: boolean}}}
+    WorkspaceRevision: {allOf: [{$ref: '#/components/schemas/RevisionBase'}, {type: object, required: [desired], properties: {desired: {$ref: '#/components/schemas/WorkspaceDesiredState'}}}]}
+    ApplicationRevision: {allOf: [{$ref: '#/components/schemas/RevisionBase'}, {type: object, required: [desired], properties: {desired: {$ref: '#/components/schemas/ApplicationDesiredState'}}}]}
     ErrorEnvelope: {type: object, additionalProperties: false, required: [code, message], properties: {code: {type: integer}, message: {type: string}}}
-    RoleDTO: {type: object, additionalProperties: false, required: [id, name, createdAt, updatedAt], properties: {id: {$ref: '#/components/schemas/PublicID'}, name: {type: string}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}}}
+    RoleDTO: {type: object, additionalProperties: false, required: [id, name, builtin, createdAt, updatedAt], properties: {id: {$ref: '#/components/schemas/PublicID'}, name: {type: string}, builtin: {type: boolean, description: 'admin, member and guest: not renamed or deleted; the admin permissions are fixed.'}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}}}
     ModuleDTO: {type: object, additionalProperties: false, required: [id, name, level, sort, path, createdAt, updatedAt], properties: {id: {$ref: '#/components/schemas/PublicID'}, name: {type: string}, parentId: {$ref: '#/components/schemas/PublicID'}, level: {type: integer}, sort: {type: integer}, path: {type: string}, children: {type: array, items: {$ref: '#/components/schemas/ModuleDTO'}}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}}}
-    UserDTO: {type: object, additionalProperties: false, required: [id, username, email, nickname, createdAt, updatedAt], properties: {id: {$ref: '#/components/schemas/PublicID'}, username: {type: string}, email: {type: string, format: email}, nickname: {type: string}, roleId: {$ref: '#/components/schemas/PublicID'}, role: {$ref: '#/components/schemas/RoleDTO'}, moduleId: {$ref: '#/components/schemas/PublicID'}, module: {$ref: '#/components/schemas/ModuleDTO'}, permissions: {type: array, description: 'Effective role permissions (only on /auth/login and /auth/me). Evaluate with * wildcards; deny wins over allow.', items: {$ref: '#/components/schemas/PermissionDTO'}}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}}}
+    UserDTO: {type: object, additionalProperties: false, required: [id, username, email, nickname, disabled, createdAt, updatedAt], properties: {id: {$ref: '#/components/schemas/PublicID'}, username: {type: string}, email: {type: string, format: email}, nickname: {type: string}, disabled: {type: boolean}, roleId: {$ref: '#/components/schemas/PublicID'}, role: {$ref: '#/components/schemas/RoleDTO'}, moduleId: {$ref: '#/components/schemas/PublicID'}, module: {$ref: '#/components/schemas/ModuleDTO'}, permissions: {type: array, description: 'Effective role permissions (only on /auth/login and /auth/me). Evaluate with * wildcards; deny wins over allow.', items: {$ref: '#/components/schemas/PermissionDTO'}}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}}}
     ProjectDTO: {type: object, additionalProperties: false, required: [id, name, moduleId, createdAt, updatedAt], properties: {id: {$ref: '#/components/schemas/PublicID'}, name: {type: string}, moduleId: {$ref: '#/components/schemas/PublicID'}, module: {$ref: '#/components/schemas/ModuleDTO'}, config: {$ref: '#/components/schemas/ProjectConfig'}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}}}
     PermissionDTO: {type: object, additionalProperties: false, required: [resource, action, effect], properties: {resource: {type: string}, action: {type: string}, effect: {type: string, enum: [allow, deny]}}}
     Pagination: {type: object, additionalProperties: false, required: [total, page, size, list], properties: {total: {type: integer, format: int64}, page: {type: integer}, size: {type: integer}, list: {type: array, items: {type: object}}}}
@@ -333,6 +505,8 @@ components:
     ResourceListEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Resource'}}}}}}
     OperationEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {$ref: '#/components/schemas/Operation'}}}
     OperationListEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {allOf: [{$ref: '#/components/schemas/Pagination'}, {type: object, properties: {list: {type: array, items: {$ref: '#/components/schemas/Operation'}}}}]}}}
+    WorkspaceRevisionListEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {allOf: [{$ref: '#/components/schemas/Pagination'}, {type: object, properties: {list: {type: array, items: {$ref: '#/components/schemas/WorkspaceRevision'}}}}]}}}
+    ApplicationRevisionListEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {allOf: [{$ref: '#/components/schemas/Pagination'}, {type: object, properties: {list: {type: array, items: {$ref: '#/components/schemas/ApplicationRevision'}}}}]}}}
     ClusterAddonsEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {$ref: '#/components/schemas/ClusterAddonsData'}}}
   responses:
     Login: {description: Login, content: {application/json: {schema: {$ref: '#/components/schemas/LoginEnvelope'}}}}
@@ -350,6 +524,8 @@ components:
     ResourceList: {description: Resource list, content: {application/json: {schema: {$ref: '#/components/schemas/ResourceListEnvelope'}}}}
     ClusterAddons: {description: Cluster addons, content: {application/json: {schema: {$ref: '#/components/schemas/ClusterAddonsEnvelope'}}}}
     OperationList: {description: Operations, content: {application/json: {schema: {$ref: '#/components/schemas/OperationListEnvelope'}}}}
+    WorkspaceRevisionList: {description: Workspace revisions, content: {application/json: {schema: {$ref: '#/components/schemas/WorkspaceRevisionListEnvelope'}}}}
+    ApplicationRevisionList: {description: Application revisions, content: {application/json: {schema: {$ref: '#/components/schemas/ApplicationRevisionListEnvelope'}}}}
     Operation: {description: Operation, content: {application/json: {schema: {$ref: '#/components/schemas/OperationEnvelope'}}}}
     Accepted: {description: Accepted operation, content: {application/json: {schema: {$ref: '#/components/schemas/OperationEnvelope'}}}}
     Error: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}}

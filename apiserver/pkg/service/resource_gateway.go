@@ -21,6 +21,7 @@ import (
 	enginelabels "github.com/fize/kumquat/engine/pkg/util/labels"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -59,6 +60,9 @@ func RequestPrincipal(ctx context.Context) (Principal, bool) {
 // ErrUnknownUser means the token's subject no longer exists.
 var ErrUnknownUser = errors.New("authenticated user no longer exists")
 
+// ErrUserDisabled means the token's subject was disabled after signing in.
+var ErrUserDisabled = errors.New("user is disabled")
+
 // PrincipalForUser derives role and scope from durable user/module records.
 // HTTP handlers must use this rather than accepting ownership fields from
 // clients or trusting token claims.
@@ -69,6 +73,9 @@ func (s *ResourceGateway) PrincipalForUser(ctx context.Context, userPublicID str
 			return Principal{}, ErrUnknownUser
 		}
 		return Principal{}, err
+	}
+	if user.Disabled {
+		return Principal{}, ErrUserDisabled
 	}
 	p := Principal{UserID: user.ID, RoleID: user.RoleID, RoleName: user.Role.Name, Admin: user.Role.Name == model.RoleAdmin}
 	if p.Admin {
@@ -256,6 +263,9 @@ func (s *ResourceGateway) Create(ctx context.Context, kind string, in ResourceIn
 		if err := tx.Create(&result).Error; err != nil {
 			return err
 		}
+		if err := recordRevision(tx, record, "create", actor.UserID, result.ID); err != nil {
+			return err
+		}
 		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: result.ID, ResourceID: record.ID, Action: "apply", DesiredRevision: record.DesiredRevision, AvailableAt: time.Now()}).Error
 	})
 	if err != nil && isUniqueConflict(err) {
@@ -315,28 +325,8 @@ func (s *ResourceGateway) Update(ctx context.Context, id, kind string, in Resour
 		return nil, errors.New("resource name is immutable")
 	}
 	if kind == model.ResourceWorkspace && hasDesired(in.Desired) {
-		currentNamespace, err := effectiveWorkspaceNamespace(record)
-		if err != nil {
+		if err := s.checkNamespaceChange(ctx, record, in.Desired); err != nil {
 			return nil, err
-		}
-		candidate := record
-		encoded, err := json.Marshal(in.Desired)
-		if err != nil {
-			return nil, err
-		}
-		candidate.DesiredJSON = string(encoded)
-		newNamespace, err := effectiveWorkspaceNamespace(candidate)
-		if err != nil {
-			return nil, err
-		}
-		if currentNamespace != newNamespace {
-			var children int64
-			if err := s.db.WithContext(ctx).Model(&model.ResourceRecord{}).Where("parent_id = ? AND kind = ? AND archived_at IS NULL", record.ID, model.ResourceApplication).Count(&children).Error; err != nil {
-				return nil, err
-			}
-			if children > 0 {
-				return nil, ErrWorkspaceNamespaceInUse
-			}
 		}
 	}
 	if idempotencyKey == "" {
@@ -344,35 +334,77 @@ func (s *ResourceGateway) Update(ctx context.Context, id, kind string, in Resour
 	}
 	route := "/api/v1/" + kind + "s/" + id
 	fingerprint := requestFingerprint(actor, route, "update", id, in)
+	if kind == model.ResourceApplication && in.Desired.Application != nil {
+		if err := carryOverActions(record, in.Desired.Application); err != nil {
+			return nil, err
+		}
+	}
+	var desired *dto.DesiredState
+	if hasDesired(in.Desired) {
+		desired = &in.Desired
+	}
+	return s.commitDesired(ctx, actor, record, desired, "apply", route, fingerprint, idempotencyKey)
+}
+
+// checkNamespaceChange refuses to move a workspace that still holds
+// applications to another namespace.
+func (s *ResourceGateway) checkNamespaceChange(ctx context.Context, record model.ResourceRecord, next dto.DesiredState) error {
+	currentNamespace, err := effectiveWorkspaceNamespace(record)
+	if err != nil {
+		return err
+	}
+	candidate := record
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	candidate.DesiredJSON = string(encoded)
+	newNamespace, err := effectiveWorkspaceNamespace(candidate)
+	if err != nil {
+		return err
+	}
+	if currentNamespace == newNamespace {
+		return nil
+	}
+	var children int64
+	if err := s.db.WithContext(ctx).Model(&model.ResourceRecord{}).Where("parent_id = ? AND kind = ? AND archived_at IS NULL", record.ID, model.ResourceApplication).Count(&children).Error; err != nil {
+		return err
+	}
+	if children > 0 {
+		return ErrWorkspaceNamespaceInUse
+	}
+	return nil
+}
+
+// commitDesired stores desired as the next revision of record, or re-applies
+// the current one when desired is nil, and queues it for Engine. The record
+// must still be at the revision it was read at; action names the operation.
+func (s *ResourceGateway) commitDesired(ctx context.Context, actor Principal, record model.ResourceRecord, desired *dto.DesiredState, action, route, fingerprint, idempotencyKey string) (*model.Operation, error) {
+	kind := record.Kind
 	var op model.Operation
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if found, e := findIdempotent(tx, actor, idempotencyKey, fingerprint, &op); found || e != nil {
 			return e
 		}
-		if hasDesired(in.Desired) {
-			desired, marshalErr := json.Marshal(in.Desired)
+		previousRevision := record.DesiredRevision
+		if desired != nil {
+			encoded, marshalErr := json.Marshal(desired)
 			if marshalErr != nil {
 				return marshalErr
 			}
-			record.DesiredJSON = string(desired)
-			record.DesiredHash = desiredDigest(string(desired))
+			record.DesiredJSON = string(encoded)
+			record.DesiredHash = desiredDigest(string(encoded))
 			record.DesiredRevision++
 		}
 		updates := map[string]any{"desired_json": record.DesiredJSON, "desired_hash": record.DesiredHash, "desired_revision": record.DesiredRevision, "sync_state": "pending"}
-		if kind == model.ResourceWorkspace && hasDesired(in.Desired) {
-			candidate := record
-			candidate.DesiredJSON = record.DesiredJSON
-			namespace, e := effectiveWorkspaceNamespace(candidate)
+		if kind == model.ResourceWorkspace && desired != nil {
+			namespace, e := effectiveWorkspaceNamespace(record)
 			if e != nil {
 				return e
 			}
 			key := activeIdentity(kind, record.EngineName, namespace)
 			updates["engine_namespace"] = namespace
 			updates["active_key"] = key
-		}
-		previousRevision := record.DesiredRevision
-		if hasDesired(in.Desired) {
-			previousRevision--
 		}
 		result := scopeDB(tx.Model(&model.ResourceRecord{}), actor).Where("id = ? AND archived_at IS NULL AND desired_revision = ? AND sync_state <> ? AND state <> ?", record.ID, previousRevision, "deleting", "archived").Updates(updates)
 		if result.Error != nil {
@@ -381,11 +413,16 @@ func (s *ResourceGateway) Update(ctx context.Context, id, kind string, in Resour
 		if result.RowsAffected != 1 {
 			return ErrConcurrentModification
 		}
-		op = model.Operation{ID: newPublicID("op"), IdempotencyKey: idempotencyKey, ActorID: actor.UserID, ModulePublicID: record.ModulePublicID, Route: route, Fingerprint: fingerprint, ResourceID: id, Action: "apply", State: "pending"}
+		op = model.Operation{ID: newPublicID("op"), IdempotencyKey: idempotencyKey, ActorID: actor.UserID, ModulePublicID: record.ModulePublicID, Route: route, Fingerprint: fingerprint, ResourceID: record.ID, Action: action, State: "pending"}
 		if err := tx.Create(&op).Error; err != nil {
 			return err
 		}
-		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: op.ID, ResourceID: id, Action: "apply", DesiredRevision: record.DesiredRevision, AvailableAt: time.Now()}).Error
+		if desired != nil {
+			if err := recordRevision(tx, record, action, actor.UserID, op.ID); err != nil {
+				return err
+			}
+		}
+		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: op.ID, ResourceID: record.ID, Action: "apply", DesiredRevision: record.DesiredRevision, AvailableAt: time.Now()}).Error
 	})
 	if err != nil && isUniqueConflict(err) {
 		if found, replayErr := findIdempotent(s.db.WithContext(ctx), actor, idempotencyKey, fingerprint, &op); found || replayErr != nil {
@@ -393,6 +430,11 @@ func (s *ResourceGateway) Update(ctx context.Context, id, kind string, in Resour
 		}
 	}
 	return &op, err
+}
+
+// recordRevision keeps the record's current desired state in its history.
+func recordRevision(tx *gorm.DB, record model.ResourceRecord, action string, actorID uint, operationID string) error {
+	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.ResourceRevision{ResourceID: record.ID, Revision: record.DesiredRevision, Action: action, ActorID: actorID, OperationID: operationID, DesiredJSON: record.DesiredJSON}).Error
 }
 
 func (s *ResourceGateway) Delete(ctx context.Context, id, kind, idempotencyKey string) (*model.Operation, error) {
@@ -473,7 +515,7 @@ func recordView(r model.ResourceRecord) (dto.ResourceView, error) {
 			return dto.ResourceView{}, fmt.Errorf("decode observed projection: %w", err)
 		}
 	}
-	return dto.ResourceView{ID: r.ID, Kind: r.Kind, Name: r.Name, ParentID: r.ParentID, ProjectID: r.ProjectPublicID, ModuleID: r.ModulePublicID, Desired: desired, Observed: observed, ObservedAt: r.ObservedAt, SyncState: r.SyncState, Source: r.Source, State: r.State}, nil
+	return dto.ResourceView{ID: r.ID, Kind: r.Kind, Name: r.Name, ParentID: r.ParentID, ProjectID: r.ProjectPublicID, ModuleID: r.ModulePublicID, Desired: desired, Observed: observed, ObservedAt: r.ObservedAt, SyncState: r.SyncState, Source: r.Source, State: r.State, Status: resourceStatus(r, desired, observed), Revision: r.DesiredRevision}, nil
 }
 
 // kindScope applies module scope to business resources. Clusters are shared
@@ -530,32 +572,6 @@ func operationScope(db *gorm.DB, actor Principal) *gorm.DB {
 	}
 	modules := db.Session(&gorm.Session{NewDB: true}).Model(&model.Module{}).Select("public_id").Where("id IN ?", ids)
 	return db.Where("module_public_id IN (?) OR (module_public_id = '' AND actor_id = ?)", modules, actor.UserID)
-}
-
-func (s *ResourceGateway) Operation(ctx context.Context, id string) (*model.Operation, error) {
-	var op model.Operation
-	if err := operationScope(s.db.WithContext(ctx), principalFrom(ctx)).Where("id = ?", id).First(&op).Error; err != nil {
-		return nil, err
-	}
-	return &op, nil
-}
-
-// ListOperations returns visible operations newest first, optionally limited
-// to one resource. This is the durable history shared by Web and CLI.
-func (s *ResourceGateway) ListOperations(ctx context.Context, resourceID string, page, size int) ([]model.Operation, int64, error) {
-	query := operationScope(s.db.WithContext(ctx).Model(&model.Operation{}), principalFrom(ctx))
-	if resourceID != "" {
-		query = query.Where("resource_id = ?", resourceID)
-	}
-	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	ops := []model.Operation{}
-	if err := query.Order("created_at desc").Order("id desc").Offset((page - 1) * size).Limit(size).Find(&ops).Error; err != nil {
-		return nil, 0, err
-	}
-	return ops, total, nil
 }
 
 // AdoptCluster accepts an Edge cluster its agent registered. Engine starts
@@ -695,6 +711,9 @@ func (s *ResourceGateway) AdoptExisting(ctx context.Context, id, kind string, in
 		if err := tx.Create(&op).Error; err != nil {
 			return err
 		}
+		if err := recordRevision(tx, r, "adopt", actor.UserID, op.ID); err != nil {
+			return err
+		}
 		return tx.Create(&model.OutboxEvent{ID: newPublicID("evt"), OperationID: op.ID, ResourceID: r.ID, Action: "adopt-existing", DesiredRevision: r.DesiredRevision, AvailableAt: time.Now()}).Error
 	})
 	if err != nil && isUniqueConflict(err) {
@@ -825,7 +844,11 @@ func (s *ResourceGateway) projectionDrifted(ctx context.Context, r *model.Resour
 		if desired.Workspace == nil {
 			return false, errors.New("workspace desired state missing")
 		}
-		return !reflect.DeepEqual(current.Spec, workspaceSpec(*desired.Workspace)) || !businessLabelsMatch(current.Labels, s.businessLabels(r)), nil
+		expected, err := workspaceSpec(*desired.Workspace)
+		if err != nil {
+			return false, err
+		}
+		return !apiequality.Semantic.DeepEqual(current.Spec, expected) || !businessLabelsMatch(current.Labels, s.businessLabels(r)), nil
 	case model.ResourceApplication:
 		var current appsv1alpha1.Application
 		if err := s.k8s.Get(ctx, client.ObjectKey{Name: r.EngineName, Namespace: r.EngineNamespace}, &current); apierrors.IsNotFound(err) {
@@ -871,8 +894,13 @@ func (s *ResourceGateway) DiscoverEngineResources(ctx context.Context) error {
 	}
 	for i := range workspaces.Items {
 		w := &workspaces.Items[i]
+		// An object being deleted is on its way out, possibly by a delete
+		// accepted here whose record is already archived.
+		if !w.DeletionTimestamp.IsZero() {
+			continue
+		}
 		var count int64
-		if err := s.db.WithContext(ctx).Model(&model.ResourceRecord{}).Where("kind = ? AND engine_name = ?", model.ResourceWorkspace, w.Name).Count(&count).Error; err != nil {
+		if err := resourceActive(s.db.WithContext(ctx).Model(&model.ResourceRecord{})).Where("kind = ? AND engine_name = ?", model.ResourceWorkspace, w.Name).Count(&count).Error; err != nil {
 			return err
 		}
 		if count > 0 {
@@ -901,8 +929,11 @@ func (s *ResourceGateway) DiscoverEngineResources(ctx context.Context) error {
 	}
 	for i := range applications.Items {
 		a := &applications.Items[i]
+		if !a.DeletionTimestamp.IsZero() {
+			continue
+		}
 		var count int64
-		if err := s.db.WithContext(ctx).Model(&model.ResourceRecord{}).Where("kind = ? AND engine_name = ? AND engine_namespace = ?", model.ResourceApplication, a.Name, a.Namespace).Count(&count).Error; err != nil {
+		if err := resourceActive(s.db.WithContext(ctx).Model(&model.ResourceRecord{})).Where("kind = ? AND engine_name = ? AND engine_namespace = ?", model.ResourceApplication, a.Name, a.Namespace).Count(&count).Error; err != nil {
 			return err
 		}
 		if count > 0 {
@@ -1002,6 +1033,13 @@ func (s *ResourceGateway) markMissingAndRepair(ctx context.Context, r model.Reso
 		return nil
 	}
 	now := time.Now()
+	// A record discovered in Engine and never adopted only mirrors the Engine
+	// object; once that is gone there is nothing left to adopt or repair.
+	if r.Source == "engine" && r.State == "unassigned" {
+		return s.db.WithContext(ctx).Model(&model.ResourceRecord{}).Where(
+			"id = ? AND state = ? AND archived_at IS NULL", r.ID, "unassigned",
+		).Updates(map[string]any{"state": "archived", "archived_at": &now, "active_key": nil, "observed_json": ""}).Error
+	}
 	result := s.db.WithContext(ctx).Model(&model.ResourceRecord{}).Where(
 		"id = ? AND desired_revision = ? AND archived_at IS NULL AND sync_state <> ? AND state <> ?",
 		r.ID, r.DesiredRevision, "deleting", "archived",
@@ -1102,7 +1140,10 @@ func (s *ResourceGateway) ReconcileOne(ctx context.Context) error {
 	var event model.OutboxEvent
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var candidate model.OutboxEvent
-		if err := tx.Where("processed_at IS NULL AND available_at <= ? AND (claim_until IS NULL OR claim_until < ?)", now, now).Order("created_at").First(&candidate).Error; err != nil {
+		// MySQL rounds stored fractional seconds to the column precision, so an
+		// event queued this very millisecond can read as slightly in the future.
+		due := now.Add(time.Millisecond)
+		if err := tx.Where("processed_at IS NULL AND available_at <= ? AND (claim_until IS NULL OR claim_until < ?)", due, now).Order("created_at").First(&candidate).Error; err != nil {
 			return err
 		}
 		until := now.Add(30 * time.Second)
@@ -1113,7 +1154,13 @@ func (s *ResourceGateway) ReconcileOne(ctx context.Context) error {
 		if result.RowsAffected != 1 {
 			return gorm.ErrRecordNotFound
 		}
-		return tx.First(&event, "id = ?", candidate.ID).Error
+		if err := tx.First(&event, "id = ?", candidate.ID).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.Operation{}).Where("id = ? AND state IN ?", event.OperationID, []string{"pending", "retrying"}).Update("state", "running").Error; err != nil {
+			return err
+		}
+		return addOperationEvent(tx, event.OperationID, EventStarted, fmt.Sprintf("Attempt %d of %d.", event.Attempts+1, maxOutboxAttempts))
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
@@ -1157,14 +1204,17 @@ func (s *ResourceGateway) ReconcileOne(ctx context.Context) error {
 		if e := tx.First(&op, "id = ?", event.OperationID).Error; e != nil {
 			return e
 		}
+		eventType, eventMessage := EventSucceeded, ""
 		if err != nil {
 			claimed.Attempts++
 			claimed.LastError = err.Error()
 			op.Error = err.Error()
+			eventType, eventMessage = EventAttemptFailed, err.Error()
 			if claimed.Attempts >= maxOutboxAttempts {
 				claimed.ProcessedAt = &now
 				op.State = "failed"
 				r.SyncState = "failed"
+				eventType = EventFailed
 			} else {
 				claimed.AvailableAt = time.Now().Add(time.Duration(claimed.Attempts) * time.Second)
 				op.State = "retrying"
@@ -1204,7 +1254,13 @@ func (s *ResourceGateway) ReconcileOne(ctx context.Context) error {
 		if e := tx.Model(&model.Operation{}).Where("id = ? AND state NOT IN ?", op.ID, []string{"succeeded", "failed"}).Updates(map[string]any{"state": op.State, "error": op.Error}).Error; e != nil {
 			return e
 		}
-		updates := map[string]any{"sync_state": r.SyncState, "state": r.State, "archived_at": r.ArchivedAt, "active_key": r.ActiveKey}
+		if e := addOperationEvent(tx, op.ID, eventType, eventMessage); e != nil {
+			return e
+		}
+		updates := map[string]any{"sync_state": r.SyncState, "state": r.State, "archived_at": r.ArchivedAt, "active_key": r.ActiveKey, "sync_error": ""}
+		if err != nil {
+			updates["sync_error"] = err.Error()
+		}
 		if err == nil && (event.Action == "apply" || event.Action == "adopt-existing") {
 			updates["applied_revision"] = r.DesiredRevision
 		}
@@ -1234,7 +1290,10 @@ func (s *ResourceGateway) discardEvent(e *model.OutboxEvent, cause error) error 
 		if err := tx.Save(&claimed).Error; err != nil {
 			return err
 		}
-		return tx.Model(&model.Operation{}).Where("id = ? AND state NOT IN ?", claimed.OperationID, []string{"succeeded", "failed"}).Updates(map[string]any{"state": "failed", "error": cause.Error()}).Error
+		if err := tx.Model(&model.Operation{}).Where("id = ? AND state NOT IN ?", claimed.OperationID, []string{"succeeded", "failed"}).Updates(map[string]any{"state": "failed", "error": cause.Error()}).Error; err != nil {
+			return err
+		}
+		return addOperationEvent(tx, claimed.OperationID, EventDiscarded, cause.Error())
 	})
 }
 func (s *ResourceGateway) failEvent(e *model.OutboxEvent, cause error) error {
@@ -1253,9 +1312,11 @@ func (s *ResourceGateway) failEvent(e *model.OutboxEvent, cause error) error {
 		claimed.Attempts++
 		claimed.LastError = cause.Error()
 		op.Error = cause.Error()
+		eventType := EventAttemptFailed
 		if claimed.Attempts >= maxOutboxAttempts {
 			claimed.ProcessedAt = &now
 			op.State = "failed"
+			eventType = EventFailed
 		} else {
 			claimed.AvailableAt = now.Add(time.Duration(claimed.Attempts) * time.Second)
 			op.State = "retrying"
@@ -1265,7 +1326,10 @@ func (s *ResourceGateway) failEvent(e *model.OutboxEvent, cause error) error {
 		if err := tx.Save(&claimed).Error; err != nil {
 			return err
 		}
-		return tx.Model(&model.Operation{}).Where("id = ? AND state NOT IN ?", op.ID, []string{"succeeded", "failed"}).Updates(map[string]any{"state": op.State, "error": op.Error}).Error
+		if err := tx.Model(&model.Operation{}).Where("id = ? AND state NOT IN ?", op.ID, []string{"succeeded", "failed"}).Updates(map[string]any{"state": op.State, "error": op.Error}).Error; err != nil {
+			return err
+		}
+		return addOperationEvent(tx, op.ID, eventType, cause.Error())
 	})
 }
 func (s *ResourceGateway) project(ctx context.Context, r *model.ResourceRecord, action string) error {
@@ -1296,15 +1360,19 @@ func (s *ResourceGateway) project(ctx context.Context, r *model.ResourceRecord, 
 		if desired.Workspace == nil {
 			return errors.New("decode workspace desired state: workspace is missing")
 		}
-		obj.Spec = workspaceSpec(*desired.Workspace)
+		spec, err := workspaceSpec(*desired.Workspace)
+		if err != nil {
+			return fmt.Errorf("adapt workspace desired state: %w", err)
+		}
+		obj.Spec = spec
 		obj.Labels = s.businessLabels(r)
 		var current workspacev1alpha1.Workspace
-		err := s.k8s.Get(ctx, client.ObjectKey{Name: obj.Name}, &current)
+		err = s.k8s.Get(ctx, client.ObjectKey{Name: obj.Name}, &current)
 		if client.IgnoreNotFound(err) != nil {
 			return err
 		}
 		if err == nil {
-			if reflect.DeepEqual(current.Spec, obj.Spec) && reflect.DeepEqual(current.Labels, obj.Labels) {
+			if apiequality.Semantic.DeepEqual(current.Spec, obj.Spec) && reflect.DeepEqual(current.Labels, obj.Labels) {
 				return nil
 			}
 			current.Spec = obj.Spec
@@ -1369,6 +1437,36 @@ func (s *ResourceGateway) businessLabels(r *model.ResourceRecord) map[string]str
 
 const maxOutboxAttempts = 3
 
+// carryOverActions keeps what the application actions own across a desired
+// state update: the rollout control (pause, approved steps) and the restart
+// time. A new pod template starts a new release, whose steps need approval
+// again.
+func carryOverActions(record model.ResourceRecord, next *dto.ApplicationDesired) error {
+	var current dto.DesiredState
+	if err := json.Unmarshal([]byte(record.DesiredJSON), &current); err != nil {
+		return fmt.Errorf("decode application desired state: %w", err)
+	}
+	next.RestartedAt = nil
+	if next.RolloutStrategy != nil {
+		next.RolloutStrategy.Control = nil
+	}
+	if current.Application == nil {
+		return nil
+	}
+	next.RestartedAt = current.Application.RestartedAt
+	if next.RolloutStrategy == nil || current.Application.RolloutStrategy == nil || current.Application.RolloutStrategy.Control == nil {
+		return nil
+	}
+	control := *current.Application.RolloutStrategy.Control
+	if !reflect.DeepEqual(current.Application.Template, next.Template) {
+		control.ApprovedStep = nil
+	}
+	if control.Paused || control.ApprovedStep != nil {
+		next.RolloutStrategy.Control = &control
+	}
+	return nil
+}
+
 func hasDesired(in dto.DesiredState) bool {
 	return in.Workspace != nil || in.Application != nil
 }
@@ -1381,6 +1479,9 @@ func validateDesired(kind string, in dto.DesiredState, optional bool) error {
 	case model.ResourceWorkspace:
 		if in.Workspace == nil || in.Application != nil {
 			return errors.New("desired.workspace is required and must be the only desired state")
+		}
+		if _, err := workspaceSpec(*in.Workspace); err != nil {
+			return err
 		}
 	case model.ResourceApplication:
 		if in.Application == nil || in.Workspace != nil {

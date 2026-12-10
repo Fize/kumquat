@@ -108,3 +108,34 @@ func (c *UserController) Delete() (gin.HandlerFunc, error) {
 		utils.SuccessWithMessage(ctx, "deleted", nil)
 	}, nil
 }
+
+func (c *UserController) ResetPassword() (gin.HandlerFunc, error) {
+	return func(ctx *gin.Context) {
+		var req struct {
+			NewPassword string `json:"newPassword" binding:"required,min=6,max=32"`
+		}
+		if err := ctx.ShouldBindJSON(&req); err != nil {
+			utils.BadRequest(ctx, err.Error())
+			return
+		}
+		if err := c.svc.ResetPassword(ctx.Request.Context(), ctx.Param("id"), req.NewPassword); err != nil {
+			utils.ErrorFromErr(ctx, err)
+			return
+		}
+		utils.SuccessWithMessage(ctx, "password reset", nil)
+	}, nil
+}
+
+// SetDisabled serves both /disable and /enable.
+func (c *UserController) SetDisabled(disabled bool) func() (gin.HandlerFunc, error) {
+	return func() (gin.HandlerFunc, error) {
+		return func(ctx *gin.Context) {
+			user, err := c.svc.SetDisabled(ctx.Request.Context(), ctx.Param("id"), disabled)
+			if err != nil {
+				utils.ErrorFromErr(ctx, err)
+				return
+			}
+			utils.Success(ctx, user.ToResponse())
+		}, nil
+	}
+}

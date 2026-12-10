@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 
 	"github.com/fize/go-ext/log"
@@ -302,7 +303,7 @@ func (s *ModuleService) Delete(ctx context.Context, id uint) error {
 		return apperr.WrapCode(apperr.CodeInternal, err)
 	}
 	if references+userReferences > 0 {
-		return apperr.New(apperr.CodeConflict, "module or descendants are still referenced")
+		return apperr.New(apperr.CodeConflict, fmt.Sprintf("%d projects and %d users still belong to this module or its sub-modules", references, userReferences))
 	}
 
 	return repository.WithTransaction(s.db, ctx, func(tx *gorm.DB) error {

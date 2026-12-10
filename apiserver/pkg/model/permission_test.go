@@ -148,7 +148,6 @@ func TestPredefinedPermissions_Guest(t *testing.T) {
 	// Guest cannot write any resources
 	for _, p := range perms {
 		assert.NotEqual(t, ActionWrite, p.Action, "Guest should not have write permission")
-		assert.NotEqual(t, ActionDelete, p.Action, "Guest should not have delete permission")
 	}
 }
 

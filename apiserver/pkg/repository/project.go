@@ -13,7 +13,6 @@ type ProjectRepository interface {
 	Create(ctx context.Context, project *model.Project) error
 	Update(ctx context.Context, project *model.Project, updates map[string]interface{}) error
 	Delete(ctx context.Context, id uint) error
-	ListByModuleID(ctx context.Context, moduleID uint, page, size int) ([]model.Project, int64, error)
 	ExistsModule(ctx context.Context, moduleID uint) (bool, error)
 }
 
@@ -48,24 +47,6 @@ func (r *projectRepository) List(ctx context.Context, page, size int) ([]model.P
 	if err := r.db.WithContext(ctx).Preload("Module").
 		Offset((page - 1) * size).Limit(size).
 		Order("created_at desc").
-		Find(&projects).Error; err != nil {
-		return nil, 0, err
-	}
-
-	return projects, total, nil
-}
-
-func (r *projectRepository) ListByModuleID(ctx context.Context, moduleID uint, page, size int) ([]model.Project, int64, error) {
-	var projects []model.Project
-	var total int64
-
-	query := r.db.WithContext(ctx).Model(&model.Project{}).Where("module_id = ?", moduleID)
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-
-	if err := query.Preload("Module").
-		Offset((page - 1) * size).Limit(size).
 		Find(&projects).Error; err != nil {
 		return nil, 0, err
 	}

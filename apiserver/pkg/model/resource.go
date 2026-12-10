@@ -25,6 +25,9 @@ type ResourceRecord struct {
 	ObservedJSON    string     `gorm:"type:text" json:"-"`
 	ObservedAt      *time.Time `json:"observedAt,omitempty"`
 	SyncState       string     `gorm:"size:32;not null;default:pending" json:"syncState"`
+	// SyncError is the last error applying the desired state to Engine;
+	// cleared once an apply succeeds.
+	SyncError       string     `gorm:"type:text" json:"-"`
 	Source          string     `gorm:"size:32;not null;default:api" json:"source"`
 	State           string     `gorm:"size:32" json:"state,omitempty"`
 	CapabilityError string     `gorm:"type:text" json:"-"`
@@ -61,4 +64,27 @@ type OutboxEvent struct {
 	ClaimToken      string     `gorm:"size:40;index"`
 	ClaimUntil      *time.Time `gorm:"index"`
 	CreatedAt       time.Time
+}
+
+// ResourceRevision is one desired state a resource had: written on create,
+// update, adoption and every application action, so a resource can be rolled
+// back to it.
+type ResourceRevision struct {
+	ResourceID  string    `gorm:"primaryKey;size:40" json:"-"`
+	Revision    uint64    `gorm:"primaryKey;autoIncrement:false" json:"revision"`
+	Action      string    `gorm:"size:32;not null" json:"action"`
+	ActorID     uint      `gorm:"not null" json:"-"`
+	OperationID string    `gorm:"size:40" json:"operationId,omitempty"`
+	DesiredJSON string    `gorm:"type:text" json:"-"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// OperationEvent is one step of an operation after it was accepted: an
+// attempt that failed, the final success or failure, or a retry.
+type OperationEvent struct {
+	ID          uint      `gorm:"primaryKey" json:"-"`
+	OperationID string    `gorm:"size:40;not null;index" json:"-"`
+	Type        string    `gorm:"size:32;not null" json:"type"`
+	Message     string    `gorm:"type:text" json:"message,omitempty"`
+	CreatedAt   time.Time `json:"at"`
 }

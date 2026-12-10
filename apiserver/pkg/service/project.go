@@ -126,13 +126,6 @@ func (s *ProjectService) DeleteByPublicID(ctx context.Context, id string) error 
 	}
 	return s.Delete(ctx, p.ID)
 }
-func (s *ProjectService) ListByModulePublicID(ctx context.Context, moduleID string, page, size int) ([]model.Project, int64, error) {
-	var module model.Module
-	if err := s.db.WithContext(ctx).Where("public_id = ?", moduleID).First(&module).Error; err != nil {
-		return nil, 0, apperr.New(apperr.CodeModuleNotFound, "")
-	}
-	return s.ListByModule(ctx, module.ID, page, size)
-}
 
 func (s *ProjectService) Create(ctx context.Context, name string, moduleID uint, config model.JSONConfig) (*model.Project, error) {
 	exists, err := s.repo.ExistsModule(ctx, moduleID)
@@ -211,13 +204,4 @@ func (s *ProjectService) Delete(ctx context.Context, id uint) error {
 
 	log.InfoContext(ctx, "project deleted", "project_id", id, "name", project.Name)
 	return nil
-}
-
-func (s *ProjectService) ListByModule(ctx context.Context, moduleID uint, page, size int) ([]model.Project, int64, error) {
-	projects, total, err := s.repo.ListByModuleID(ctx, moduleID, page, size)
-	if err != nil {
-		log.ErrorContext(ctx, "list projects by module failed", "err", err, "module_id", moduleID)
-		return nil, 0, apperr.WrapCode(apperr.CodeInternal, err)
-	}
-	return projects, total, nil
 }

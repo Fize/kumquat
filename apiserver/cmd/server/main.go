@@ -337,11 +337,18 @@ func registerAdministrativeRoutes(api *gin.RouterGroup, userSvc *service.UserSer
 	api.GET("/users/:id", can(model.ResourceUser, model.ActionRead, resolveHandler(users.Get))...)
 	api.PUT("/users/:id", can(model.ResourceUser, model.ActionWrite, resolveHandler(users.Update))...)
 	api.DELETE("/users/:id", can(model.ResourceUser, model.ActionWrite, resolveHandler(users.Delete))...)
+	api.POST("/users/:id/reset-password", can(model.ResourceUser, model.ActionWrite, resolveHandler(users.ResetPassword))...)
+	api.POST("/users/:id/disable", can(model.ResourceUser, model.ActionWrite, resolveHandler(users.SetDisabled(true)))...)
+	api.POST("/users/:id/enable", can(model.ResourceUser, model.ActionWrite, resolveHandler(users.SetDisabled(false)))...)
 
 	roles := handler.NewRoleController(roleSvc, auth)
 	api.GET("/roles", can(model.ResourceRole, model.ActionRead, resolveHandler(roles.List))...)
 	api.GET("/roles/:id", can(model.ResourceRole, model.ActionRead, resolveHandler(roles.Get))...)
 	api.GET("/roles/:id/permissions", can(model.ResourceRole, model.ActionRead, resolveHandler(roles.Permissions))...)
+	api.POST("/roles", can(model.ResourceRole, model.ActionWrite, resolveHandler(roles.Create))...)
+	api.PUT("/roles/:id", can(model.ResourceRole, model.ActionWrite, resolveHandler(roles.Update))...)
+	api.DELETE("/roles/:id", can(model.ResourceRole, model.ActionWrite, resolveHandler(roles.Delete))...)
+	api.PUT("/roles/:id/permissions", can(model.ResourceRole, model.ActionWrite, resolveHandler(roles.SetPermissions))...)
 
 	modules := handler.NewModuleController(moduleSvc, roleSvc, auth)
 	api.GET("/modules", can(model.ResourceModule, model.ActionRead, resolveHandler(modules.List))...)
@@ -405,7 +412,8 @@ func projectsByModule(moduleService *service.ModuleService, projectService *serv
 			}
 		}
 		page, size := utils.GetPageSize(c)
-		projects, total, err := projectService.ListByModulePublicID(c.Request.Context(), moduleID, page, size)
+		// A module holds the projects of its whole subtree.
+		projects, total, err := projectService.ListScoped(c.Request.Context(), moduleID, page, size)
 		if err != nil {
 			log.ErrorContext(c.Request.Context(), "list projects by module failed", "module", moduleID, "err", err)
 			utils.ErrorFromErr(c, err)

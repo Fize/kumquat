@@ -38,6 +38,8 @@ func Migrate(db *gorm.DB) error {
 		&model.ResourceRecord{},
 		&model.Operation{},
 		&model.OutboxEvent{},
+		&model.ResourceRevision{},
+		&model.OperationEvent{},
 	); err != nil {
 		return err
 	}

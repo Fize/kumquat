@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -29,7 +30,15 @@ func (c *ResourceGatewayController) Register(api *gin.RouterGroup, auth gin.Hand
 		group.PUT("/:id", authorize(resource.permission, model.ActionWrite), c.update(resource.kind))
 		group.DELETE("/:id", authorize(resource.permission, model.ActionWrite), c.delete(resource.kind))
 		group.POST("/:id/adopt-existing", authorize(resource.permission, model.ActionWrite), c.adoptExisting(resource.kind))
+		group.GET("/:id/revisions", authorize(resource.permission, model.ActionRead), c.revisions(resource.kind))
+		group.POST("/:id/rollback", authorize(resource.permission, model.ActionWrite), c.rollback(resource.kind))
 	}
+	apps := api.Group("/applications", auth, c.Principal(), authorize(model.ResourceApplication, model.ActionWrite))
+	apps.POST("/:id/scale", c.scale)
+	apps.POST("/:id/restart", c.action(c.svc.RestartApplication))
+	apps.POST("/:id/rollout/pause", c.action(c.svc.PauseRollout))
+	apps.POST("/:id/rollout/resume", c.action(c.svc.ResumeRollout))
+	apps.POST("/:id/rollout/promote", c.action(c.svc.PromoteRollout))
 	// Clusters are shared infrastructure outside the module tree: the cluster
 	// permission alone decides access.
 	clusters := api.Group("/clusters", auth, c.Principal())
@@ -42,6 +51,90 @@ func (c *ResourceGatewayController) Register(api *gin.RouterGroup, auth gin.Hand
 	operations := api.Group("/operations", auth, c.Principal())
 	operations.GET("", c.listOperations)
 	operations.GET("/:id", c.operation)
+	operations.POST("/:id/retry", c.retry(authorize))
+}
+
+func accepted(ctx *gin.Context, op any) {
+	ctx.JSON(http.StatusAccepted, utils.Response{Code: 0, Message: "accepted", Data: op})
+}
+
+// action serves an application action that takes no request body.
+func (c *ResourceGatewayController) action(fn func(context.Context, string, string) (*model.Operation, error)) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		op, err := fn(ctx.Request.Context(), ctx.Param("id"), ctx.GetHeader("Idempotency-Key"))
+		if err != nil {
+			c.writeError(ctx, err)
+			return
+		}
+		accepted(ctx, op)
+	}
+}
+
+func (c *ResourceGatewayController) scale(ctx *gin.Context) {
+	var req struct {
+		Replicas *int32 `json:"replicas" binding:"required"`
+	}
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		utils.BadRequest(ctx, err.Error())
+		return
+	}
+	op, err := c.svc.ScaleApplication(ctx.Request.Context(), ctx.Param("id"), *req.Replicas, ctx.GetHeader("Idempotency-Key"))
+	if err != nil {
+		c.writeError(ctx, err)
+		return
+	}
+	accepted(ctx, op)
+}
+
+func (c *ResourceGatewayController) revisions(kind string) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		page, size := utils.GetPageSize(ctx)
+		items, total, err := c.svc.Revisions(ctx.Request.Context(), ctx.Param("id"), kind, page, size)
+		if err != nil {
+			c.writeError(ctx, err)
+			return
+		}
+		utils.PageSuccess(ctx, total, page, size, items)
+	}
+}
+
+func (c *ResourceGatewayController) rollback(kind string) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		var req struct {
+			Revision uint64 `json:"revision" binding:"required,min=1"`
+		}
+		if err := ctx.ShouldBindJSON(&req); err != nil {
+			utils.BadRequest(ctx, err.Error())
+			return
+		}
+		op, err := c.svc.Rollback(ctx.Request.Context(), ctx.Param("id"), kind, req.Revision, ctx.GetHeader("Idempotency-Key"))
+		if err != nil {
+			c.writeError(ctx, err)
+			return
+		}
+		accepted(ctx, op)
+	}
+}
+
+// retry requires write permission on the kind of resource the operation
+// changed, which is only known once the operation is loaded.
+func (c *ResourceGatewayController) retry(authorize func(string, string) gin.HandlerFunc) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		op, err := c.svc.Operation(ctx.Request.Context(), ctx.Param("id"))
+		if err != nil {
+			c.writeError(ctx, err)
+			return
+		}
+		if authorize(op.ResourceKind, model.ActionWrite)(ctx); ctx.IsAborted() {
+			return
+		}
+		retried, err := c.svc.RetryOperation(ctx.Request.Context(), op.ID)
+		if err != nil {
+			c.writeError(ctx, err)
+			return
+		}
+		accepted(ctx, retried)
+	}
 }
 
 func (c *ResourceGatewayController) adoptExisting(kind string) gin.HandlerFunc {
@@ -69,7 +162,7 @@ func (c *ResourceGatewayController) Principal() gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		p, err := c.svc.PrincipalForUser(ctx.Request.Context(), middleware.GetUserID(ctx))
 		if err != nil {
-			if errors.Is(err, service.ErrUnknownUser) {
+			if errors.Is(err, service.ErrUnknownUser) || errors.Is(err, service.ErrUserDisabled) {
 				utils.Unauthorized(ctx, err.Error())
 			} else if errors.Is(err, service.ErrForbidden) {
 				utils.Forbidden(ctx, err.Error())
@@ -192,7 +285,8 @@ func (c *ResourceGatewayController) operation(ctx *gin.Context) {
 }
 func (c *ResourceGatewayController) listOperations(ctx *gin.Context) {
 	page, size := utils.GetPageSize(ctx)
-	ops, total, err := c.svc.ListOperations(ctx.Request.Context(), ctx.Query("resourceId"), page, size)
+	filter := service.OperationFilter{ResourceID: ctx.Query("resourceId"), State: ctx.Query("state"), Kind: ctx.Query("kind"), Action: ctx.Query("action")}
+	ops, total, err := c.svc.ListOperations(ctx.Request.Context(), filter, page, size)
 	if err != nil {
 		c.writeError(ctx, err)
 		return
@@ -210,6 +304,13 @@ func (c *ResourceGatewayController) writeError(ctx *gin.Context, err error) {
 		utils.Conflict(ctx, err.Error())
 	case errors.Is(err, service.ErrParentImmutable), errors.Is(err, service.ErrWorkspaceNamespaceInUse), errors.Is(err, service.ErrConcurrentModification), errors.Is(err, service.ErrParentUnavailable):
 		utils.Conflict(ctx, err.Error())
+	case errors.Is(err, service.ErrNotAPIManaged), errors.Is(err, service.ErrScaleUnsupported), errors.Is(err, service.ErrNoRolloutStrategy),
+		errors.Is(err, service.ErrRolloutPaused), errors.Is(err, service.ErrRolloutNotPaused), errors.Is(err, service.ErrNothingToPromote),
+		errors.Is(err, service.ErrRevisionIsCurrent), errors.Is(err, service.ErrOperationNotRetryable), errors.Is(err, service.ErrOperationSuperseded),
+		errors.Is(err, service.ErrOperationInProgress):
+		utils.Conflict(ctx, err.Error())
+	case errors.Is(err, service.ErrRevisionNotFound):
+		utils.NotFound(ctx, err.Error())
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		utils.NotFound(ctx, "resource not found")
 	case contains(err.Error(), "immutable"), contains(err.Error(), "cannot delete"), contains(err.Error(), "awaiting adoption"), contains(err.Error(), "unsupported Engine"):

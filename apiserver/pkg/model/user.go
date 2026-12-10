@@ -20,6 +20,8 @@ type User struct {
 	Role     Role    `json:"role" gorm:"foreignKey:RoleID"`
 	ModuleID *uint   `json:"-" gorm:"index"`
 	Module   *Module `json:"module,omitempty" gorm:"foreignKey:ModuleID"`
+	// Disabled users cannot sign in, and the tokens they hold stop working.
+	Disabled bool `json:"disabled" gorm:"not null;default:false"`
 }
 
 func (User) TableName() string {
@@ -63,6 +65,7 @@ func (u *User) ToResponse() map[string]interface{} {
 		"username":  u.Username,
 		"email":     u.Email,
 		"nickname":  u.Nickname,
+		"disabled":  u.Disabled,
 		"createdAt": u.CreatedAt,
 		"updatedAt": u.UpdatedAt,
 	}

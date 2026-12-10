@@ -130,11 +130,11 @@ func TestRoleService_CheckPermission_DenyOverrides(t *testing.T) {
 	require.NoError(t, svc.InitRoles())
 
 	// Add a deny rule for admin
-	denyPerm := model.Permission{RoleID: 1, Resource: "cluster", Action: "delete", Effect: model.EffectDeny}
+	denyPerm := model.Permission{RoleID: 1, Resource: "cluster", Action: "write", Effect: model.EffectDeny}
 	require.NoError(t, db.Create(&denyPerm).Error)
 
 	// Deny should override allow (admin has wildcard allow)
-	allowed, err := svc.CheckPermission(context.Background(), 1, "cluster", "delete")
+	allowed, err := svc.CheckPermission(context.Background(), 1, "cluster", "write")
 	require.NoError(t, err)
 	assert.False(t, allowed)
 

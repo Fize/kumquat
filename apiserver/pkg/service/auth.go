@@ -55,6 +55,10 @@ func (s *AuthService) Login(ctx context.Context, username, password string) (str
 		log.WarnContext(ctx, "login failed: incorrect password", "username", username)
 		return "", nil, apperr.New(apperr.CodeInvalidPassword, "invalid username or password")
 	}
+	if user.Disabled {
+		log.WarnContext(ctx, "login failed: user disabled", "username", username)
+		return "", nil, apperr.New(apperr.CodeUserDisabled, "")
+	}
 
 	// Reload with role and module so the login response matches /auth/me.
 	user, err = s.repo.GetByID(ctx, user.ID)
@@ -95,7 +99,8 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID string, oldPass
 	return nil
 }
 
-// GetUserByPublicID loads a user (with role and module) by public ID.
+// GetUserByPublicID loads the signed-in user (with role and module) by
+// public ID. A disabled user is refused like a missing one.
 func (s *AuthService) GetUserByPublicID(ctx context.Context, userID string) (*model.User, error) {
 	user, err := s.repo.GetByPublicID(ctx, userID)
 	if err != nil {
@@ -103,6 +108,9 @@ func (s *AuthService) GetUserByPublicID(ctx context.Context, userID string) (*mo
 			return nil, apperr.New(apperr.CodeUserNotFound, "")
 		}
 		return nil, apperr.WrapCode(apperr.CodeInternal, err)
+	}
+	if user.Disabled {
+		return nil, apperr.New(apperr.CodeUserDisabled, "")
 	}
 	return user, nil
 }

@@ -60,7 +60,7 @@ func (h *AuthController) Me(c *gin.Context) {
 	user, err := h.authService.GetUserByPublicID(c.Request.Context(), userID)
 	if err != nil {
 		log.WarnContext(c.Request.Context(), "get current user failed", "user_id", userID, "err", err)
-		utils.NotFound(c, "user not found")
+		utils.ErrorFromErr(c, err)
 		return
 	}
 	response, err := h.authService.UserResponse(c.Request.Context(), user)

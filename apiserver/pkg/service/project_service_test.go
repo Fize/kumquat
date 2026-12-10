@@ -97,29 +97,33 @@ func TestProjectService_Delete_Success(t *testing.T) {
 	assertAppErrCode(t, err, 1301)
 }
 
-func TestProjectService_ListByModule(t *testing.T) {
+func TestProjectService_ListScopedCoversSubModules(t *testing.T) {
 	db := setupTestDB(t)
-	mod1 := createTestModule(t, db, "mod-1", nil, 0)
-	mod2 := createTestModule(t, db, "mod-2", nil, 1)
-	createTestProjectDirect(t, db, "proj-1", mod1.ID)
-	createTestProjectDirect(t, db, "proj-2", mod1.ID)
-	createTestProjectDirect(t, db, "proj-3", mod2.ID)
+	root := createTestModule(t, db, "root", nil, 0)
+	child := createTestModule(t, db, "child", &root.ID, 0)
+	leaf := createTestModule(t, db, "leaf", &child.ID, 0)
+	other := createTestModule(t, db, "other", nil, 1)
+	createTestProjectDirect(t, db, "root-proj", root.ID)
+	createTestProjectDirect(t, db, "leaf-proj", leaf.ID)
+	createTestProjectDirect(t, db, "other-proj", other.ID)
 
 	svc := newProjectServiceFromDB(db)
-	projects, total, err := svc.ListByModule(context.Background(), mod1.ID, 1, 10)
-	require.NoError(t, err)
-	assert.Equal(t, int64(2), total)
-	assert.Len(t, projects, 2)
-}
+	names := func(moduleID string) []string {
+		projects, total, err := svc.ListScoped(context.Background(), moduleID, 1, 10)
+		require.NoError(t, err)
+		out := make([]string, 0, len(projects))
+		for _, p := range projects {
+			out = append(out, p.Name)
+		}
+		assert.Equal(t, int64(len(out)), total)
+		return out
+	}
+	assert.ElementsMatch(t, []string{"root-proj", "leaf-proj"}, names(root.PublicID))
+	assert.ElementsMatch(t, []string{"leaf-proj"}, names(child.PublicID))
+	assert.ElementsMatch(t, []string{"other-proj"}, names(other.PublicID))
 
-func TestProjectService_ListByModule_Empty(t *testing.T) {
-	db := setupTestDB(t)
-	svc := newProjectServiceFromDB(db)
-
-	projects, total, err := svc.ListByModule(context.Background(), 999, 1, 10)
-	require.NoError(t, err)
-	assert.Empty(t, projects)
-	assert.Equal(t, int64(0), total)
+	_, _, err := svc.ListScoped(context.Background(), "module_missing", 1, 10)
+	assertAppErrCode(t, err, apperr.CodeModuleNotFound)
 }
 
 func TestProjectService_UpdateRejectsModuleTransfer(t *testing.T) {

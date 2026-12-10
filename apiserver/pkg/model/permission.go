@@ -16,10 +16,9 @@ const (
 )
 
 const (
-	ActionRead   = "read"
-	ActionWrite  = "write"
-	ActionDelete = "delete"
-	ActionAll    = "*"
+	ActionRead  = "read"
+	ActionWrite = "write" // also authorizes deletes
+	ActionAll   = "*"
 )
 
 type Permission struct {
