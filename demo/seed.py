@@ -48,6 +48,23 @@ WORKLOADS = [
 ]
 IMAGE = "nginx:1.27-alpine"
 
+# Configuration shown on one application: an env config, a file config that
+# replaces one file of the image, a literal variable and a pod field.
+CONFIGURED = {
+    "order-api": {
+        "env": [
+            {"name": "SERVICE_MODE", "value": "production"},
+            {"name": "POD_IP", "valueFrom": {"pod": "ip"}},
+        ],
+        "configs": [
+            {"name": "runtime", "type": "env", "data": {"LOG_LEVEL": "info", "ORDER_TIMEOUT_SECONDS": "30"}},
+            {"name": "nginx", "type": "file", "path": "/etc/nginx/conf.d", "data": {
+                "default.conf": "server {\n  listen 80;\n  location / { return 200 'order-api'; }\n}\n",
+            }},
+        ],
+    },
+}
+
 token = ""
 
 
@@ -128,21 +145,28 @@ def ensure_workloads(projects):
             workspaces[ws] = {"id": done["resourceId"]}
             print(f"[seed] workspace {ws} in project {project}")
         if app not in applications:
+            extra = CONFIGURED.get(app, {})
+            container = {
+                "name": "app",
+                "image": IMAGE,
+                "resources": {"requests": {"cpu": "50m", "memory": "32Mi"}, "limits": {"cpu": "200m", "memory": "64Mi"}},
+            }
+            if extra.get("env"):
+                container["env"] = extra["env"]
+            desired = {
+                "workload": {"apiVersion": "apps/v1", "kind": "Deployment"},
+                "replicas": replicas,
+                "template": {
+                    "labels": {"app": app, "team": ws.split("-")[0]},
+                    "containers": [container],
+                },
+            }
+            if extra.get("configs"):
+                desired["configs"] = extra["configs"]
             op = call("POST", "/applications", {
                 "name": app,
                 "workspaceId": workspaces[ws]["id"],
-                "desired": {"application": {
-                    "workload": {"apiVersion": "apps/v1", "kind": "Deployment"},
-                    "replicas": replicas,
-                    "template": {
-                        "labels": {"app": app, "team": ws.split("-")[0]},
-                        "containers": [{
-                            "name": "app",
-                            "image": IMAGE,
-                            "resources": {"requests": {"cpu": "50m", "memory": "32Mi"}, "limits": {"cpu": "200m", "memory": "64Mi"}},
-                        }],
-                    },
-                }},
+                "desired": {"application": desired},
             }, {"Idempotency-Key": f"demo-seed-application-{app}"})
             wait_operation(op)
             print(f"[seed] application {app} in workspace {ws}")
