@@ -11,10 +11,14 @@ import (
 func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenAPIDefinition {
 	return map[string]common.OpenAPIDefinition{
 		// Our custom types from cluster.kumquat.io
-		"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1.Cluster":       stubClusterDef(ref),
-		"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1.ClusterList":   stubClusterListDef(ref),
-		"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1.ClusterSpec":   stubObjectDef(),
-		"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1.ClusterStatus": stubObjectDef(),
+		"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1.Cluster":          stubClusterDef(ref),
+		"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1.ClusterList":      stubClusterListDef(ref),
+		"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1.ClusterSpec":      stubObjectDef(),
+		"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1.ClusterStatus":    stubObjectDef(),
+		"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1.ClusterPod":       stubClusterDef(ref),
+		"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1.ClusterPodList":   stubClusterListDef(ref),
+		"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1.ClusterPodLog":    stubClusterDef(ref),
+		"github.com/fize/kumquat/engine/pkg/apis/cluster/v1alpha1.ClusterPodEvents": stubClusterDef(ref),
 
 		// Core Kubernetes types that might be referenced
 		"k8s.io/apimachinery/pkg/apis/meta/v1.ObjectMeta": stubObjectDef(),

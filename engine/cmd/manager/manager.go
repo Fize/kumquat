@@ -213,6 +213,8 @@ func main() {
 			Port:         tunnelPort,
 			TunnelServer: tunnelServer,
 			Scheme:       mgr.GetScheme(),
+			Pods:         clientManager,
+			Inspect:      clientManager,
 		}); err != nil {
 			setupLog.Error(err, "unable to add tunnel server to manager")
 			os.Exit(1)

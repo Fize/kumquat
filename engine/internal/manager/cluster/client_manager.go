@@ -14,7 +14,6 @@ import (
 	"github.com/rancher/remotedialer"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -116,9 +115,9 @@ func (m *ClientManager) GetCluster(ctx context.Context, clusterName string) (clu
 	c, err = cluster.New(cfg, func(o *cluster.Options) {
 		o.Scheme = scheme.Scheme
 		o.NewClient = m.ClientCreator
-		// Member-cluster caches hold every pod of the cluster for status;
-		// managedFields are the largest part of most objects and unused.
-		o.Cache.DefaultTransform = cache.TransformStripManagedFields()
+		// Member-cluster caches hold every pod of the cluster for status
+		// and queries; slimCached drops what Engine never reads.
+		o.Cache.DefaultTransform = slimCached
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create cluster accessor for %s: %w", clusterName, err)

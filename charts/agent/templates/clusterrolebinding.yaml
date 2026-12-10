@@ -6,6 +6,10 @@ rules:
 - apiGroups: [""]
   resources: ["nodes", "pods"]
   verbs: ["get", "list", "watch"]
+# Engine reads container logs through the agent for the console.
+- apiGroups: [""]
+  resources: ["pods/log"]
+  verbs: ["get"]
 - apiGroups: ["storage.kumquat.io"]
   resources: ["managedclusters"]
   resourceNames: [{{ .Values.clustername | quote }}]

@@ -3,6 +3,8 @@
 package v1alpha1
 
 import (
+	"fmt"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -28,7 +30,20 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(GroupVersion,
 		&Cluster{},
 		&ClusterList{},
+		&ClusterPod{},
+		&ClusterPodList{},
+		&ClusterPodLog{},
+		&ClusterPodEvents{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
-	return nil
+	// The API server checks field selectors against this list before the
+	// storage sees them; only metadata.name and metadata.namespace pass
+	// without it.
+	return scheme.AddFieldLabelConversionFunc(GroupVersion.WithKind("ClusterPod"), func(label, value string) (string, string, error) {
+		switch label {
+		case ClusterPodFieldCluster, ClusterPodFieldNamespace, ClusterPodFieldName, ClusterPodFieldNode, ClusterPodFieldPhase:
+			return label, value, nil
+		}
+		return "", "", fmt.Errorf("field label %q is not supported for ClusterPod", label)
+	})
 }

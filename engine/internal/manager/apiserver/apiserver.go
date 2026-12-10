@@ -14,6 +14,7 @@ import (
 
 	"github.com/fize/kumquat/engine/internal/manager/apiserver/handler"
 	clusterregistry "github.com/fize/kumquat/engine/internal/manager/apiserver/registry/cluster"
+	"github.com/fize/kumquat/engine/internal/manager/apiserver/registry/clusterpod"
 	"github.com/rancher/remotedialer"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -33,6 +34,10 @@ type APIServer struct {
 	TunnelServer *remotedialer.Server
 	Port         int
 	Scheme       *runtime.Scheme
+	// Pods serves the clusterpods queries from Engine's member-cluster caches.
+	Pods clusterpod.PodSource
+	// Inspect reads pod logs and events straight from member clusters.
+	Inspect clusterpod.PodInspector
 }
 
 type APIServerOptions struct {
@@ -124,6 +129,13 @@ func (s *APIServer) installAPIResources(server *genericapiserver.GenericAPIServe
 	v1alpha1storage := map[string]rest.Storage{}
 	v1alpha1storage["clusters"] = clusterregistry.NewREST(s.Client)
 	v1alpha1storage["clusters/proxy"] = clusterregistry.NewProxyREST(s.Client, s.TunnelServer)
+	if s.Pods != nil {
+		v1alpha1storage["clusterpods"] = clusterpod.NewREST(s.Client, s.Pods)
+	}
+	if s.Inspect != nil {
+		v1alpha1storage["clusterpodlogs"] = clusterpod.NewLogREST(s.Client, s.Inspect)
+		v1alpha1storage["clusterpodevents"] = clusterpod.NewEventsREST(s.Client, s.Inspect)
+	}
 
 	apiGroupInfo := genericapiserver.NewDefaultAPIGroupInfo(clusterv1alpha1.GroupVersion.Group, scheme, metav1.ParameterCodec, codecs)
 	apiGroupInfo.VersionedResourcesStorageMap[clusterv1alpha1.GroupVersion.Version] = v1alpha1storage

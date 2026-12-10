@@ -233,6 +233,13 @@ rules:
   - patch
   - update
   - watch
+# Container logs for the console, read on the local hub with this account.
+- apiGroups:
+  - ""
+  resources:
+  - pods/log
+  verbs:
+  - get
 - apiGroups:
   - ""
   resources:

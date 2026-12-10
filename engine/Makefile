@@ -97,6 +97,10 @@ CONTROLLER_GEN ?= $(if $(wildcard ./bin/controller-gen),./bin/controller-gen,con
 generate: ## Generate CRDs and deepcopy code using controller-gen
 	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./pkg/apis/..."
 	$(CONTROLLER_GEN) crd paths="./pkg/apis/apps/...;./pkg/apis/storage/...;./pkg/apis/cluster/..." output:crd:artifacts:config=config/crd/bases
+	# ClusterPod, ClusterPodLog and ClusterPodEvents are served by the
+	# aggregated API from member clusters; they are never stored, so they
+	# have no CRD.
+	rm -f config/crd/bases/cluster.kumquat.io_clusterpods.yaml config/crd/bases/cluster.kumquat.io_clusterpodlogs.yaml config/crd/bases/cluster.kumquat.io_clusterpodevents.yaml
 	python3 hack/rollout-crd-postprocess.py
 
 ##@ Install controller-gen

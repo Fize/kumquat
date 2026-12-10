@@ -101,11 +101,31 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		mode = clusterv1alpha1.ClusterConnectionModeHub
 	}
 
+	var result ctrl.Result
+	var err error
 	if mode == clusterv1alpha1.ClusterConnectionModeHub {
-		return r.reconcileHub(ctx, &cluster, original)
+		result, err = r.reconcileHub(ctx, &cluster, original)
+	} else {
+		r.stopHubHeartbeat(cluster.Name)
+		result, err = r.reconcileEdge(ctx, &cluster, original)
 	}
-	r.stopHubHeartbeat(cluster.Name)
-	return r.reconcileEdge(ctx, &cluster, original)
+	if err == nil {
+		r.warmCache(ctx, &cluster)
+	}
+	return result, err
+}
+
+// warmCache starts loading the pods of a ready, adopted cluster, so pod
+// queries find them cached instead of waiting for the first full list.
+func (r *ClusterReconciler) warmCache(ctx context.Context, cluster *clusterv1alpha1.ManagedCluster) {
+	if r.ClientManager == nil || !cluster.IsAdopted() || cluster.Status.State != clusterv1alpha1.ClusterReady {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := r.ClientManager.Warm(ctx, cluster.Name); err != nil {
+		ctrl.LoggerFrom(ctx).V(1).Info("Cannot warm the cluster cache yet", "cluster", cluster.Name, "error", err.Error())
+	}
 }
 
 func (r *ClusterReconciler) reconcileHub(ctx context.Context, cluster, original *clusterv1alpha1.ManagedCluster) (ctrl.Result, error) {
