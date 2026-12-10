@@ -103,6 +103,32 @@ func (s *ResourceGateway) Pods(ctx context.Context, kind, id string, q PodQuery)
 		}
 	}
 
+	return s.podPage(ctx, fields, matching, q)
+}
+
+// FleetPods lists one page of pods across every member cluster. Clusters sit
+// outside the module tree, so the cluster read permission alone gates it.
+func (s *ResourceGateway) FleetPods(ctx context.Context, q PodQuery) (*dto.PodPage, error) {
+	if err := q.validate(model.ResourceCluster); err != nil {
+		return nil, err
+	}
+	fields := client.MatchingFields{}
+	for field, value := range map[string]string{
+		clusterv1alpha1.ClusterPodFieldCluster:   q.Cluster,
+		clusterv1alpha1.ClusterPodFieldNamespace: q.Namespace,
+		clusterv1alpha1.ClusterPodFieldNode:      q.Node,
+		clusterv1alpha1.ClusterPodFieldPhase:     q.Phase,
+		clusterv1alpha1.ClusterPodFieldName:      q.Name,
+	} {
+		if value != "" {
+			fields[field] = value
+		}
+	}
+	return s.podPage(ctx, fields, client.MatchingLabels{}, q)
+}
+
+func (s *ResourceGateway) podPage(ctx context.Context, fields client.MatchingFields, matching client.MatchingLabels, q PodQuery) (*dto.PodPage, error) {
+	page := &dto.PodPage{Page: q.Page, Size: q.Size, List: []dto.Pod{}, Sources: []dto.PodSource{}}
 	offset := (q.Page - 1) * q.Size
 	list, err := s.listPods(ctx, fields, matching, offset, q.Size)
 	if err != nil {

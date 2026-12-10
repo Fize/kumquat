@@ -54,6 +54,8 @@ func (c *ResourceGatewayController) Register(api *gin.RouterGroup, auth gin.Hand
 	clusters.GET("/:id/pods", authorize(model.ResourceCluster, model.ActionRead), c.pods(model.ResourceCluster))
 	clusters.GET("/:id/pods/:pod/log", authorize(model.ResourceCluster, model.ActionRead), c.podLog(model.ResourceCluster))
 	clusters.GET("/:id/pods/:pod/events", authorize(model.ResourceCluster, model.ActionRead), c.podEvents(model.ResourceCluster))
+	// Pods across every cluster, for finding what a node or namespace runs.
+	api.GET("/pods", auth, c.Principal(), authorize(model.ResourceCluster, model.ActionRead), c.fleetPods)
 	operations := api.Group("/operations", auth, c.Principal())
 	operations.GET("", c.listOperations)
 	operations.GET("/:id", c.operation)
@@ -104,25 +106,39 @@ func (c *ResourceGatewayController) revisions(kind string) gin.HandlerFunc {
 	}
 }
 
+func podQuery(ctx *gin.Context) service.PodQuery {
+	page, size := utils.GetPageSize(ctx)
+	return service.PodQuery{
+		Cluster:   ctx.Query("cluster"),
+		Namespace: ctx.Query("namespace"),
+		Node:      ctx.Query("node"),
+		Phase:     ctx.Query("phase"),
+		Name:      ctx.Query("name"),
+		Page:      page,
+		Size:      size,
+	}
+}
+
 // pods lists the pods of an application, workspace or cluster.
 func (c *ResourceGatewayController) pods(kind string) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
-		page, size := utils.GetPageSize(ctx)
-		out, err := c.svc.Pods(ctx.Request.Context(), kind, ctx.Param("id"), service.PodQuery{
-			Cluster:   ctx.Query("cluster"),
-			Namespace: ctx.Query("namespace"),
-			Node:      ctx.Query("node"),
-			Phase:     ctx.Query("phase"),
-			Name:      ctx.Query("name"),
-			Page:      page,
-			Size:      size,
-		})
+		out, err := c.svc.Pods(ctx.Request.Context(), kind, ctx.Param("id"), podQuery(ctx))
 		if err != nil {
 			c.writeError(ctx, err)
 			return
 		}
 		utils.Success(ctx, out)
 	}
+}
+
+// fleetPods lists pods across every cluster.
+func (c *ResourceGatewayController) fleetPods(ctx *gin.Context) {
+	out, err := c.svc.FleetPods(ctx.Request.Context(), podQuery(ctx))
+	if err != nil {
+		c.writeError(ctx, err)
+		return
+	}
+	utils.Success(ctx, out)
 }
 
 func podRef(ctx *gin.Context) service.PodRef {

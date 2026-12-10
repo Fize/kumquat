@@ -381,6 +381,12 @@ paths:
       operationId: updateClusterAddons
       requestBody: {$ref: '#/components/requestBodies/ClusterAddonsUpdate'}
       responses: {'200': {$ref: '#/components/responses/Message'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}
+  /pods:
+    get:
+      operationId: listFleetPods
+      description: 'Pods across every member cluster, for finding what runs on a node or in a namespace. Requires the cluster read permission. Same ordering, filters and sources as the pods of a cluster; read a pod''s log and events through the cluster it runs on. 503 when Engine cannot answer.'
+      parameters: [{$ref: '#/components/parameters/Page'}, {$ref: '#/components/parameters/Size'}, {$ref: '#/components/parameters/PodCluster'}, {$ref: '#/components/parameters/PodNamespace'}, {$ref: '#/components/parameters/PodNode'}, {$ref: '#/components/parameters/PodPhase'}, {$ref: '#/components/parameters/PodName'}]
+      responses: {'200': {$ref: '#/components/responses/PodPage'}, '400': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
   /operations:
     get:
       operationId: listOperations

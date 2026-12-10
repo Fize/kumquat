@@ -153,6 +153,32 @@ func TestWorkspaceAndClusterPodsFilters(t *testing.T) {
 	}
 }
 
+func TestFleetPodsSpanClusters(t *testing.T) {
+	engine := &fakeEngine{items: []clusterv1alpha1.ClusterPod{clusterPod("east", "web-1"), clusterPod("west", "web-2")}}
+	f := newActionFixture(t, engine.funcs())
+
+	page, err := f.gateway.FleetPods(f.ctx, PodQuery{Page: 1, Size: 20})
+	requireNoError(t, err)
+	if got := sortedFields(engine.last); got != "" {
+		t.Errorf("unfiltered fleet field selector = %q", got)
+	}
+	if engine.last.LabelSelector != nil {
+		t.Errorf("fleet pods are not filtered by label: %v", engine.last.LabelSelector)
+	}
+	if page.Total != 2 || len(page.List) != 2 || page.List[1].Cluster != "west" {
+		t.Fatalf("page = %+v", page)
+	}
+
+	_, err = f.gateway.FleetPods(f.ctx, PodQuery{Cluster: "east", Namespace: "kube-system", Node: "n1", Phase: "Failed", Name: "coredns-1", Page: 1, Size: 20})
+	requireNoError(t, err)
+	if got := sortedFields(engine.last); got != "cluster=east,metadata.name=coredns-1,metadata.namespace=kube-system,spec.nodeName=n1,status.phase=Failed" {
+		t.Errorf("fleet field selector = %q", got)
+	}
+	if _, err := f.gateway.FleetPods(f.ctx, PodQuery{Node: "Bad_Node", Page: 1, Size: 20}); err == nil || errors.Is(err, ErrPodsUnavailable) {
+		t.Errorf("err = %v, want a validation error", err)
+	}
+}
+
 func TestPodsRejectBadFiltersAndReportEngineErrors(t *testing.T) {
 	engine := &fakeEngine{}
 	f := newActionFixture(t, engine.funcs())
