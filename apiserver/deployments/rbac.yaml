@@ -59,6 +59,15 @@ rules:
   - apiGroups: ["cluster.kumquat.io"]
     resources: ["clusters"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]
+  # Pods of member clusters, served from Engine's cache (read-only).
+  - apiGroups: ["cluster.kumquat.io"]
+    resources: ["clusterpods"]
+    verbs: ["list"]
+  # Container logs and events of member-cluster pods, read through Engine;
+  # the API checks that the pod belongs to a resource the user may read.
+  - apiGroups: ["cluster.kumquat.io"]
+    resources: ["clusterpodlogs", "clusterpodevents"]
+    verbs: ["create"]
   # Engine cluster records. Agent and Engine-declared clusters are discovered
   # and adopted (controlled metadata only); clusters registered through the
   # API are created and deleted here. Credential annotations are never copied

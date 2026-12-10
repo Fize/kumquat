@@ -177,6 +177,27 @@ paths:
       description: Desired-state history, newest first. Every change (create, update, action, rollback) is one revision.
       parameters: [{$ref: '#/components/parameters/Page'}, {$ref: '#/components/parameters/Size'}]
       responses: {'200': {$ref: '#/components/responses/WorkspaceRevisionList'}, '404': {$ref: '#/components/responses/Error'}}
+  /workspaces/{id}/pods:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    get:
+      operationId: listWorkspacePods
+      description: 'Pods in the workspace namespace on every cluster. Read from Engine''s cache of the member clusters, ordered by cluster, namespace and name. sources tells, per cluster, whether its pods are included (synced) and whether they are the last ones seen before the cluster went offline (stale). 503 when Engine cannot answer.'
+      parameters: [{$ref: '#/components/parameters/Page'}, {$ref: '#/components/parameters/Size'}, {$ref: '#/components/parameters/PodCluster'}, {$ref: '#/components/parameters/PodNode'}, {$ref: '#/components/parameters/PodPhase'}, {$ref: '#/components/parameters/PodName'}]
+      responses: {'200': {$ref: '#/components/responses/PodPage'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+  /workspaces/{id}/pods/{pod}/log:
+    parameters: [{$ref: '#/components/parameters/PublicID'}, {$ref: '#/components/parameters/PodPath'}]
+    get:
+      operationId: getWorkspacePodLog
+      description: 'The tail of a container log, read from the member cluster through Engine and never cached. cluster is required; container defaults to the first container. previous reads the instance that last terminated, the one that crashed. 404 when the pod is not among the workspace''s pods; 400 when the container has no such log yet; 503 when Engine or the member cluster cannot answer.'
+      parameters: [{$ref: '#/components/parameters/PodClusterRequired'}, {$ref: '#/components/parameters/PodContainer'}, {$ref: '#/components/parameters/PodPrevious'}, {$ref: '#/components/parameters/PodTailLines'}]
+      responses: {'200': {$ref: '#/components/responses/PodLog'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+  /workspaces/{id}/pods/{pod}/events:
+    parameters: [{$ref: '#/components/parameters/PublicID'}, {$ref: '#/components/parameters/PodPath'}]
+    get:
+      operationId: listWorkspacePodEvents
+      description: 'Events of a pod, newest first, read from the member cluster through Engine. cluster is required; 404 when the pod is not among the workspace''s pods; 503 when Engine or the member cluster cannot answer.'
+      parameters: [{$ref: '#/components/parameters/PodClusterRequired'}]
+      responses: {'200': {$ref: '#/components/responses/PodEventList'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
   /workspaces/{id}/rollback:
     parameters: [{$ref: '#/components/parameters/PublicID'}]
     post:
@@ -226,6 +247,27 @@ paths:
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody: {$ref: '#/components/requestBodies/Rollback'}
       responses: {'202': {$ref: '#/components/responses/Accepted'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /applications/{id}/pods:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    get:
+      operationId: listApplicationPods
+      description: 'Pods of the application on every cluster it runs on. Read from Engine''s cache of the member clusters, ordered by cluster, namespace and name. sources tells, per cluster, whether its pods are included (synced) and whether they are the last ones seen before the cluster went offline (stale). 503 when Engine cannot answer.'
+      parameters: [{$ref: '#/components/parameters/Page'}, {$ref: '#/components/parameters/Size'}, {$ref: '#/components/parameters/PodCluster'}, {$ref: '#/components/parameters/PodNode'}, {$ref: '#/components/parameters/PodPhase'}, {$ref: '#/components/parameters/PodName'}]
+      responses: {'200': {$ref: '#/components/responses/PodPage'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+  /applications/{id}/pods/{pod}/log:
+    parameters: [{$ref: '#/components/parameters/PublicID'}, {$ref: '#/components/parameters/PodPath'}]
+    get:
+      operationId: getApplicationPodLog
+      description: 'The tail of a container log, read from the member cluster through Engine and never cached. cluster is required; container defaults to the first container. previous reads the instance that last terminated, the one that crashed. 404 when the pod is not among the application''s pods; 400 when the container has no such log yet; 503 when Engine or the member cluster cannot answer.'
+      parameters: [{$ref: '#/components/parameters/PodClusterRequired'}, {$ref: '#/components/parameters/PodContainer'}, {$ref: '#/components/parameters/PodPrevious'}, {$ref: '#/components/parameters/PodTailLines'}]
+      responses: {'200': {$ref: '#/components/responses/PodLog'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+  /applications/{id}/pods/{pod}/events:
+    parameters: [{$ref: '#/components/parameters/PublicID'}, {$ref: '#/components/parameters/PodPath'}]
+    get:
+      operationId: listApplicationPodEvents
+      description: 'Events of a pod, newest first, read from the member cluster through Engine. cluster is required; 404 when the pod is not among the application''s pods; 503 when Engine or the member cluster cannot answer.'
+      parameters: [{$ref: '#/components/parameters/PodClusterRequired'}]
+      responses: {'200': {$ref: '#/components/responses/PodEventList'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
   /applications/{id}/scale:
     parameters: [{$ref: '#/components/parameters/PublicID'}]
     post:
@@ -309,6 +351,27 @@ paths:
       description: Adopts an Edge cluster its agent registered (state discovered). Engine then takes its heartbeats and schedules onto it. 409 for any other cluster; Hub clusters are managed from creation.
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       responses: {'202': {$ref: '#/components/responses/Accepted'}, '404': {$ref: '#/components/responses/Error'}, '409': {$ref: '#/components/responses/Error'}}
+  /clusters/{id}/pods:
+    parameters: [{$ref: '#/components/parameters/PublicID'}]
+    get:
+      operationId: listClusterPods
+      description: 'Pods of the cluster, in every namespace or in one. Read from Engine''s cache of the member clusters, ordered by cluster, namespace and name. sources tells, per cluster, whether its pods are included (synced) and whether they are the last ones seen before the cluster went offline (stale). 503 when Engine cannot answer.'
+      parameters: [{$ref: '#/components/parameters/Page'}, {$ref: '#/components/parameters/Size'}, {$ref: '#/components/parameters/PodCluster'}, {$ref: '#/components/parameters/PodNamespace'}, {$ref: '#/components/parameters/PodNode'}, {$ref: '#/components/parameters/PodPhase'}, {$ref: '#/components/parameters/PodName'}]
+      responses: {'200': {$ref: '#/components/responses/PodPage'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+  /clusters/{id}/pods/{pod}/log:
+    parameters: [{$ref: '#/components/parameters/PublicID'}, {$ref: '#/components/parameters/PodPath'}]
+    get:
+      operationId: getClusterPodLog
+      description: 'The tail of a container log, read from the member cluster through Engine and never cached. cluster is required; namespace is required. container defaults to the first container. previous reads the instance that last terminated, the one that crashed. 404 when the pod is not among the cluster''s pods; 400 when the container has no such log yet; 503 when Engine or the member cluster cannot answer.'
+      parameters: [{$ref: '#/components/parameters/PodClusterRequired'}, {$ref: '#/components/parameters/PodNamespace'}, {$ref: '#/components/parameters/PodContainer'}, {$ref: '#/components/parameters/PodPrevious'}, {$ref: '#/components/parameters/PodTailLines'}]
+      responses: {'200': {$ref: '#/components/responses/PodLog'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
+  /clusters/{id}/pods/{pod}/events:
+    parameters: [{$ref: '#/components/parameters/PublicID'}, {$ref: '#/components/parameters/PodPath'}]
+    get:
+      operationId: listClusterPodEvents
+      description: 'Events of a pod, newest first, read from the member cluster through Engine. cluster is required; namespace is required. 404 when the pod is not among the cluster''s pods; 503 when Engine or the member cluster cannot answer.'
+      parameters: [{$ref: '#/components/parameters/PodClusterRequired'}, {$ref: '#/components/parameters/PodNamespace'}]
+      responses: {'200': {$ref: '#/components/responses/PodEventList'}, '400': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}, '503': {$ref: '#/components/responses/Error'}}
   /clusters/{id}/addons:
     parameters: [{$ref: '#/components/parameters/PublicID'}]
     get:
@@ -327,6 +390,7 @@ paths:
         - {name: state, in: query, required: false, schema: {$ref: '#/components/schemas/OperationState'}}
         - {name: kind, in: query, required: false, schema: {type: string, enum: [workspace, application, cluster]}}
         - {name: action, in: query, required: false, schema: {$ref: '#/components/schemas/OperationAction'}}
+        - {name: actor, in: query, required: false, description: 'me keeps the operations the caller submitted.', schema: {type: string, enum: [me]}}
         - {$ref: '#/components/parameters/Page'}
         - {$ref: '#/components/parameters/Size'}
       responses: {'200': {$ref: '#/components/responses/OperationList'}, '403': {$ref: '#/components/responses/Error'}}
@@ -351,6 +415,16 @@ components:
     IdempotencyKey: {name: Idempotency-Key, in: header, required: false, schema: {type: string, minLength: 1, maxLength: 128}}
     Page: {name: page, in: query, required: false, schema: {type: integer, minimum: 1, default: 1}}
     Size: {name: size, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+    PodCluster: {name: cluster, in: query, required: false, description: Only pods of this cluster., schema: {type: string}}
+    PodNamespace: {name: namespace, in: query, required: false, description: Only pods of this namespace., schema: {type: string}}
+    PodNode: {name: node, in: query, required: false, description: Only pods on this node., schema: {type: string}}
+    PodPhase: {name: phase, in: query, required: false, schema: {type: string, enum: [Pending, Running, Succeeded, Failed, Unknown]}}
+    PodName: {name: name, in: query, required: false, description: Only the pod of this exact name., schema: {type: string}}
+    PodPath: {name: pod, in: path, required: true, description: Pod name., schema: {type: string}}
+    PodClusterRequired: {name: cluster, in: query, required: true, description: Member cluster the pod runs in., schema: {type: string}}
+    PodContainer: {name: container, in: query, required: false, description: Container name; defaults to the first container., schema: {type: string}}
+    PodPrevious: {name: previous, in: query, required: false, description: Read the log of the instance that last terminated., schema: {type: boolean}}
+    PodTailLines: {name: tailLines, in: query, required: false, description: 'Lines from the end, 1 to 5000; default 500.', schema: {type: integer, minimum: 1, maximum: 5000}}
   requestBodies:
     Login: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/LoginRequest'}}}}
 
@@ -513,6 +587,16 @@ components:
     WorkspaceRevisionListEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {allOf: [{$ref: '#/components/schemas/Pagination'}, {type: object, properties: {list: {type: array, items: {$ref: '#/components/schemas/WorkspaceRevision'}}}}]}}}
     ApplicationRevisionListEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {allOf: [{$ref: '#/components/schemas/Pagination'}, {type: object, properties: {list: {type: array, items: {$ref: '#/components/schemas/ApplicationRevision'}}}}]}}}
     ClusterAddonsEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {$ref: '#/components/schemas/ClusterAddonsData'}}}
+    PodOwner: {type: object, additionalProperties: false, required: [kind, name], description: 'Controller of the pod, such as its ReplicaSet or Job.', properties: {kind: {type: string}, name: {type: string}}}
+    PodContainer: {type: object, additionalProperties: false, required: [name, ready, restarts], properties: {name: {type: string}, image: {type: string}, ready: {type: boolean}, restarts: {type: integer, format: int32}, state: {type: string, enum: [Waiting, Running, Terminated], description: Empty before the kubelet reports the container.}, reason: {type: string, description: 'Why a container waits or terminated: CrashLoopBackOff, ImagePullBackOff, OOMKilled, ...'}}}
+    Pod: {type: object, additionalProperties: false, required: [cluster, namespace, name, phase, ready, readyContainers, restarts, createdAt, deleting, containers], properties: {cluster: {type: string}, namespace: {type: string}, name: {type: string}, node: {type: string}, phase: {type: string, enum: [Pending, Running, Succeeded, Failed, Unknown]}, reason: {type: string, description: 'The pod''s own reason (Evicted, ...) or that of its first container that is not running.'}, message: {type: string}, ready: {type: boolean}, readyContainers: {type: integer}, restarts: {type: integer, format: int32, description: Restarts of all containers.}, podIP: {type: string}, owner: {$ref: '#/components/schemas/PodOwner'}, createdAt: {type: string, format: date-time}, startedAt: {type: string, format: date-time}, deleting: {type: boolean}, containers: {type: array, items: {$ref: '#/components/schemas/PodContainer'}}}}
+    PodSource: {type: object, additionalProperties: false, required: [cluster, synced, stale], properties: {cluster: {type: string}, synced: {type: boolean, description: 'False while Engine is still loading the cluster''s pods or cannot reach it: the page lacks its pods.'}, stale: {type: boolean, description: 'The cluster is not Ready: its pods are the last ones Engine saw.'}, lastHeartbeatAt: {type: string, format: date-time}, message: {type: string}}}
+    PodPage: {type: object, additionalProperties: false, required: [total, page, size, list, sources], properties: {total: {type: integer, format: int64}, page: {type: integer}, size: {type: integer}, list: {type: array, items: {$ref: '#/components/schemas/Pod'}}, sources: {type: array, items: {$ref: '#/components/schemas/PodSource'}}}}
+    PodLog: {type: object, additionalProperties: false, required: [container, previous, content, truncated], properties: {container: {type: string}, previous: {type: boolean}, content: {type: string}, truncated: {type: boolean, description: The log was cut at Engine's size limit (2 MiB).}}}
+    PodLogEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {$ref: '#/components/schemas/PodLog'}}}
+    PodEvent: {type: object, additionalProperties: false, required: [type, count], properties: {type: {type: string, description: Normal or Warning.}, reason: {type: string}, message: {type: string}, count: {type: integer, format: int32}, firstSeenAt: {type: string, format: date-time}, lastSeenAt: {type: string, format: date-time}, source: {type: string, description: 'The component that reported it, such as kubelet.'}}}
+    PodEventListEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {type: array, items: {$ref: '#/components/schemas/PodEvent'}}}}
+    PodPageEnvelope: {type: object, additionalProperties: false, required: [code, message, data], properties: {code: {type: integer, enum: [0]}, message: {type: string}, data: {$ref: '#/components/schemas/PodPage'}}}
   responses:
     Login: {description: Login, content: {application/json: {schema: {$ref: '#/components/schemas/LoginEnvelope'}}}}
     User: {description: User, content: {application/json: {schema: {$ref: '#/components/schemas/UserEnvelope'}}}}
@@ -534,3 +618,6 @@ components:
     Operation: {description: Operation, content: {application/json: {schema: {$ref: '#/components/schemas/OperationEnvelope'}}}}
     Accepted: {description: Accepted operation, content: {application/json: {schema: {$ref: '#/components/schemas/OperationEnvelope'}}}}
     Error: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}}
+    PodLog: {description: Container log, content: {application/json: {schema: {$ref: '#/components/schemas/PodLogEnvelope'}}}}
+    PodEventList: {description: Pod events, content: {application/json: {schema: {$ref: '#/components/schemas/PodEventListEnvelope'}}}}
+    PodPage: {description: Pods, content: {application/json: {schema: {$ref: '#/components/schemas/PodPageEnvelope'}}}}

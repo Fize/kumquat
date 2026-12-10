@@ -32,6 +32,9 @@ func (c *ResourceGatewayController) Register(api *gin.RouterGroup, auth gin.Hand
 		group.POST("/:id/adopt-existing", authorize(resource.permission, model.ActionWrite), c.adoptExisting(resource.kind))
 		group.GET("/:id/revisions", authorize(resource.permission, model.ActionRead), c.revisions(resource.kind))
 		group.POST("/:id/rollback", authorize(resource.permission, model.ActionWrite), c.rollback(resource.kind))
+		group.GET("/:id/pods", authorize(resource.permission, model.ActionRead), c.pods(resource.kind))
+		group.GET("/:id/pods/:pod/log", authorize(resource.permission, model.ActionRead), c.podLog(resource.kind))
+		group.GET("/:id/pods/:pod/events", authorize(resource.permission, model.ActionRead), c.podEvents(resource.kind))
 	}
 	apps := api.Group("/applications", auth, c.Principal(), authorize(model.ResourceApplication, model.ActionWrite))
 	apps.POST("/:id/scale", c.scale)
@@ -48,6 +51,9 @@ func (c *ResourceGatewayController) Register(api *gin.RouterGroup, auth gin.Hand
 	clusters.PUT("/:id", authorize(model.ResourceCluster, model.ActionWrite), c.updateCluster)
 	clusters.DELETE("/:id", authorize(model.ResourceCluster, model.ActionWrite), c.delete(model.ResourceCluster))
 	clusters.POST("/:id/adopt", authorize(model.ResourceCluster, model.ActionWrite), c.adopt)
+	clusters.GET("/:id/pods", authorize(model.ResourceCluster, model.ActionRead), c.pods(model.ResourceCluster))
+	clusters.GET("/:id/pods/:pod/log", authorize(model.ResourceCluster, model.ActionRead), c.podLog(model.ResourceCluster))
+	clusters.GET("/:id/pods/:pod/events", authorize(model.ResourceCluster, model.ActionRead), c.podEvents(model.ResourceCluster))
 	operations := api.Group("/operations", auth, c.Principal())
 	operations.GET("", c.listOperations)
 	operations.GET("/:id", c.operation)
@@ -95,6 +101,62 @@ func (c *ResourceGatewayController) revisions(kind string) gin.HandlerFunc {
 			return
 		}
 		utils.PageSuccess(ctx, total, page, size, items)
+	}
+}
+
+// pods lists the pods of an application, workspace or cluster.
+func (c *ResourceGatewayController) pods(kind string) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		page, size := utils.GetPageSize(ctx)
+		out, err := c.svc.Pods(ctx.Request.Context(), kind, ctx.Param("id"), service.PodQuery{
+			Cluster:   ctx.Query("cluster"),
+			Namespace: ctx.Query("namespace"),
+			Node:      ctx.Query("node"),
+			Phase:     ctx.Query("phase"),
+			Name:      ctx.Query("name"),
+			Page:      page,
+			Size:      size,
+		})
+		if err != nil {
+			c.writeError(ctx, err)
+			return
+		}
+		utils.Success(ctx, out)
+	}
+}
+
+func podRef(ctx *gin.Context) service.PodRef {
+	return service.PodRef{Cluster: ctx.Query("cluster"), Namespace: ctx.Query("namespace"), Name: ctx.Param("pod")}
+}
+
+func (c *ResourceGatewayController) podLog(kind string) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		tail, err := service.ParseTailLines(ctx.Query("tailLines"))
+		if err != nil {
+			utils.BadRequest(ctx, err.Error())
+			return
+		}
+		out, err := c.svc.PodLog(ctx.Request.Context(), kind, ctx.Param("id"), podRef(ctx), service.PodLogQuery{
+			Container: ctx.Query("container"),
+			Previous:  ctx.Query("previous") == "true",
+			TailLines: tail,
+		})
+		if err != nil {
+			c.writeError(ctx, err)
+			return
+		}
+		utils.Success(ctx, out)
+	}
+}
+
+func (c *ResourceGatewayController) podEvents(kind string) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		out, err := c.svc.PodEvents(ctx.Request.Context(), kind, ctx.Param("id"), podRef(ctx))
+		if err != nil {
+			c.writeError(ctx, err)
+			return
+		}
+		utils.Success(ctx, out)
 	}
 }
 
@@ -285,7 +347,11 @@ func (c *ResourceGatewayController) operation(ctx *gin.Context) {
 }
 func (c *ResourceGatewayController) listOperations(ctx *gin.Context) {
 	page, size := utils.GetPageSize(ctx)
-	filter := service.OperationFilter{ResourceID: ctx.Query("resourceId"), State: ctx.Query("state"), Kind: ctx.Query("kind"), Action: ctx.Query("action")}
+	if actor := ctx.Query("actor"); actor != "" && actor != "me" {
+		utils.BadRequest(ctx, "actor must be me")
+		return
+	}
+	filter := service.OperationFilter{ResourceID: ctx.Query("resourceId"), State: ctx.Query("state"), Kind: ctx.Query("kind"), Action: ctx.Query("action"), Mine: ctx.Query("actor") == "me"}
 	ops, total, err := c.svc.ListOperations(ctx.Request.Context(), filter, page, size)
 	if err != nil {
 		c.writeError(ctx, err)
@@ -309,7 +375,9 @@ func (c *ResourceGatewayController) writeError(ctx *gin.Context, err error) {
 		errors.Is(err, service.ErrRevisionIsCurrent), errors.Is(err, service.ErrOperationNotRetryable), errors.Is(err, service.ErrOperationSuperseded),
 		errors.Is(err, service.ErrOperationInProgress):
 		utils.Conflict(ctx, err.Error())
-	case errors.Is(err, service.ErrRevisionNotFound):
+	case errors.Is(err, service.ErrPodsUnavailable):
+		utils.Error(ctx, http.StatusServiceUnavailable, http.StatusServiceUnavailable, err.Error())
+	case errors.Is(err, service.ErrRevisionNotFound), errors.Is(err, service.ErrPodNotFound):
 		utils.NotFound(ctx, err.Error())
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		utils.NotFound(ctx, "resource not found")

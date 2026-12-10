@@ -44,6 +44,8 @@ type OperationFilter struct {
 	State      string
 	Kind       string
 	Action     string
+	// Mine keeps the operations the caller submitted.
+	Mine bool
 }
 
 func addOperationEvent(tx *gorm.DB, operationID, kind, message string) error {
@@ -116,6 +118,9 @@ func (s *ResourceGateway) ListOperations(ctx context.Context, filter OperationFi
 	}
 	if filter.Action != "" {
 		query = query.Where("action = ?", filter.Action)
+	}
+	if filter.Mine {
+		query = query.Where("actor_id = ?", principalFrom(ctx).UserID)
 	}
 	if filter.Kind != "" {
 		kinds := s.db.Session(&gorm.Session{NewDB: true}).Model(&model.ResourceRecord{}).Select("id").Where("kind = ?", filter.Kind)

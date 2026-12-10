@@ -45,6 +45,7 @@ func TestResourceDTOsMatchSchemas(t *testing.T) {
 		"ClusterObserved": dto.ClusterObserved{}, "NodeCount": dto.NodeCount{}, "ClusterResourceUsage": dto.ClusterResourceUsage{},
 		"ResourceStatus": dto.ResourceStatus{}, "ClusterDesired": dto.ClusterDesired{}, "Taint": dto.Taint{},
 		"Operation": service.OperationView{}, "OperationEvent": model.OperationEvent{}, "PermissionInput": service.PermissionInput{},
+		"Pod": dto.Pod{}, "PodOwner": dto.PodOwner{}, "PodContainer": dto.PodContainer{}, "PodSource": dto.PodSource{}, "PodPage": dto.PodPage{}, "PodLog": dto.PodLog{}, "PodEvent": dto.PodEvent{},
 	}
 	for name, value := range pairs {
 		t.Run(name, func(t *testing.T) {
