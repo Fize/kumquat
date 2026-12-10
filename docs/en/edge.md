@@ -82,7 +82,7 @@ When it releases the cluster, the manager deletes the bootstrap token Secret `ku
 
 #### Agent RBAC (Least Privilege)
 
-The agent uses least privilege RBAC, having only permissions for workspace and application projection (namespaces, quotas, limits, workloads, Jobs/CronJobs, PDBs). **Do not grant `cluster-admin` to the agent.** Addon installation permissions can be opted-in via `--set addons.enabled=true`.
+The agent uses least privilege RBAC, having only permissions for workspace and application projection (namespaces, quotas, limits, workloads, Jobs/CronJobs, PDBs, ConfigMaps for application configs, and `get` on Secrets, used only to check that they exist). **Do not grant `cluster-admin` to the agent.** Addon installation permissions can be opted-in via `--set addons.enabled=true`.
 
 ## Agent Deployment
 

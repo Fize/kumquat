@@ -29,7 +29,9 @@ Kumquat Engine defines three core Custom Resource Definitions (CRDs):
 | `spec.jobAttributes` | *JobAttributes | Optional. Job/CronJob dedicated configurations (completions, parallelism, backoffLimit, etc.) |
 | `spec.clusterAffinity` | *NodeAffinity | Optional. Scheduling input matching ManagedCluster labels |
 | `spec.clusterTolerations` | []Toleration | Optional. Scheduling input matching ManagedCluster taints |
-| `spec.overrides` | []PolicyOverride | Optional. Overrides for selected clusters (image, env, resources, command, args) |
+| `spec.overrides` | []PolicyOverride | Optional. Per-cluster overrides, see [PolicyOverride](#policyoverride-structure) |
+| `spec.configs` | []ApplicationConfig | Optional. Platform-managed configuration, see [Application configuration](#application-configuration) |
+| `spec.secrets` | []SecretMount | Optional. Existing Secrets mounted as directories, see [Application configuration](#application-configuration) |
 | `spec.resiliency` | *ResiliencyPolicy | Optional. Creates/updates a PodDisruptionBudget (minAvailable/maxUnavailable) |
 | `spec.rolloutStrategy` | *RolloutStrategy | Optional. Multi-cluster progressive rollout strategy (Canary, BlueGreen, ABTest) |
 
@@ -44,6 +46,72 @@ Kumquat Engine defines three core Custom Resource Definitions (CRDs):
 | `clusterOrder` | *ClusterOrder | Cluster release sequence (`Sequential` or `Parallel`) |
 | `paused` | bool | Whether the rollout is paused |
 | `rollback` | bool | Whether to roll back to the previous version |
+
+### PolicyOverride Structure
+
+Overrides that match the same cluster apply in order; later ones win.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `clusterSelector` | *LabelSelector | Target clusters; empty matches every cluster |
+| `containers` | []ContainerOverride | Per container, by `name` (must exist in the template): `image`, `env` (replaced or appended by name), `resources`, `command`, `args` |
+| `configs` | []ConfigOverride | Per config, by `name`: `data` / `binaryData` keys replaced or added. `type`, `path` and `mode` cannot be overridden |
+
+### Application Configuration
+
+**Design choice: prefer a configuration center**
+
+The platform deliberately did not take over application configuration at first:
+
+- **Many existing systems already have a configuration center** (Nacos, Apollo, Consul and the like) that handles versioning, gradual release, permissions and auditing. There is no reason to move that into ConfigMaps and Secrets just to run on the platform.
+- **Moving to ConfigMaps and Secrets is a burden rather than a gain**: it does not cut cost noticeably or change operations effort significantly, while adding migration work and the risk of keeping two copies. On balance it does not pay off.
+- **New services should use a configuration center too**: even without legacy constraints, a configuration center handles hot reload, per-environment and per-instance gradual release, permissions and auditing better than ConfigMaps.
+
+The platform's configuration support is therefore **a complement**, meant for:
+
+- the bootstrap parameters an application needs to reach its configuration center, such as its address, namespace and environment (`KUMQUAT_CLUSTER` tells clusters apart);
+- a few static files for third-party images that do not talk to a configuration center, such as nginx's `conf.d`;
+- credentials that can only be delivered as files or environment variables, such as certificates and database passwords, referenced as Secrets whose content the platform never stores.
+
+Business configuration itself still belongs in the configuration center, not in `configs`.
+
+Injection is done by the controller; users never write volumes, volumeMounts or envFrom.
+
+**`configs`**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | string | Unique in the application; DNS label, at most 40 characters |
+| `type` | `env` \| `file` | `env`: every key becomes an environment variable. `file`: every key becomes a read-only file under `path` |
+| `data` | map[string]string | Content |
+| `binaryData` | map[string][]byte | Binary files, `file` only |
+| `path` | string | `file` only; directory, default `/etc/kumquat/<name>` |
+| `mode` | int32 | `file` only; file mode, default `0644` (an octal string such as `"0755"` in the REST API) |
+| `containers` | []string | Containers to inject into; empty means all |
+
+- On each member cluster a config becomes an immutable ConfigMap `<app>-<config>-<hash>`, hashed after that cluster's overrides are merged. A change alters the pod template, so it rolls out like an image change, and rolling back a revision restores configs too. **There is no hot reload.**
+- File configs are mounted file by file (subPath), so other files the image has in the same directory stay visible.
+- An explicit container `env` entry wins over an env config key of the same name.
+- At most 256 KiB per config including overrides and 512 KiB per application. Configs are stored in plain text; **do not put passwords or keys in them**.
+- Superseded ConfigMaps are deleted once no pod references them; the newest superseded version is kept for fast rollback. They are deleted from a cluster when the application is deleted or leaves that cluster.
+
+**`secrets`**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | string | Secret in the workspace namespace of the member cluster |
+| `path` | string | Mount directory; it shows only the Secret's keys |
+| `mode` | int32 | File mode, default `0400` |
+| `optional` | bool | Pods start even if the Secret is missing |
+| `containers` | []string | Containers to mount into; empty means all |
+
+Secrets are mounted as whole directories, so rotation (for example cert-manager renewals) reaches running pods. The platform reads only Secret metadata to check existence, never the content.
+
+**Environment variables** (`template.containers[].env`): in the REST API each variable has either `value` or `valueFrom`, where `valueFrom` is `{secret: {name, key, optional}}` or `{pod: name|namespace|ip|nodeName|serviceAccount}`. The `KUMQUAT_` prefix is reserved; every container gets `KUMQUAT_CLUSTER` set to its member cluster's name.
+
+**Preflight**: before pushing a workload to a cluster, the engine checks that every non-optional Secret (mounted or referenced by env) exists there and creates the config ConfigMaps. A cluster with a missing Secret reports `Failed` with a message like `missing secret app-db` and gets no workload. With a `rolloutStrategy`, the whole rollout waits until every target is ready. Only existence is checked, not keys.
+
+The member cluster must grant ConfigMap read/write and Secret `get`; the agent chart includes these.
 
 ### Example (Deployment)
 
@@ -78,6 +146,28 @@ spec:
       containers:
       - name: app
         image: nginx:1.25
+  configs:
+  - name: runtime
+    type: env
+    data:
+      LOG_LEVEL: info
+  - name: nginx
+    type: file
+    path: /etc/nginx/conf.d
+    data:
+      default.conf: |
+        server { listen 80; }
+  overrides:
+  - clusterSelector:
+      matchLabels:
+        region: cn-east
+    containers:
+    - name: app
+      image: nginx:1.25-alpine
+    configs:
+    - name: runtime
+      data:
+        LOG_LEVEL: debug
 ```
 
 ### Status Fields

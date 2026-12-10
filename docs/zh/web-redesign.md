@@ -54,7 +54,7 @@
 
 ### 3.2 自由对象改为明确的 schema
 
-`clusterAffinity`、`overrides[].resources`、`rolloutStrategy`、`resourceConstraints` 在 DTO 和 OpenAPI 中改为强类型，前端据此生成表单：
+`clusterAffinity`、`overrides[].containers[].resources`、`rolloutStrategy`、`resourceConstraints` 在 DTO 和 OpenAPI 中改为强类型，前端据此生成表单：
 
 - `ClusterAffinity`：`required`（满足任一组规则）与 `preferred`（带权重的规则），规则是 `key / operator / values`。
 - `ResourceRequirements`：`requests` / `limits`，键为资源名，值为数量字符串。
@@ -127,7 +127,7 @@
 **应用详情：**
 - 顶部操作：编辑、扩缩容、重启；有发布策略时显示暂停/继续、推进（仅在等待人工确认时可用）；删除。
 - 运行状态：每个集群一行，显示阶段、就绪/可用副本、发布进度（第 N/M 步、新旧版本副本），原因来自 Conditions。
-- 配置：容器表格、环境变量引用、调度规则（可读的规则句子）、覆盖项卡片、韧性、发布策略步骤时间线。
+- 配置：容器表格、环境变量（明文 / Secret / Pod 字段）、应用配置与 Secret 挂载、调度规则（可读的规则句子）、覆盖项卡片、韧性、发布策略步骤时间线。
 - 版本历史：版本列表、与当前版本的差异、回滚。
 
 **工作空间详情：** 集群与配额页签显示每个集群的下发结果和配额用量条；失败集群显示原因。

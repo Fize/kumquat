@@ -192,7 +192,7 @@ Edge 集群只能在 Agent 停止后删除。集群处于 Ready 时 API 拒绝�
 
 ### Agent RBAC 权限（最小权限原则）
 
-Agent 遵循最小权限原则，仅拥有 Engine 进行工作空间和应用下发所需的 Kubernetes 权限（命名空间、配额、工作负载控制器、Jobs/CronJobs 和 PDBs），**无需且不应授予 `cluster-admin` 角色**。如果需要开启 Addon 安装能力，可通过 `--set addons.enabled=true` 单独启用 Helm 部署相关权限。
+Agent 遵循最小权限原则，仅拥有 Engine 进行工作空间和应用下发所需的 Kubernetes 权限（命名空间、配额、工作负载控制器、Jobs/CronJobs、PDBs、应用配置所需的 ConfigMap 读写，以及 Secret 的 `get`——只用于检查是否存在），**无需且不应授予 `cluster-admin` 角色**。如果需要开启 Addon 安装能力，可通过 `--set addons.enabled=true` 单独启用 Helm 部署相关权限。
 
 ## 常见问题排查
 

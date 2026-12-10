@@ -101,17 +101,40 @@ spec:
   - clusterSelector:
       matchLabels:
         region: cn-east
-    # 覆盖镜像
-    image: nginx:1.25-alpine
-    # 覆盖环境变量
-    env:
-    - name: REGION
-      value: "cn-east"
-    # 覆盖资源
-    resources:
-      requests:
-        cpu: 200m
-        memory: 256Mi
+    # 按容器名覆盖
+    containers:
+    - name: nginx
+      image: nginx:1.25-alpine
+      env:
+      - name: REGION
+        value: "cn-east"
+      resources:
+        requests:
+          cpu: 200m
+          memory: 256Mi
+    # 按配置名覆盖其中的键
+    configs:
+    - name: runtime
+      data:
+        LOG_LEVEL: debug
+
+  # 应用配置：由平台渲染成不可变 ConfigMap，并自动注入容器
+  configs:
+  - name: runtime
+    type: env               # 每个键成为一个环境变量
+    data:
+      LOG_LEVEL: info
+  - name: nginx
+    type: file              # 每个键成为 path 下的一个只读文件
+    path: /etc/nginx/conf.d
+    data:
+      default.conf: |
+        server { listen 80; }
+
+  # 以只读目录挂载成员集群中已有的 Secret
+  secrets:
+  - name: app-tls
+    path: /etc/tls
   
   # 弹性策略（PDB）
   resiliency:
@@ -193,6 +216,8 @@ status:
 | `clusterAffinity` | *NodeAffinity | 否 | 集群选择亲和性 |
 | `clusterTolerations` | []Toleration | 否 | 集群容忍 |
 | `overrides` | []PolicyOverride | 否 | 集群特定配置覆盖 |
+| `configs` | []ApplicationConfig | 否 | 应用配置，见[应用配置](#应用配置) |
+| `secrets` | []SecretMount | 否 | 挂载成员集群中已有的 Secret，见[应用配置](#应用配置) |
 | `resiliency` | *ResiliencyPolicy | 否 | 弹性策略 (PDB) |
 | `rolloutStrategy` | *RolloutStrategy | 否 | 跨集群渐进式发布策略 (Canary / BlueGreen / ABTest) |
 
@@ -210,14 +235,90 @@ status:
 
 ### PolicyOverride 结构
 
+匹配同一集群的多条覆盖规则按声明顺序生效，后面的优先。
+
 | 字段 | 类型 | 描述 |
 |------|------|------|
-| `clusterSelector` | *LabelSelector | 匹配目标集群 |
+| `clusterSelector` | *LabelSelector | 匹配目标集群；为空时匹配所有集群 |
+| `containers` | []ContainerOverride | 按 `name` 覆盖模板中的容器 |
+| `configs` | []ConfigOverride | 按 `name` 替换或新增配置中的键；不能修改配置的 `type`、`path`、`mode` |
+
+ContainerOverride：
+
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| `name` | string | 容器名，必须存在于模板中 |
 | `image` | string | 覆盖容器镜像 |
-| `env` | []EnvVar | 覆盖/追加环境变量 |
+| `env` | []EnvVar | 按变量名替换或追加环境变量 |
 | `resources` | *ResourceRequirements | 覆盖资源配置 |
 | `command` | []string | 覆盖入口命令 |
 | `args` | []string | 覆盖命令参数 |
+
+### 应用配置
+
+**设计取舍：推荐使用配置中心**
+
+平台最初有意没有接管应用的配置，原因是：
+
+- **很多存量系统已经有自己的配置中心**（如 Nacos、Apollo、Consul），配置的版本、灰度、权限和审计都在那里。没有必要为了上平台再迁到 ConfigMap 和 Secret。
+- **迁到 ConfigMap 和 Secret 反而是负担**：成本没有明显下降，运维投入也没有显著减少，还要承担迁移和双份维护的风险，综合下来不划算。
+- **新业务也推荐用配置中心**：即使没有历史包袱，配置中心在热更新、按环境和按实例灰度、权限和审计等方面也比 ConfigMap 更合适。
+
+因此平台的配置能力定位为**补充**，主要用于：
+
+- 应用连接配置中心所需的引导参数，例如配置中心地址、命名空间、环境标识（可结合内置的 `KUMQUAT_CLUSTER` 区分集群）；
+- 不接入配置中心的第三方镜像所需的少量静态文件，例如 nginx 的 `conf.d`；
+- 只能通过文件或环境变量交付的凭据，例如证书和数据库密码，以 Secret 的形式引用，平台不保存其内容。
+
+业务配置本身仍建议放在配置中心，不要搬进 `configs`。
+
+平台把配置分成三类，注入方式都由控制器自动完成，用户不需要编写 volume、volumeMount 或 envFrom。
+
+**`configs`：平台管理的配置**
+
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| `name` | string | 应用内唯一；小写字母、数字和连字符，最多 40 个字符 |
+| `type` | `env` \| `file` | `env`：每个键注入为环境变量；`file`：每个键挂载为 `path` 下的一个只读文件 |
+| `data` | map[string]string | 配置内容 |
+| `binaryData` | map[string][]byte | 二进制文件，仅 `file` 类型可用 |
+| `path` | string | 仅 `file` 类型可用；文件所在目录，默认 `/etc/kumquat/<name>` |
+| `mode` | int32 | 仅 `file` 类型可用；文件权限，默认 `0644`（API 中写作八进制字符串，如 `"0755"`） |
+| `containers` | []string | 限定注入哪些容器；为空表示全部容器 |
+
+- 每个成员集群上，配置被渲染为不可变 ConfigMap `<应用名>-<配置名>-<内容哈希>`（合并该集群匹配的覆盖规则后再计算哈希）。修改配置会改变 Pod 模板，因此和更换镜像一样走滚动或金丝雀发布；回滚 revision 时配置一起恢复。**配置不支持热更新。**
+- 文件类配置逐个文件挂载（subPath），镜像在同一目录下的其他文件不受影响。
+- 容器中显式写的 `env` 优先于同名的环境变量类配置。
+- 单个配置连同覆盖规则不超过 256 KiB，一个应用合计不超过 512 KiB。配置以明文保存，**不要放密码或密钥**。
+- 旧版本的 ConfigMap 在没有 Pod 引用后自动清理，并保留最近的一个旧版本以便快速回滚。应用被删除或离开某个集群时，该集群上的 ConfigMap 一并删除。
+
+**`secrets`：挂载已有的 Secret**
+
+| 字段 | 类型 | 描述 |
+|------|------|------|
+| `name` | string | 成员集群中工作空间命名空间下的 Secret 名 |
+| `path` | string | 挂载目录；该目录只显示 Secret 的内容 |
+| `mode` | int32 | 文件权限，默认 `0400` |
+| `optional` | bool | 为 true 时，Secret 缺失 Pod 也能启动 |
+| `containers` | []string | 限定挂载到哪些容器；为空表示全部容器 |
+
+Secret 以整个目录挂载，因此轮换后（例如 cert-manager 续签证书）运行中的 Pod 会自动拿到新内容。平台只读取 Secret 的元数据来检查它是否存在，不读取内容。
+
+**环境变量（`template.containers[].env`）**
+
+每个变量填 `value` 或 `valueFrom` 二选一（API 层）：
+
+| 写法 | 含义 |
+|------|------|
+| `value: "8080"` | 明文值 |
+| `valueFrom: {secret: {name, key, optional}}` | 引用 Secret 中的一个键 |
+| `valueFrom: {pod: ip}` | Pod 字段：`name`、`namespace`、`ip`、`nodeName`、`serviceAccount` |
+
+`KUMQUAT_` 前缀为平台保留。每个容器都会注入 `KUMQUAT_CLUSTER`，值为所在成员集群的名称。
+
+**部署前检查**：调和时，引擎先确认每个目标集群上非可选的 Secret（包括挂载和 env 引用的）都存在，并创建好配置对应的 ConfigMap，然后才下发工作负载。某个集群缺少 Secret 时，该集群状态为 `Failed`，消息形如 `missing secret app-db`，工作负载不会下发到该集群。使用了 `rolloutStrategy` 时，只要有一个集群没准备好，整个发布就会暂停，直到问题解决。Secret 只检查是否存在，不检查其中有没有对应的键。
+
+成员集群需要授予引擎 ConfigMap 的读写权限和 Secret 的 `get` 权限；Agent chart 已默认包含。
 
 ### JobAttributes 结构
 

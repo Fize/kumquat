@@ -49,7 +49,9 @@ ApplicationReconciler is Kumquat Engine's core controller, responsible for manag
 **Key Responsibilities:**
 - Watch Application CR create, update, and delete events
 - Call Scheduler to select target clusters
-- Call Dispatcher to distribute workloads to target clusters
+- Before pushing, check on every target cluster that the required Secrets exist and create the immutable ConfigMaps of the application's configs; a cluster that is not ready gets no workload
+- Call Dispatcher to distribute workloads to target clusters, injecting configs (envFrom, file mounts, Secret directories) and `KUMQUAT_CLUSTER`
+- Collect superseded ConfigMaps no pod references any more
 - Coordinate StatusReconciler to aggregate cluster statuses
 
 **Scheduling Flow:**
@@ -177,7 +179,7 @@ StatusReconciler collects workload status from member clusters and aggregates up
 1. A user creates an application through `kumctl` or the Kumquat API.
 2. The API handles authentication, authorization, idempotency, and resource conversion.
 3. Engine observes the desired state and schedules the application.
-4. Dispatcher applies native workloads to the selected member clusters.
+4. Engine prepares configs on each target cluster (Secret check, ConfigMaps), then Dispatcher applies native workloads to the selected member clusters.
 5. StatusReconciler collects member-cluster results and updates application status.
 
 ### Status Sync Flow
