@@ -9,12 +9,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	schedcache "github.com/fize/kumquat/engine/internal/manager/scheduler/cache"
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/queue"
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
+	workspacev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/workspace/v1alpha1"
 )
 
 // Test fakes
@@ -415,5 +417,84 @@ func TestClusterReconciler_WakesWaitingApplications(t *testing.T) {
 	reconcile()
 	if len(q.adds) != 2 {
 		t.Fatalf("a relabelled cluster wakes waiting applications, got %v", q.adds)
+	}
+}
+
+// When a workspace's clusters change, its applications leave the clusters it
+// does not reach or no longer selects, keep those it failed to update, and
+// those waiting for a cluster are woken.
+func TestWorkspaceReconciler_KeepsApplicationsOnProvisionedClusters(t *testing.T) {
+	ctx := context.Background()
+	scheme := testScheme(t)
+	placed := func(name string, clusters ...string) *appsv1alpha1.Application {
+		app := &appsv1alpha1.Application{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team"}}
+		app.Spec.Replicas = ptrInt32(int32(len(clusters)))
+		app.Status.SchedulingPhase = appsv1alpha1.Scheduled
+		for _, c := range clusters {
+			app.Status.Placement.Topology = append(app.Status.Placement.Topology, appsv1alpha1.ClusterTopology{Name: c, Replicas: 1})
+		}
+		return app
+	}
+	misplaced := placed("web", "hub", "member")
+	retained := placed("api", "hub", "flaky")
+	leaving := placed("db", "hub", "old")
+	waiting := &appsv1alpha1.Application{ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "team"}, Status: appsv1alpha1.ApplicationStatus{SchedulingPhase: appsv1alpha1.Pending}}
+	other := &appsv1alpha1.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "elsewhere"}}
+	other.Status.SchedulingPhase = appsv1alpha1.Scheduled
+	other.Status.Placement.Topology = []appsv1alpha1.ClusterTopology{{Name: "member", Replicas: 1}}
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "team"},
+		Status: workspacev1alpha1.WorkspaceStatus{
+			AppliedClusters: []string{"hub", "old"},
+			FailedClusters: []workspacev1alpha1.ClusterError{
+				{Name: "flaky", Message: "connection refused"},
+				{Name: "old", Message: "no longer selected"},
+			},
+		},
+	}
+	objs := []client.Object{misplaced, retained, leaving, waiting, other, ws}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(misplaced, retained, leaving, waiting, other).Build()
+	q := &fakeQueue{}
+	r := &WorkspaceReconciler{Client: c, Queue: q}
+	reconcile := func() {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "team"}}); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+	}
+	reconcile()
+
+	clustersOf := func(ns, name string) []string {
+		t.Helper()
+		var app appsv1alpha1.Application
+		if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &app); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, t := range app.Status.Placement.Topology {
+			names = append(names, t.Name)
+		}
+		return names
+	}
+	if got := clustersOf("team", "web"); len(got) != 1 || got[0] != "hub" {
+		t.Fatalf("expected web released from member, got %v", got)
+	}
+	if got := clustersOf("team", "db"); len(got) != 1 || got[0] != "hub" {
+		t.Fatalf("expected db released from the deselected cluster, got %v", got)
+	}
+	if got := clustersOf("team", "api"); len(got) != 2 {
+		t.Fatalf("a cluster the workspace failed to update keeps its applications, got %v", got)
+	}
+	if got := clustersOf("elsewhere", "web"); len(got) != 1 {
+		t.Fatalf("applications of other namespaces are untouched, got %v", got)
+	}
+	if len(q.adds) != 1 || q.adds[0].Name != "job" {
+		t.Fatalf("expected the waiting application woken, got %v", q.adds)
+	}
+
+	// Nothing changed: nothing is woken again.
+	reconcile()
+	if len(q.adds) != 1 {
+		t.Fatalf("an unchanged workspace wakes nothing, got %v", q.adds)
 	}
 }

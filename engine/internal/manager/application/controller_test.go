@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -1139,4 +1140,95 @@ func TestApplicationReconciler_StatefulSetGlobalOrdinals(t *testing.T) {
 	assert.NoError(t, err)
 	assert.True(t, found, "ordinals.start should be set for non-zero offset")
 	assert.Equal(t, int64(5), val)
+}
+
+// A cluster the workload cannot be applied to does not hold back the others:
+// they are applied, the status is written, and the failing cluster shows as
+// Failed so the application reads PartiallyFailed instead of a stale Healthy.
+func TestApplicationReconciler_PartialApplyFailure(t *testing.T) {
+	ctx := context.Background()
+	scheme := setupScheme()
+	ns := "kumquat-system"
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: ns},
+		Data:       map[string][]byte{"token": []byte("test-token")},
+	}
+	newCluster := func(name, server string) *clusterv1alpha1.ManagedCluster {
+		return &clusterv1alpha1.ManagedCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: clusterv1alpha1.ManagedClusterSpec{
+				ConnectionMode: clusterv1alpha1.ClusterConnectionModeHub,
+				APIServer:      server,
+				SecretRef:      &corev1.LocalObjectReference{Name: "creds"},
+			},
+		}
+	}
+	app := &appsv1alpha1.Application{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team", Finalizers: []string{ApplicationFinalizer}},
+		Spec: appsv1alpha1.ApplicationSpec{
+			Workload: appsv1alpha1.WorkloadGVK{APIVersion: "apps/v1", Kind: "Deployment"},
+			Template: toRaw(&corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "web"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "nginx"}}},
+			}),
+		},
+		Status: appsv1alpha1.ApplicationStatus{
+			SchedulingPhase: appsv1alpha1.Scheduled,
+			HealthPhase:     appsv1alpha1.Healthy,
+			Placement: appsv1alpha1.PlacementStatus{Topology: []appsv1alpha1.ClusterTopology{
+				{Name: "good", Replicas: 2},
+				{Name: "bad", Replicas: 1},
+			}},
+		},
+	}
+	ensureTestApplicationIdentity(app)
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(secret, newCluster("good", "https://good:6443"), newCluster("bad", "https://bad:6443"), app).
+		WithStatusSubresource(&appsv1alpha1.Application{}).Build()
+
+	good := fake.NewClientBuilder().WithScheme(scheme).Build()
+	missing := errors.NewNotFound(corev1.Resource("namespaces"), "team")
+	bad := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error { return missing },
+		Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+			return missing
+		},
+		Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error { return missing },
+	}).Build()
+	clientManager := cluster.NewClientManager(cl, remotedialer.New(nil, nil), ns)
+	clientManager.ClientCreator = func(config *rest.Config, _ client.Options) (client.Client, error) {
+		if config.Host == "https://bad:6443" {
+			return bad, nil
+		}
+		return good, nil
+	}
+	r := &ApplicationReconciler{
+		Client:             cl,
+		Scheme:             scheme,
+		ClientManager:      clientManager,
+		RolloutCoordinator: newTestCoordinator(clientManager),
+		Recorder:           record.NewFakeRecorder(10),
+	}
+
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "web", Namespace: "team"}})
+	require.Error(t, err, "the failure is returned so the apply is retried")
+	assert.Contains(t, err.Error(), "cluster bad")
+
+	require.NoError(t, good.Get(ctx, types.NamespacedName{Name: "web", Namespace: "team"}, &appsv1.Deployment{}),
+		"the healthy cluster is applied despite the other failing")
+
+	var got appsv1alpha1.Application
+	require.NoError(t, cl.Get(ctx, types.NamespacedName{Name: "web", Namespace: "team"}, &got))
+	assert.Equal(t, appsv1alpha1.PartiallyFailed, got.Status.HealthPhase)
+	assert.Equal(t, int32(3), got.Status.GlobalReplicas)
+	assert.Equal(t, []string{"bad", "good"}, got.Status.AppliedClusters)
+	var badStatus *appsv1alpha1.ClusterStatus
+	for i := range got.Status.ClustersStatus {
+		if got.Status.ClustersStatus[i].ClusterName == "bad" {
+			badStatus = &got.Status.ClustersStatus[i]
+		}
+	}
+	require.NotNil(t, badStatus)
+	assert.Equal(t, appsv1alpha1.ClusterPhaseFailed, badStatus.Phase)
+	assert.Contains(t, badStatus.Message, `namespaces "team" not found`)
 }

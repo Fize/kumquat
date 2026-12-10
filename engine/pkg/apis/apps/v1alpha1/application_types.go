@@ -41,7 +41,10 @@ const (
 	Healthy     HealthPhase = "Healthy"
 	Progressing HealthPhase = "Progressing"
 	Degraded    HealthPhase = "Degraded"
-	Unknown     HealthPhase = "Unknown"
+	// PartiallyFailed means the workload could not be applied to some of
+	// the placed clusters.
+	PartiallyFailed HealthPhase = "PartiallyFailed"
+	Unknown         HealthPhase = "Unknown"
 )
 
 // ClusterPhase defines the phase of the application in a specific cluster
@@ -51,7 +54,10 @@ const (
 	ClusterPhaseHealthy     ClusterPhase = "Healthy"
 	ClusterPhaseProgressing ClusterPhase = "Progressing"
 	ClusterPhaseDegraded    ClusterPhase = "Degraded"
-	ClusterPhaseUnknown     ClusterPhase = "Unknown"
+	// ClusterPhaseFailed means the workload could not be applied to the
+	// cluster; Message holds the error.
+	ClusterPhaseFailed  ClusterPhase = "Failed"
+	ClusterPhaseUnknown ClusterPhase = "Unknown"
 )
 
 // ClusterStatus describes the observed state of the application in a specific cluster

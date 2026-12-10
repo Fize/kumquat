@@ -20,6 +20,14 @@ rules:
   - list
   - watch
 - apiGroups:
+  - workspace.kumquat.io
+  resources:
+  - workspaces
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
   - apps.kumquat.io
   resources:
   - applications

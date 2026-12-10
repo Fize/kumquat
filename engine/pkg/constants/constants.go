@@ -25,6 +25,9 @@ const (
 	// ConditionDeletionBlocked explains, on a deleting ManagedCluster, what
 	// its deletion still waits for.
 	ConditionDeletionBlocked = "DeletionBlocked"
+	// ConditionScheduled says whether an application is placed on clusters;
+	// when it is not, its message lists why each cluster was ruled out.
+	ConditionScheduled = "Scheduled"
 
 	// WorkspaceCleanupFinalizer holds a Workspace's deletion until its
 	// namespaces are removed from the member clusters.

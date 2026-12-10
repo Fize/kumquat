@@ -126,7 +126,7 @@ func TestWorkspaceReconciler_Reconcile(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	assert.Equal(t, ctrl.Result{}, result)
+	assert.Equal(t, ctrl.Result{RequeueAfter: quotaRefreshInterval}, result, "a workspace with a quota refreshes its usage")
 
 	// Verify Namespace in Hub Cluster
 	hubNS := &corev1.Namespace{}

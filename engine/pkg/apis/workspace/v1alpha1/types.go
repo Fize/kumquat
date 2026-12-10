@@ -61,6 +61,26 @@ type WorkspaceStatus struct {
 	// FailedClusters tracks the clusters where the workspace provisioning failed
 	// +optional
 	FailedClusters []ClusterError `json:"failedClusters,omitempty"`
+
+	// QuotaUsage is the workspace quota on each cluster it is applied to, as
+	// reported by the cluster's ResourceQuota.
+	// +optional
+	QuotaUsage []ClusterQuotaUsage `json:"quotaUsage,omitempty"`
+}
+
+// ClusterQuotaUsage is the hard limits and current usage of the workspace
+// quota on one cluster.
+type ClusterQuotaUsage struct {
+	// Cluster is the name of the cluster
+	Cluster string `json:"cluster"`
+
+	// Hard is the enforced limit of each resource
+	// +optional
+	Hard v1.ResourceList `json:"hard,omitempty"`
+
+	// Used is the current usage of each resource
+	// +optional
+	Used v1.ResourceList `json:"used,omitempty"`
 }
 
 // ClusterError represents an error that occurred on a specific cluster

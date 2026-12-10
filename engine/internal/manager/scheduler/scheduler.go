@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -25,6 +28,7 @@ import (
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/queue"
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
+	"github.com/fize/kumquat/engine/pkg/constants"
 	"github.com/fize/kumquat/engine/pkg/observability"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -163,6 +167,7 @@ func (s *Scheduler) scheduleOne(ctx context.Context) {
 	if len(snapshot.Clusters) == 0 {
 		logger.Info("No clusters available", "application", app.Name)
 		scheduleResult = "unschedulable"
+		s.markUnschedulable(ctx, app, "no cluster is ready to receive applications")
 		s.requeue(app, fmt.Errorf("no clusters available"))
 		return
 	}
@@ -171,6 +176,40 @@ func (s *Scheduler) scheduleOne(ctx context.Context) {
 
 	state := framework.NewCycleState()
 	feasibleClusters := make([]*clusterv1alpha1.ManagedCluster, 0)
+	// rejected explains, per cluster, why the application cannot go there.
+	rejected := map[string]string{}
+	candidates := map[string]bool{}
+	for _, clusterInfo := range candidateClusters {
+		candidates[clusterInfo.Cluster.Name] = true
+	}
+	for name := range snapshot.Clusters {
+		if !candidates[name] {
+			rejected[name] = "does not match the cluster affinity"
+		}
+	}
+
+	// An application runs in its workspace's namespace, so it can only go
+	// where the workspace has provisioned that namespace.
+	if s.client != nil {
+		ws, err := workspaceOf(ctx, s.client, app.Namespace)
+		if err != nil {
+			logger.Error(err, "Failed to look up the workspace", "application", app.Name)
+			s.requeue(app, err)
+			return
+		}
+		if ws != nil {
+			ready := provisioned(ws)
+			kept := candidateClusters[:0:0]
+			for _, clusterInfo := range candidateClusters {
+				if ready[clusterInfo.Cluster.Name] {
+					kept = append(kept, clusterInfo)
+				} else {
+					rejected[clusterInfo.Cluster.Name] = fmt.Sprintf("workspace %s is not provisioned on this cluster", ws.Name)
+				}
+			}
+			candidateClusters = kept
+		}
+	}
 
 	for _, clusterInfo := range candidateClusters {
 		cluster := clusterInfo.Cluster
@@ -178,6 +217,7 @@ func (s *Scheduler) scheduleOne(ctx context.Context) {
 		if status.IsSuccess() {
 			feasibleClusters = append(feasibleClusters, cluster)
 		} else {
+			rejected[cluster.Name] = status.Message
 			logger.V(1).Info("Cluster filtered out", "cluster", cluster.Name, "reason", status.Message)
 		}
 	}
@@ -187,6 +227,7 @@ func (s *Scheduler) scheduleOne(ctx context.Context) {
 	if len(feasibleClusters) == 0 {
 		logger.Info("No feasible clusters found", "application", app.Name)
 		scheduleResult = "unschedulable"
+		s.markUnschedulable(ctx, app, unschedulableMessage(rejected))
 		s.requeue(app, fmt.Errorf("no feasible clusters found"))
 		return
 	}
@@ -235,6 +276,7 @@ func (s *Scheduler) scheduleOne(ctx context.Context) {
 	if len(placement) == 0 {
 		logger.Info("No clusters selected", "application", app.Name)
 		scheduleResult = "unschedulable"
+		s.markUnschedulable(ctx, app, "no cluster has room for the requested replicas")
 		s.requeue(app, fmt.Errorf("no clusters selected"))
 		return
 	}
@@ -672,8 +714,57 @@ func (s *Scheduler) bind(ctx context.Context, app *appsv1alpha1.Application, pla
 		Topology: placement,
 	}
 	latestApp.Status.SchedulingPhase = appsv1alpha1.Scheduled
+	names := make([]string, len(placement))
+	for i, p := range placement {
+		names[i] = p.Name
+	}
+	meta.SetStatusCondition(&latestApp.Status.Conditions, metav1.Condition{
+		Type:               constants.ConditionScheduled,
+		Status:             metav1.ConditionTrue,
+		Reason:             "Scheduled",
+		Message:            "placed on " + strings.Join(names, ", "),
+		ObservedGeneration: latestApp.Generation,
+	})
 
 	return s.client.Status().Update(ctx, latestApp)
+}
+
+// unschedulableMessage lists why each cluster was ruled out, by cluster name.
+func unschedulableMessage(rejected map[string]string) string {
+	names := make([]string, 0, len(rejected))
+	for name := range rejected {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	reasons := make([]string, len(names))
+	for i, name := range names {
+		reasons[i] = name + ": " + rejected[name]
+	}
+	return fmt.Sprintf("no cluster fits (%d checked): %s", len(names), strings.Join(reasons, "; "))
+}
+
+// markUnschedulable records why the application waits for a cluster, so the
+// API can show it. The status is written only when the reason changed: every
+// write wakes the application again.
+func (s *Scheduler) markUnschedulable(ctx context.Context, app *appsv1alpha1.Application, message string) {
+	latest := &appsv1alpha1.Application{}
+	if err := s.client.Get(ctx, client.ObjectKeyFromObject(app), latest); err != nil {
+		return
+	}
+	current := meta.FindStatusCondition(latest.Status.Conditions, constants.ConditionScheduled)
+	if current != nil && current.Status == metav1.ConditionFalse && current.Reason == "Unschedulable" && current.Message == message {
+		return
+	}
+	meta.SetStatusCondition(&latest.Status.Conditions, metav1.Condition{
+		Type:               constants.ConditionScheduled,
+		Status:             metav1.ConditionFalse,
+		Reason:             "Unschedulable",
+		Message:            message,
+		ObservedGeneration: latest.Generation,
+	})
+	if err := s.client.Status().Update(ctx, latest); err != nil {
+		log.FromContext(ctx).V(1).Info("Failed to record why the application is unschedulable", "application", client.ObjectKeyFromObject(app), "err", err)
+	}
 }
 
 func (s *Scheduler) requeue(app *appsv1alpha1.Application, reason error) {

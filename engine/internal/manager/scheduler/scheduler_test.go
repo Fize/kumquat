@@ -21,6 +21,10 @@ import (
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/queue"
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
+	workspacev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/workspace/v1alpha1"
+	"github.com/fize/kumquat/engine/pkg/constants"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"strings"
 )
 
 // Test helpers
@@ -39,6 +43,9 @@ func testScheme(t *testing.T) *k8sruntime.Scheme {
 	}
 	if err := clusterv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatalf("add cluster scheme: %v", err)
+	}
+	if err := workspacev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add workspace scheme: %v", err)
 	}
 	return scheme
 }
@@ -867,5 +874,127 @@ func TestSchedulerRunStopsWithContextOnIdleQueue(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("scheduler did not stop after its context was canceled")
+	}
+}
+
+// When no cluster fits, the application records why each was ruled out;
+// once placed, the condition turns true.
+func TestScheduler_scheduleOne_RecordsWhyNoClusterFits(t *testing.T) {
+	scheme := testScheme(t)
+	app := &appsv1alpha1.Application{}
+	app.Namespace = "default"
+	app.Name = "app1"
+	app.Spec.Replicas = ptrInt32(1)
+	app.Status.SchedulingPhase = appsv1alpha1.Pending
+	offline := &clusterv1alpha1.ManagedCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "a"},
+		Status:     clusterv1alpha1.ManagedClusterStatus{State: clusterv1alpha1.ClusterOffline},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app, offline).
+		WithStatusSubresource(&appsv1alpha1.Application{}).Build()
+	cc := schedcache.NewCache()
+	if err := cc.AddCluster(offline); err != nil {
+		t.Fatalf("add cluster: %v", err)
+	}
+	s := NewScheduler(c, cc, &testQueue{popItems: []*appsv1alpha1.Application{app}})
+	s.scheduleOne(context.Background())
+
+	got := &appsv1alpha1.Application{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(app), got); err != nil {
+		t.Fatalf("get app: %v", err)
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, constants.ConditionScheduled)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "Unschedulable" {
+		t.Fatalf("expected an Unschedulable condition, got %+v", cond)
+	}
+	if !strings.HasPrefix(cond.Message, "no cluster fits (1 checked): a: ") {
+		t.Fatalf("expected the reason of cluster a, got %q", cond.Message)
+	}
+
+	if err := s.bind(context.Background(), got, []appsv1alpha1.ClusterTopology{{Name: "a", Replicas: 1}}); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(app), got); err != nil {
+		t.Fatalf("get app: %v", err)
+	}
+	cond = meta.FindStatusCondition(got.Status.Conditions, constants.ConditionScheduled)
+	if cond == nil || cond.Status != metav1.ConditionTrue || cond.Message != "placed on a" {
+		t.Fatalf("expected a Scheduled condition, got %+v", cond)
+	}
+}
+
+// An application goes only where its workspace has provisioned the
+// namespace: not where the workspace never reached, nor where it is leaving.
+func TestScheduler_scheduleOne_PlacesOnlyWhereTheWorkspaceIsProvisioned(t *testing.T) {
+	ctx := context.Background()
+	scheme := testScheme(t)
+	ready := clusterv1alpha1.ManagedClusterStatus{State: clusterv1alpha1.ClusterReady}
+	adopted := clusterv1alpha1.ManagedClusterSpec{Adopted: true}
+	clusters := []*clusterv1alpha1.ManagedCluster{
+		{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: adopted, Status: ready},
+		{ObjectMeta: metav1.ObjectMeta{Name: "leaving"}, Spec: adopted, Status: ready},
+		{ObjectMeta: metav1.ObjectMeta{Name: "outside"}, Spec: adopted, Status: ready},
+	}
+	ws := &workspacev1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "team-ws"},
+		Spec:       workspacev1alpha1.WorkspaceSpec{Name: "team"},
+		Status: workspacev1alpha1.WorkspaceStatus{
+			AppliedClusters: []string{"a", "leaving"},
+			FailedClusters:  []workspacev1alpha1.ClusterError{{Name: "leaving", Message: "no longer selected"}},
+		},
+	}
+	newApp := func(ns string) *appsv1alpha1.Application {
+		app := &appsv1alpha1.Application{}
+		app.Namespace = ns
+		app.Name = "web"
+		app.Spec.Replicas = ptrInt32(3)
+		app.Status.SchedulingPhase = appsv1alpha1.Pending
+		return app
+	}
+	run := func(app *appsv1alpha1.Application, objs ...client.Object) *appsv1alpha1.Application {
+		t.Helper()
+		objs = append(objs, app)
+		for _, c := range clusters {
+			objs = append(objs, c)
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
+			WithStatusSubresource(&appsv1alpha1.Application{}).Build()
+		cc := schedcache.NewCache()
+		for _, cl := range clusters {
+			if err := cc.AddCluster(cl); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := NewSchedulerWithConfig(c, cc, &testQueue{popItems: []*appsv1alpha1.Application{app}}, nil)
+		s.config.Strategy = framework.StrategySpread
+		s.scheduleOne(ctx)
+		got := &appsv1alpha1.Application{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(app), got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	got := run(newApp("team"), ws)
+	if len(got.Status.Placement.Topology) != 1 || got.Status.Placement.Topology[0].Name != "a" {
+		t.Fatalf("expected placement on a only, got %+v", got.Status.Placement.Topology)
+	}
+
+	// Outside any workspace, every cluster is open.
+	got = run(newApp("free"), ws)
+	if len(got.Status.Placement.Topology) < 2 {
+		t.Fatalf("expected spread over several clusters, got %+v", got.Status.Placement.Topology)
+	}
+
+	// A workspace not provisioned anywhere yet leaves the application waiting, with the reason.
+	empty := ws.DeepCopy()
+	empty.Status = workspacev1alpha1.WorkspaceStatus{}
+	got = run(newApp("team"), empty)
+	if len(got.Status.Placement.Topology) != 0 {
+		t.Fatalf("expected no placement, got %+v", got.Status.Placement.Topology)
+	}
+	cond := meta.FindStatusCondition(got.Status.Conditions, constants.ConditionScheduled)
+	if cond == nil || !strings.Contains(cond.Message, "a: workspace team-ws is not provisioned on this cluster") {
+		t.Fatalf("expected the workspace reason, got %+v", cond)
 	}
 }

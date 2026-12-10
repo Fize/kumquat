@@ -166,6 +166,34 @@ func TestWorkspaceReleasesADeselectedClusterOnceApplicationsMove(t *testing.T) {
 	assert.False(t, f.memberHas(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team"}}))
 }
 
+// The quota of each cluster is reported back: the cluster's figures once its
+// quota controller counted them, the spec until then.
+func TestWorkspaceReportsQuotaUsagePerCluster(t *testing.T) {
+	ctx := context.Background()
+	f := newCleanupFixture(t, "")
+	result, err := f.reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "team"}})
+	require.NoError(t, err)
+	assert.Equal(t, quotaRefreshInterval, result.RequeueAfter, "usage is refreshed periodically")
+
+	usage := f.workspace(t).Status.QuotaUsage
+	require.Len(t, usage, 1)
+	assert.Equal(t, "c1", usage[0].Cluster)
+	assert.True(t, usage[0].Hard.Cpu().Equal(resource.MustParse("2")))
+	assert.Empty(t, usage[0].Used)
+
+	quota := quotaIn("team")
+	require.True(t, f.memberHas(t, quota))
+	quota.Status = corev1.ResourceQuotaStatus{
+		Hard: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+		Used: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")},
+	}
+	require.NoError(t, f.member.Update(ctx, quota))
+	f.reconcile(t)
+	usage = f.workspace(t).Status.QuotaUsage
+	require.Len(t, usage, 1)
+	assert.True(t, usage[0].Used.Cpu().Equal(resource.MustParse("500m")))
+}
+
 // A workspace stops selecting a cluster that is being deleted.
 func TestWorkspaceSkipsAClusterBeingDeleted(t *testing.T) {
 	ctx := context.Background()

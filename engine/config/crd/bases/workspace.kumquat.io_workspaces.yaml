@@ -339,6 +339,40 @@ spec:
                   - name
                   type: object
                 type: array
+              quotaUsage:
+                description: |-
+                  QuotaUsage is the workspace quota on each cluster it is applied to, as
+                  reported by the cluster's ResourceQuota.
+                items:
+                  description: |-
+                    ClusterQuotaUsage is the hard limits and current usage of the workspace
+                    quota on one cluster.
+                  properties:
+                    cluster:
+                      description: Cluster is the name of the cluster
+                      type: string
+                    hard:
+                      additionalProperties:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      description: Hard is the enforced limit of each resource
+                      type: object
+                    used:
+                      additionalProperties:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      description: Used is the current usage of each resource
+                      type: object
+                  required:
+                  - cluster
+                  type: object
+                type: array
             type: object
         type: object
     served: true

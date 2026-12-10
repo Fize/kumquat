@@ -137,27 +137,38 @@ func (r *StatusReconciler) mergeClusterStatus(existing, new []appsv1alpha1.Clust
 }
 
 func (r *StatusReconciler) calculatePhase(statuses []appsv1alpha1.ClusterStatus) appsv1alpha1.HealthPhase {
+	return HealthPhaseOf(statuses)
+}
+
+// HealthPhaseOf sums up the per-cluster phases: a cluster the workload could
+// not be applied to outweighs one that runs degraded.
+func HealthPhaseOf(statuses []appsv1alpha1.ClusterStatus) appsv1alpha1.HealthPhase {
 	if len(statuses) == 0 {
 		return appsv1alpha1.Unknown
 	}
 	allHealthy := true
 	anyDegraded := false
+	anyFailed := false
 	for _, cs := range statuses {
-		if cs.Phase != appsv1alpha1.ClusterPhaseHealthy {
-			allHealthy = false
-		}
-		if cs.Phase == appsv1alpha1.ClusterPhaseDegraded {
+		switch cs.Phase {
+		case appsv1alpha1.ClusterPhaseHealthy:
+			continue
+		case appsv1alpha1.ClusterPhaseFailed:
+			anyFailed = true
+		case appsv1alpha1.ClusterPhaseDegraded:
 			anyDegraded = true
 		}
+		allHealthy = false
 	}
-
-	if anyDegraded {
+	switch {
+	case anyFailed:
+		return appsv1alpha1.PartiallyFailed
+	case anyDegraded:
 		return appsv1alpha1.Degraded
-	} else if allHealthy {
+	case allHealthy:
 		return appsv1alpha1.Healthy
-	} else {
-		return appsv1alpha1.Progressing
 	}
+	return appsv1alpha1.Progressing
 }
 
 func (r *StatusReconciler) ensureWatch(ctx context.Context, clusterName string, workload appsv1alpha1.WorkloadGVK) error {
@@ -245,9 +256,11 @@ func (r *StatusReconciler) aggregateStatus(ctx context.Context, app *appsv1alpha
 		} else {
 			replicas, _, _ := unstructured.NestedInt64(u.Object, "spec", "replicas")
 			readyReplicas, _, _ := unstructured.NestedInt64(u.Object, "status", "readyReplicas")
+			availableReplicas, _, _ := unstructured.NestedInt64(u.Object, "status", "availableReplicas")
 
 			clusterStatus.Replicas = int32(replicas)
 			clusterStatus.ReadyReplicas = int32(readyReplicas)
+			clusterStatus.AvailableReplicas = int32(availableReplicas)
 
 			if clusterStatus.ReadyReplicas == clusterStatus.Replicas && clusterStatus.Replicas > 0 {
 				clusterStatus.Phase = appsv1alpha1.ClusterPhaseHealthy
@@ -272,31 +285,20 @@ func (r *StatusReconciler) aggregateStatus(ctx context.Context, app *appsv1alpha
 			}
 		}
 
+		// Only the application controller, which applies the workload,
+		// clears a failure to apply it.
+		for _, previous := range app.Status.ClustersStatus {
+			if previous.ClusterName == clusterName && previous.Phase == appsv1alpha1.ClusterPhaseFailed {
+				clusterStatus.Phase = previous.Phase
+				clusterStatus.Message = previous.Message
+				break
+			}
+		}
+
 		status.ClustersStatus = append(status.ClustersStatus, clusterStatus)
 	}
 
-	if len(status.ClustersStatus) == 0 {
-		status.HealthPhase = appsv1alpha1.Unknown
-	} else {
-		allHealthy := true
-		anyDegraded := false
-		for _, cs := range status.ClustersStatus {
-			if cs.Phase != appsv1alpha1.ClusterPhaseHealthy {
-				allHealthy = false
-			}
-			if cs.Phase == appsv1alpha1.ClusterPhaseDegraded {
-				anyDegraded = true
-			}
-		}
-
-		if anyDegraded {
-			status.HealthPhase = appsv1alpha1.Degraded
-		} else if allHealthy {
-			status.HealthPhase = appsv1alpha1.Healthy
-		} else {
-			status.HealthPhase = appsv1alpha1.Progressing
-		}
-	}
+	status.HealthPhase = HealthPhaseOf(status.ClustersStatus)
 
 	return status, nil
 }

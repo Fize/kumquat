@@ -117,10 +117,12 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	var appliedClusters []string
 	var failedClusters []workspacev1alpha1.ClusterError
+	var quotaUsage []workspacev1alpha1.ClusterQuotaUsage
 	now := metav1.Now()
 
 	for _, c := range targetClusters {
-		if err := r.reconcileCluster(ctx, &workspace, c.Name, nsName); err != nil {
+		usage, err := r.reconcileCluster(ctx, &workspace, c.Name, nsName)
+		if err != nil {
 			logger.Error(err, "Failed to reconcile workspace in cluster", "cluster", c.Name)
 			failedClusters = append(failedClusters, workspacev1alpha1.ClusterError{
 				Name:               c.Name,
@@ -130,6 +132,9 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			continue
 		}
 		appliedClusters = append(appliedClusters, c.Name)
+		if usage != nil {
+			quotaUsage = append(quotaUsage, *usage)
+		}
 	}
 
 	// Clusters the workspace no longer selects (relabelled, or being
@@ -160,6 +165,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	workspace.Status.AppliedClusters = appliedClusters
 	workspace.Status.FailedClusters = failedClusters
+	workspace.Status.QuotaUsage = quotaUsage
 
 	readyCondition := metav1.Condition{
 		Type:               "Ready",
@@ -202,14 +208,24 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if len(failedClusters) > 0 {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
+	if len(quotaUsage) > 0 {
+		// Quota usage changes with the workloads; refresh it periodically.
+		return ctrl.Result{RequeueAfter: quotaRefreshInterval}, nil
+	}
 
 	return ctrl.Result{}, nil
 }
 
-func (r *WorkspaceReconciler) reconcileCluster(ctx context.Context, workspace *workspacev1alpha1.Workspace, clusterName, nsName string) error {
+// quotaRefreshInterval is how often the quota usage of a workspace is read
+// back from its clusters.
+const quotaRefreshInterval = time.Minute
+
+// reconcileCluster applies the workspace namespace, quota and limits to one
+// cluster and returns the quota usage there, if the workspace has a quota.
+func (r *WorkspaceReconciler) reconcileCluster(ctx context.Context, workspace *workspacev1alpha1.Workspace, clusterName, nsName string) (*workspacev1alpha1.ClusterQuotaUsage, error) {
 	edgeClient, err := r.ClientManager.GetClient(ctx, clusterName)
 	if err != nil {
-		return fmt.Errorf("failed to get client: %w", err)
+		return nil, fmt.Errorf("failed to get client: %w", err)
 	}
 
 	ns := &corev1.Namespace{
@@ -228,9 +244,10 @@ func (r *WorkspaceReconciler) reconcileCluster(ctx context.Context, workspace *w
 		}
 		return nil
 	}); err != nil {
-		return fmt.Errorf("failed to reconcile namespace: %w", err)
+		return nil, fmt.Errorf("failed to reconcile namespace: %w", err)
 	}
 
+	var usage *workspacev1alpha1.ClusterQuotaUsage
 	if workspace.Spec.ResourceConstraints != nil && workspace.Spec.ResourceConstraints.Quota != nil {
 		quota := &corev1.ResourceQuota{
 			ObjectMeta: metav1.ObjectMeta{
@@ -243,7 +260,13 @@ func (r *WorkspaceReconciler) reconcileCluster(ctx context.Context, workspace *w
 			quota.Spec = *workspace.Spec.ResourceConstraints.Quota
 			return nil
 		}); err != nil {
-			return fmt.Errorf("failed to reconcile quota: %w", err)
+			return nil, fmt.Errorf("failed to reconcile quota: %w", err)
+		}
+		// The cluster's quota controller fills in the status; until it does,
+		// the spec is the limit and nothing is counted yet.
+		usage = &workspacev1alpha1.ClusterQuotaUsage{Cluster: clusterName, Hard: quota.Status.Hard, Used: quota.Status.Used}
+		if len(usage.Hard) == 0 {
+			usage.Hard = quota.Spec.Hard
 		}
 	}
 
@@ -259,11 +282,11 @@ func (r *WorkspaceReconciler) reconcileCluster(ctx context.Context, workspace *w
 			limits.Spec = *workspace.Spec.ResourceConstraints.LimitRange
 			return nil
 		}); err != nil {
-			return fmt.Errorf("failed to reconcile limitrange: %w", err)
+			return nil, fmt.Errorf("failed to reconcile limitrange: %w", err)
 		}
 	}
 
-	return nil
+	return usage, nil
 }
 
 // reconcileDeletion removes the workspace's namespace from every cluster it

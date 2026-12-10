@@ -172,6 +172,8 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 	}
 
+	// applyErrs holds, per cluster, why the workload could not be applied.
+	applyErrs := map[string]error{}
 	for i, topology := range topologyList {
 		currentClusters[topology.Name] = true
 		startTime := time.Now()
@@ -232,17 +234,21 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 		if app.Spec.RolloutStrategy == nil {
 			if err := r.reconcileWorkload(ctx, targetClient, &app, &clusterObj, ordinalStart); err != nil {
+				// One cluster failing must not hold back the others or hide
+				// behind a stale status: record it and carry on.
 				logger.Error(err, "Failed to reconcile workload on cluster", "cluster", topology.Name)
 				managermetrics.RecordWorkloadDeploy(app.Name, topology.Name, app.Spec.Workload.Kind, "error", time.Since(startTime))
 				observability.SpanError(ctx, err)
-				return ctrl.Result{}, err
+				applyErrs[topology.Name] = err
+				continue
 			}
 		}
 		managermetrics.RecordWorkloadDeploy(app.Name, topology.Name, app.Spec.Workload.Kind, "success", time.Since(startTime))
 
 		if err := r.reconcileResiliency(ctx, targetClient, &app); err != nil {
 			logger.Error(err, "Failed to reconcile PDB on cluster", "cluster", topology.Name)
-			return ctrl.Result{}, err
+			applyErrs[topology.Name] = err
+			continue
 		}
 
 	}
@@ -306,6 +312,12 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 				cs.Rollout = previous.Rollout
 				break
 			}
+		}
+		if err, failed := applyErrs[clusterName]; failed {
+			cs.Phase = appsv1alpha1.ClusterPhaseFailed
+			cs.Message = fmt.Sprintf("Failed to apply: %v", err)
+			clusterStatuses = append(clusterStatuses, cs)
+			continue
 		}
 		if cs.Rollout != nil && cs.Rollout.Phase == appsv1alpha1.RolloutPhasePending {
 			cs.Phase = appsv1alpha1.ClusterPhaseProgressing
@@ -383,11 +395,32 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	app.Status.GlobalReplicas = totalDesired
 	app.Status.ClustersStatus = clusterStatuses
+	if len(applyErrs) > 0 {
+		app.Status.HealthPhase = appsv1alpha1.PartiallyFailed
+	} else if app.Status.HealthPhase == appsv1alpha1.PartiallyFailed {
+		app.Status.HealthPhase = HealthPhaseOf(clusterStatuses)
+	}
 
 	// RolloutCoordinator already observed every started target; Pending targets have no workload yet.
 
 	if err := r.Status().Patch(ctx, &app, patch); err != nil {
 		return ctrl.Result{}, err
+	}
+
+	if len(applyErrs) > 0 {
+		names := make([]string, 0, len(applyErrs))
+		for name := range applyErrs {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		errs := make([]error, len(names))
+		for i, name := range names {
+			errs[i] = fmt.Errorf("cluster %s: %w", name, applyErrs[name])
+		}
+		if r.Recorder != nil {
+			r.Recorder.Eventf(&app, "Warning", "ApplyFailed", "Failed to apply to %s", strings.Join(names, ", "))
+		}
+		return ctrl.Result{}, stderrors.Join(errs...)
 	}
 
 	if app.Spec.RolloutStrategy != nil {

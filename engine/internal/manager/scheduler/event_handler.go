@@ -17,6 +17,7 @@ import (
 	"github.com/fize/kumquat/engine/internal/manager/scheduler/queue"
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	clusterv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
+	workspacev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/workspace/v1alpha1"
 )
 
 type EventHandler struct {
@@ -86,6 +87,16 @@ func (e *EventHandler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(&ClusterReconciler{
 			Client: e.Client,
 			Cache:  e.Cache,
+			Queue:  e.Queue,
+		}); err != nil {
+		return err
+	}
+
+	if err := ctrl.NewControllerManagedBy(mgr).
+		Named("scheduler-workspace").
+		For(&workspacev1alpha1.Workspace{}).
+		Complete(&WorkspaceReconciler{
+			Client: e.Client,
 			Queue:  e.Queue,
 		}); err != nil {
 		return err
@@ -231,29 +242,8 @@ func (r *ClusterReconciler) releasePlacements(ctx context.Context, clusterName s
 			continue
 		}
 		key := client.ObjectKeyFromObject(&apps.Items[i])
-		released := false
-		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			var app appsv1alpha1.Application
-			if err := r.Get(ctx, key, &app); err != nil {
-				return client.IgnoreNotFound(err)
-			}
-			kept := make([]appsv1alpha1.ClusterTopology, 0, len(app.Status.Placement.Topology))
-			for _, t := range app.Status.Placement.Topology {
-				if t.Name != clusterName {
-					kept = append(kept, t)
-				}
-			}
-			if len(kept) == len(app.Status.Placement.Topology) {
-				return nil
-			}
-			app.Status.Placement.Topology = kept
-			app.Status.SchedulingPhase = appsv1alpha1.Pending
-			if err := r.Status().Update(ctx, &app); err != nil {
-				return err
-			}
-			released = true
-			return nil
-		}); err != nil {
+		released, err := release(ctx, r.Client, key, func(name string) bool { return name == clusterName })
+		if err != nil {
 			return fmt.Errorf("release %s from deleted cluster %s: %w", key, clusterName, err)
 		}
 		if released {
@@ -261,4 +251,123 @@ func (r *ClusterReconciler) releasePlacements(ctx context.Context, clusterName s
 		}
 	}
 	return nil
+}
+
+// release drops the clusters matching drop from an application's placement
+// and marks it for scheduling. It reports whether anything was dropped.
+func release(ctx context.Context, c client.Client, key client.ObjectKey, drop func(cluster string) bool) (bool, error) {
+	released := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		released = false
+		var app appsv1alpha1.Application
+		if err := c.Get(ctx, key, &app); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if !app.DeletionTimestamp.IsZero() {
+			return nil
+		}
+		kept := make([]appsv1alpha1.ClusterTopology, 0, len(app.Status.Placement.Topology))
+		for _, t := range app.Status.Placement.Topology {
+			if !drop(t.Name) {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) == len(app.Status.Placement.Topology) {
+			return nil
+		}
+		app.Status.Placement.Topology = kept
+		app.Status.SchedulingPhase = appsv1alpha1.Pending
+		if err := c.Status().Update(ctx, &app); err != nil {
+			return err
+		}
+		released = true
+		return nil
+	})
+	return released, err
+}
+
+// WorkspaceReconciler keeps applications on the clusters their workspace
+// provisions. When the clusters of a workspace change, it releases its
+// applications from clusters the workspace does not reach or no longer
+// selects, and wakes those waiting for a provisioned cluster.
+type WorkspaceReconciler struct {
+	client.Client
+	Queue queue.SchedulingQueue
+
+	mu sync.Mutex
+	// seen is the last cluster fingerprint of each workspace.
+	seen map[string]string
+}
+
+func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var ws workspacev1alpha1.Workspace
+	if err := r.Get(ctx, req.NamespacedName, &ws); err != nil {
+		if client.IgnoreNotFound(err) != nil {
+			return ctrl.Result{}, err
+		}
+		r.forget(req.Name)
+		return ctrl.Result{}, nil
+	}
+	if !ws.DeletionTimestamp.IsZero() || !r.changed(&ws) {
+		return ctrl.Result{}, nil
+	}
+
+	var apps appsv1alpha1.ApplicationList
+	if err := r.List(ctx, &apps, client.InNamespace(workspaceNamespace(&ws))); err != nil {
+		r.forget(ws.Name)
+		return ctrl.Result{}, err
+	}
+	for i := range apps.Items {
+		app := &apps.Items[i]
+		key := client.ObjectKeyFromObject(app)
+		released, err := release(ctx, r.Client, key, func(cluster string) bool { return uncovered(&ws, cluster) })
+		if err != nil {
+			r.forget(ws.Name)
+			return ctrl.Result{}, fmt.Errorf("release %s from clusters outside workspace %s: %w", key, ws.Name, err)
+		}
+		if released {
+			log.FromContext(ctx).Info("Released application from clusters its workspace does not provision", "application", key, "workspace", ws.Name)
+			continue
+		}
+		if r.Queue != nil && needsScheduling(app) {
+			r.Queue.Forget(app)
+			r.Queue.Add(app)
+		}
+	}
+	return ctrl.Result{}, nil
+}
+
+// workspaceFingerprint covers what decides where the workspace's
+// applications may run.
+func workspaceFingerprint(ws *workspacev1alpha1.Workspace) string {
+	failed := make([]string, 0, len(ws.Status.FailedClusters))
+	for _, f := range ws.Status.FailedClusters {
+		failed = append(failed, f.Name)
+	}
+	data, _ := json.Marshal(struct {
+		Namespace string
+		Applied   []string
+		Failed    []string
+	}{workspaceNamespace(ws), ws.Status.AppliedClusters, failed})
+	return string(data)
+}
+
+func (r *WorkspaceReconciler) changed(ws *workspacev1alpha1.Workspace) bool {
+	fp := workspaceFingerprint(ws)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seen == nil {
+		r.seen = map[string]string{}
+	}
+	if r.seen[ws.Name] == fp {
+		return false
+	}
+	r.seen[ws.Name] = fp
+	return true
+}
+
+func (r *WorkspaceReconciler) forget(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.seen, name)
 }
