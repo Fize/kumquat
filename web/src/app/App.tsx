@@ -3,7 +3,7 @@ import {useI18n} from '../i18n';
 import {Button, ErrorMessage, Skeleton} from '../design';
 import {useSession} from './session';
 import {Login} from './Login';
-import {RequirePermission, Shell} from './Shell';
+import {NotFound, RequirePermission, Shell} from './Shell';
 import {ScopeProvider} from './scope';
 import {OverviewPage} from '../features/overview/OverviewPage';
 import {ApplicationDetailPage, ApplicationListPage} from '../features/applications/ApplicationPages';
@@ -87,7 +87,7 @@ export function App() {
             </Route>
           </Route>
           <Route path="account" element={<AccountPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>
     </ScopeProvider>

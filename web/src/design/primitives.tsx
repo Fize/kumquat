@@ -179,7 +179,9 @@ export interface Option {
 }
 
 // Select wraps Radix Select. Radix forbids empty item values, so the empty
-// string is mapped to an internal sentinel and back.
+// string is mapped to an internal sentinel and back. Without an empty
+// option, "" is passed through to show the placeholder: undefined would make
+// the select uncontrolled and keep showing the option picked before.
 export const Select = forwardRef<
   HTMLButtonElement,
   {
@@ -197,7 +199,7 @@ export const Select = forwardRef<
 >(function Select({value, onChange, options, placeholder, disabled, ...aria}, ref) {
   return (
     <RSelect.Root
-      value={value === '' ? (options.some((o) => o.value === '') ? NONE : undefined) : value}
+      value={value === '' && options.some((o) => o.value === '') ? NONE : value}
       onValueChange={(v) => onChange(v === NONE ? '' : v)}
       disabled={disabled}
     >
@@ -304,6 +306,45 @@ export function StatusBadge({kind, value}: {kind: StatusKind; value: string | un
   );
 }
 
+// PhaseBadge shows a resource's main status. The reason and message the API
+// derived it from appear on hover and focus, so a badge always explains
+// itself.
+export function PhaseBadge({status}: {status: {phase: string; reason?: string; message?: string} | undefined}) {
+  const {t} = useI18n();
+  const style = statusStyle('phase', status?.phase);
+  if (!status || !style) return <span className="text-secondary">—</span>;
+  const badge = (
+    <Badge tone={style.tone} icon={style.icon}>
+      {style.label ? t(style.label) : status.phase}
+    </Badge>
+  );
+  if (!status.reason && !status.message) return badge;
+  return (
+    <Tooltip
+      content={
+        <span className="stack stack--s">
+          {status.reason && <strong>{status.reason}</strong>}
+          {status.message && <span>{status.message}</span>}
+        </span>
+      }
+    >
+      <span tabIndex={0} className="badge-trigger">
+        {badge}
+      </span>
+    </Tooltip>
+  );
+}
+
+// Tag shows a neutral attribute of an object (source, connection mode,
+// workload kind); attributes never take status colours.
+export function Tag({children, title}: {children: ReactNode; title?: string}) {
+  return (
+    <span className="badge" title={title}>
+      {children}
+    </span>
+  );
+}
+
 /* Message bar ------------------------------------------------------------- */
 
 export function Message({
@@ -342,19 +383,21 @@ export function ErrorMessage({error, onRetry}: {error: unknown; onRetry?: () => 
         : status === 409
           ? t('The request conflicts with the current state.')
           : t('Request failed');
+  // Retrying a refusal or a missing resource cannot succeed, and the server's wording only repeats the title.
+  const final = onRetry !== undefined && (status === 403 || status === 404);
   return (
     <Message
       tone="danger"
       title={title}
       actions={
-        onRetry && (
+        !final && onRetry && (
           <Button icon="refresh" onClick={onRetry}>
             {t('Retry')}
           </Button>
         )
       }
     >
-      {error instanceof Error && <span>{error.message}</span>}
+      {error instanceof Error && !final && <span>{error.message}</span>}
     </Message>
   );
 }

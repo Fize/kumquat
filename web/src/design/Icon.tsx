@@ -34,6 +34,12 @@ const paths = {
   adopt: 'M12 3v12M7 10l5 5 5-5M4 21h16',
   key: 'M15 7a4 4 0 1 1-3.9 5H3v4h3v-2h2v2h3.1A4 4 0 0 1 15 7z',
   pause: 'M8 5v14M16 5v14',
+  play: 'M7 4l13 8-13 8z',
+  undo: 'M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3',
+  scale: 'M4 14h6v6H4zM14 4h6v6h-6zM10 14l4-4M14 14h6v6h-6',
+  promote: 'M12 20V5M6 11l6-6 6 6',
+  lock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4',
+  unlock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 7.5-2',
 } as const;
 
 export type IconName = keyof typeof paths;

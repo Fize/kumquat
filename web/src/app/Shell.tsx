@@ -194,3 +194,16 @@ export function RequirePermission({resource, action = 'read'}: {resource: string
   }
   return <Outlet />;
 }
+
+// NotFound answers an address no page lives at, instead of silently showing
+// the overview.
+export function NotFound() {
+  const {t} = useI18n();
+  return (
+    <div className="empty">
+      <span className="empty__title">{t('Page not found')}</span>
+      <span>{t('Nothing lives at this address. Check the link, or start again from the overview.')}</span>
+      <Link to="/">{t('Back to overview')}</Link>
+    </div>
+  );
+}

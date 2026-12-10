@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {Link, useNavigate, useParams} from 'react-router-dom';
+import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
 import {endpoints} from '../../api/endpoints';
 import {useAllProjects, useApplications, useWorkspace, useWorkspaces} from '../../api/queries';
 import type {WorkspaceResource} from '../../api/types';
@@ -19,30 +19,31 @@ import {
   Message,
   PageHeader,
   QueryState,
+  Select,
   Tabs,
+  Tag,
+  needsAttention,
 } from '../../design';
 import {useSession} from '../../app/session';
 import {useScope} from '../../app/scope';
-import {AdoptDialog, DeleteResource, IdLink, JsonBlock, ModuleLink, ProjectLink, LifecycleBadge, OperationsTable, SyncHealth} from '../resources/shared';
+import {
+  AdoptDialog,
+  Conditions,
+  DeleteResource,
+ 
+  IdLink,
+  ModuleLink,
+  OperationsTable,
+  ProjectLink,
+  ResourceStatus,
+  Revisions,
+} from '../resources/shared';
+import {ConstraintsView, SelectorText} from '../resources/specViews';
+import {usageRatio} from '../../lib/desired';
 
 export function SelectorSummary({ws}: {ws: WorkspaceResource}) {
   const {t} = useI18n();
-  const selector = effectiveSelector(ws.desired.workspace);
-  if (!selector) return <span className="text-secondary">{t('No cluster selected')}</span>;
-  return (
-    <span className="row">
-      {Object.entries(selector.matchLabels ?? {}).map(([k, v]) => (
-        <code key={k}>
-          {k}={v}
-        </code>
-      ))}
-      {(selector.matchExpressions ?? []).map((e, i) => (
-        <code key={i}>
-          {e.key} {e.operator} {(e.values ?? []).join(',')}
-        </code>
-      ))}
-    </span>
-  );
+  return <SelectorText selector={effectiveSelector(ws.desired.workspace) ?? undefined} empty={t('No cluster selected')} />;
 }
 
 export function WorkspaceListPage() {
@@ -53,6 +54,8 @@ export function WorkspaceListPage() {
   const query = useWorkspaces();
   const apps = useApplications();
   const [search, setSearch] = useState('');
+  const [params, setParams] = useSearchParams();
+  const filter = params.get('show') ?? '';
   const [removing, setRemoving] = useState<WorkspaceResource | null>(null);
   const writable = can(user, 'workspace', 'write');
   const appCount = (id: string) => (apps.data ?? []).filter((a) => a.parentId === id).length;
@@ -74,6 +77,17 @@ export function WorkspaceListPage() {
         <Field label={t('Search')}>
           <Input type="search" value={search} placeholder={t('Name, namespace or ID')} onChange={(e) => setSearch(e.target.value)} />
         </Field>
+        <Field label={t('Show')}>
+          <Select
+            value={filter}
+            onChange={(show) => setParams(show ? {show} : {}, {replace: true})}
+            options={[
+              {value: '', label: t('All')},
+              {value: 'attention', label: t('Needs attention')},
+              {value: 'unassigned', label: t('Awaiting adoption')},
+            ]}
+          />
+        </Field>
       </div>
       <Card flush>
         <QueryState query={query}>
@@ -82,6 +96,8 @@ export function WorkspaceListPage() {
             const rows = items.filter(
               (w) =>
                 (w.state === 'unassigned' || inScope(w.moduleId)) &&
+                (filter !== 'attention' || needsAttention(w.status)) &&
+                (filter !== 'unassigned' || w.state === 'unassigned') &&
                 (!q || w.name.toLowerCase().includes(q) || w.id.includes(q) || (w.desired.workspace.namespace ?? '').includes(q)),
             );
             return (
@@ -107,16 +123,7 @@ export function WorkspaceListPage() {
                   },
                   {key: 'namespace', header: t('Namespace'), sortValue: (w) => w.desired.workspace.namespace ?? '', render: (w) => <code>{w.desired.workspace.namespace}</code>},
                   {key: 'selector', header: t('Cluster selection'), render: (w) => <SelectorSummary ws={w} />},
-                  {
-                    key: 'status',
-                    header: t('Status'),
-                    render: (w) => (
-                      <span className="row">
-                        <SyncHealth resource={w} />
-                        <LifecycleBadge state={w.state} />
-                      </span>
-                    ),
-                  },
+                  {key: 'status', header: t('Status'), sortValue: (w) => w.status.phase, render: (w) => <ResourceStatus resource={w} />},
                   {key: 'clusters', header: t('Clusters'), render: (w) => w.observed.workspace?.appliedClusters?.length ?? 0},
                   {key: 'apps', header: t('Applications'), sortValue: (w) => appCount(w.id), render: (w) => appCount(w.id)},
                   {
@@ -167,7 +174,7 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
   const [removing, setRemoving] = useState(false);
   const [adopting, setAdopting] = useState(false);
   const unassigned = ws.state === 'unassigned';
-  const writable = can(user, 'workspace', 'write');
+  const writable = can(user, 'workspace', 'write') && ws.source === 'api' && ws.syncState !== 'deleting';
   const children = (apps.data ?? []).filter((a) => a.parentId === ws.id);
   const observed = ws.observed.workspace;
   const projects = useAllProjects(adopting);
@@ -179,8 +186,7 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
         title={
           <span className="row">
             {ws.name}
-            <SyncHealth resource={ws} />
-            <LifecycleBadge state={ws.state} />
+            <ResourceStatus resource={ws} />
           </span>
         }
         description={<code>{ws.id}</code>}
@@ -216,6 +222,7 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
             value: 'overview',
             label: t('Overview'),
             content: (
+              <div className="stack">
               <div className="grid-2">
                 <Card title={t('Summary')}>
                   <dl className="meta">
@@ -235,8 +242,12 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
                     <dd>
                       <SelectorSummary ws={ws} />
                     </dd>
+                    <dt>{t('Revision')}</dt>
+                    <dd>#{ws.revision}</dd>
                     <dt>{t('Source')}</dt>
-                    <dd>{ws.source}</dd>
+                    <dd>
+                      <Tag>{ws.source}</Tag>
+                    </dd>
                     <dt>{t('Observed at')}</dt>
                     <dd>{formatTime(ws.observedAt, locale)}</dd>
                   </dl>
@@ -264,6 +275,10 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
                   )}
                 </Card>
               </div>
+              <Card title={t('Conditions')} flush>
+                <Conditions conditions={observed?.conditions} />
+              </Card>
+              </div>
             ),
           },
           {
@@ -290,16 +305,30 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
                   empty={<Empty title={t('No applications in this workspace')} />}
                   columns={[
                     {key: 'name', header: t('Name'), render: (a) => <Link to={`/applications/${a.id}`}>{a.name}</Link>},
-                    {key: 'kind', header: t('Workload'), render: (a) => <Badge>{a.desired.application.workload.kind}</Badge>},
-                    {key: 'status', header: t('Status'), render: (a) => <SyncHealth resource={a} />},
+                    {key: 'kind', header: t('Workload'), render: (a) => <Tag>{a.desired.application.workload.kind}</Tag>},
+                    {key: 'status', header: t('Status'), render: (a) => <ResourceStatus resource={a} />},
                     {key: 'id', header: t('ID'), render: (a) => <IdLink id={a.id} />},
                   ]}
                 />
               </Card>
             ),
           },
-          {value: 'desired', label: t('Desired state'), content: <JsonBlock value={ws.desired} label={t('Desired state')} />},
-          {value: 'observed', label: t('Observed state'), content: <JsonBlock value={ws.observed} label={t('Observed state')} />},
+          {value: 'quota', label: t('Quota usage'), content: <QuotaUsage ws={ws} />},
+          {
+            value: 'configuration',
+            label: t('Configuration'),
+            content: (
+              <div className="stack">
+                <Card title={t('Cluster selection')}>
+                  <SelectorSummary ws={ws} />
+                </Card>
+                <Card title={t('Resource constraints')}>
+                  <ConstraintsView constraints={ws.desired.workspace.resourceConstraints} />
+                </Card>
+              </div>
+            ),
+          },
+          {value: 'revisions', label: t('Revisions'), content: <Revisions kind="workspace" resource={ws} writable={writable && !unassigned} />},
           {value: 'operations', label: t('Operations'), content: <OperationsTable resourceId={ws.id} />},
         ]}
       />
@@ -313,5 +342,46 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
         adopt={(projectId, key) => endpoints.adoptExistingWorkspace(ws.id, projectId, key)}
       />
     </>
+  );
+}
+
+// QuotaUsage shows, per cluster, how much of the workspace quota the
+// namespace uses there.
+function QuotaUsage({ws}: {ws: WorkspaceResource}) {
+  const {t} = useI18n();
+  const quota = ws.observed.workspace?.quota ?? [];
+  if (!quota.length) {
+    return (
+      <Card>
+        <Empty title={t('No quota reported')}>
+          {ws.desired.workspace.resourceConstraints?.quota ? t('Usage appears after the engine reports it.') : t('This workspace sets no quota. Edit it to add one.')}
+        </Empty>
+      </Card>
+    );
+  }
+  return (
+    <div className="grid-2">
+      {quota.map((q) => (
+        <Card key={q.cluster} title={q.cluster}>
+          <div className="stack stack--s">
+            {Object.entries(q.hard ?? {}).map(([name, hard]) => {
+              const used = q.used?.[name] ?? '0';
+              const ratio = usageRatio(used, hard);
+              return (
+                <div key={name} className="meter">
+                  <span className="mono text-small">{name}</span>
+                  <div className="bar" role="meter" aria-label={name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={ratio === null ? undefined : Math.round(ratio * 100)}>
+                    <div className={`bar__fill ${ratio !== null && ratio >= 0.9 ? 'bar__fill--warning' : ''}`} style={{inlineSize: `${(ratio ?? 0) * 100}%`}} />
+                  </div>
+                  <span className="mono text-small">
+                    {used} / {hard}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      ))}
+    </div>
   );
 }

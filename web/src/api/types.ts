@@ -1,6 +1,4 @@
-// Domain types for the console. Leaf shapes come from the generated OpenAPI
-// schema; free-form objects (`type: object` in the contract) are widened to
-// records because the generator renders them as `Record<string, never>`.
+// Domain types for the console, taken from the generated OpenAPI schema.
 import type {components} from './schema';
 
 type S = components['schemas'];
@@ -28,22 +26,31 @@ export type JobAttributes = S['JobAttributes'];
 export type Resiliency = S['ResiliencyPolicy'];
 export type WorkloadKind = S['WorkloadRef']['kind'];
 
-export interface Container extends Omit<S['Container'], never> {}
-
-export interface PolicyOverride extends Omit<S['PolicyOverride'], 'resources'> {
-  resources?: Json;
-}
-
-export interface ApplicationDesired
-  extends Omit<S['ApplicationDesired'], 'clusterAffinity' | 'rolloutStrategy' | 'overrides'> {
-  clusterAffinity?: Json;
-  rolloutStrategy?: Json;
-  overrides?: PolicyOverride[];
-}
-
-export interface WorkspaceDesired extends Omit<S['WorkspaceDesired'], 'resourceConstraints'> {
-  resourceConstraints?: Json;
-}
+export type Container = S['Container'];
+export type PolicyOverride = S['PolicyOverride'];
+export type ResourceList = S['ResourceList'];
+export type ResourceRequirements = S['ResourceRequirements'];
+export type ClusterAffinity = S['ClusterAffinity'];
+export type ClusterSelectorTerm = S['ClusterSelectorTerm'];
+export type ClusterSelectorRequirement = S['ClusterSelectorRequirement'];
+export type RolloutStrategy = S['RolloutStrategy'];
+export type CanaryStep = S['CanaryStep'];
+export type ApplicationDesired = S['ApplicationDesired'];
+export type WorkspaceConstraints = S['WorkspaceConstraints'];
+export type LimitRangeItem = S['LimitRangeItem'];
+export type WorkspaceDesired = S['WorkspaceDesired'];
+export type Condition = S['Condition'];
+export type RolloutProgress = S['RolloutProgress'];
+export type ClusterApplicationStatus = S['ClusterApplicationStatus'];
+export type ResourceStatus = S['ResourceStatus'];
+export type Phase = ResourceStatus['phase'];
+export type OperationEvent = S['OperationEvent'];
+export type OperationAction = S['OperationAction'];
+export type OperationState = S['OperationState'];
+export type PermissionInput = S['PermissionInput'];
+export type WorkspaceRevision = S['WorkspaceRevision'];
+export type ApplicationRevision = S['ApplicationRevision'];
+export type Revision = WorkspaceRevision | ApplicationRevision;
 
 export type SyncState = S['ResourceBase']['syncState'];
 export type ResourceKind = 'workspace' | 'application' | 'cluster';
@@ -105,3 +112,4 @@ export interface WorkspaceCreate {
 export interface WorkspaceUpdate {
   desired: {workspace: WorkspaceDesired};
 }
+export type RoleCreate = S['RoleCreate'];

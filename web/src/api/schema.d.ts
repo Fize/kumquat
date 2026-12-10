@@ -89,6 +89,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/users/{id}/reset-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Sets a new password for another user. Your own password is changed with /auth/change-password (409 here). Only admins reset an admin's password. */
+        post: operations["resetUserPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/users/{id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description A disabled user cannot sign in, and every request with a token they already hold is refused with 401. Not for your own account (409); the last active admin cannot be disabled (403). */
+        post: operations["disableUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/users/{id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["enableUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/roles": {
         parameters: {
             query?: never;
@@ -98,7 +154,8 @@ export interface paths {
         };
         get: operations["listRoles"];
         put?: never;
-        post?: never;
+        /** @description Creates a custom role. A non-admin can only grant what their own role allows (403). */
+        post: operations["createRole"];
         delete?: never;
         options?: never;
         head?: never;
@@ -115,9 +172,11 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getRole"];
-        put?: never;
+        /** @description Renames a custom role; builtin roles keep their names (409). */
+        put: operations["renameRole"];
         post?: never;
-        delete?: never;
+        /** @description Deletes a custom role. Builtin roles and roles held by users are 409. */
+        delete: operations["deleteRole"];
         options?: never;
         head?: never;
         patch?: never;
@@ -133,7 +192,8 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getRolePermissions"];
-        put?: never;
+        /** @description Replaces the whole permission table. The admin role's table is fixed (409); a non-admin can neither change their own role nor grant what they lack (403). */
+        put: operations["setRolePermissions"];
         post?: never;
         delete?: never;
         options?: never;
@@ -239,6 +299,7 @@ export interface paths {
             };
             cookie?: never;
         };
+        /** @description Projects of the module and of every module beneath it. */
         get: operations["listProjectsByModule"];
         put?: never;
         post?: never;
@@ -300,6 +361,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workspaces/{id}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        /** @description Desired-state history, newest first. Every change (create, update, action, rollback) is one revision. */
+        get: operations["listWorkspaceRevisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Makes an earlier revision's desired state the next revision. 409 for the current revision or a resource not managed here; 404 for an unknown revision. The namespace cannot change while the workspace has applications (409). */
+        post: operations["rollbackWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/applications": {
         parameters: {
             query?: never;
@@ -346,6 +445,139 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["adoptExistingApplication"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{id}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        /** @description Desired-state history, newest first. Every change (create, update, action, rollback) is one revision. */
+        get: operations["listApplicationRevisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Makes an earlier revision's desired state the next revision. 409 for the current revision or a resource not managed here; 404 for an unknown revision. The rollout control and restart time stay as they are. */
+        post: operations["rollbackApplication"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{id}/scale": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Sets the replica count. Deployment, StatefulSet and ReplicaSet only (409 otherwise). */
+        post: operations["scaleApplication"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{id}/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Restarts every pod once by stamping the pod template with the request time (desired.application.restartedAt). */
+        post: operations["restartApplication"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{id}/rollout/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Holds the rollout at its current step on every cluster. 409 without a rollout strategy or when already paused. */
+        post: operations["pauseApplicationRollout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{id}/rollout/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Continues a paused rollout. 409 when it is not paused. */
+        post: operations["resumeApplicationRollout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/applications/{id}/rollout/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Approves the step clusters wait at (observed rollout phase Paused), so they continue to the next one. 409 when no cluster waits. */
+        post: operations["promoteApplicationRollout"];
         delete?: never;
         options?: never;
         head?: never;
@@ -452,9 +684,29 @@ export interface paths {
             };
             cookie?: never;
         };
+        /** @description Includes the timeline (events): accepted, then every Engine attempt. */
         get: operations["getOperation"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/operations/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Queues a failed operation again. Requires write permission on the kind of resource it changed. Only the latest desired revision can be retried, with nothing else queued for the resource (409 otherwise); to undo later changes, roll back instead. Operations cannot be cancelled: a desired revision, once accepted, is converged to until a newer one replaces it. */
+        post: operations["retryOperation"];
         delete?: never;
         options?: never;
         head?: never;
@@ -476,6 +728,39 @@ export interface components {
             oldPassword: string;
             /** Format: password */
             newPassword: string;
+        };
+        PasswordResetRequest: {
+            /** Format: password */
+            newPassword: string;
+        };
+        PermissionInput: {
+            /** @enum {string} */
+            resource: "*" | "module" | "project" | "user" | "role" | "cluster" | "addon" | "application" | "workspace";
+            /**
+             * @description write also authorizes deletes.
+             * @enum {string}
+             */
+            action: "*" | "read" | "write";
+            /** @enum {string} */
+            effect: "allow" | "deny";
+        };
+        RoleCreate: {
+            name: string;
+            permissions?: components["schemas"]["PermissionInput"][];
+        };
+        RoleRename: {
+            name: string;
+        };
+        RolePermissions: {
+            permissions: components["schemas"]["PermissionInput"][];
+        };
+        RollbackRequest: {
+            /** Format: int64 */
+            revision: number;
+        };
+        ScaleRequest: {
+            /** Format: int32 */
+            replicas: number;
         };
         UserCreate: {
             username: string;
@@ -538,9 +823,17 @@ export interface components {
             clusterSelector?: components["schemas"]["LabelSelector"];
             image?: string;
             env?: components["schemas"]["EnvironmentVariable"][];
-            resources?: Record<string, never>;
+            resources?: components["schemas"]["ResourceRequirements"];
             command?: string[];
             args?: string[];
+        };
+        /** @description Resource name (cpu, memory, pods, ...) to quantity. */
+        ResourceList: {
+            [key: string]: string;
+        };
+        ResourceRequirements: {
+            requests?: components["schemas"]["ResourceList"];
+            limits?: components["schemas"]["ResourceList"];
         };
         Container: {
             name: string;
@@ -548,6 +841,7 @@ export interface components {
             command?: string[];
             args?: string[];
             env?: components["schemas"]["EnvironmentVariable"][];
+            resources?: components["schemas"]["ResourceRequirements"];
         };
         PodTemplate: {
             labels?: {
@@ -593,6 +887,87 @@ export interface components {
             minAvailable?: number | string;
             maxUnavailable?: number | string;
         };
+        ClusterSelectorRequirement: {
+            key: string;
+            /** @enum {string} */
+            operator: "In" | "NotIn" | "Exists" | "DoesNotExist" | "Gt" | "Lt";
+            values?: string[];
+        };
+        /** @description Matches a cluster when every expression matches its labels. */
+        ClusterSelectorTerm: {
+            matchExpressions: components["schemas"]["ClusterSelectorRequirement"][];
+        };
+        WeightedClusterSelectorTerm: {
+            /** Format: int32 */
+            weight: number;
+            preference: components["schemas"]["ClusterSelectorTerm"];
+        };
+        /** @description A cluster qualifies when it matches any required term; among qualifying clusters, those matching preferred terms score higher by the weights. */
+        ClusterAffinity: {
+            required?: components["schemas"]["ClusterSelectorTerm"][];
+            preferred?: components["schemas"]["WeightedClusterSelectorTerm"][];
+        };
+        IntOrPercent: number | string;
+        /** @description Exactly one of manual (wait for promotion) or durationSeconds. */
+        RolloutPause: {
+            /** @enum {boolean} */
+            manual?: true;
+            /** Format: int32 */
+            durationSeconds?: number;
+        };
+        CanaryStep: {
+            replicas: components["schemas"]["IntOrPercent"];
+            pause?: components["schemas"]["RolloutPause"];
+        };
+        CanaryStrategy: {
+            steps: components["schemas"]["CanaryStep"][];
+        };
+        BlueGreenStrategy: {
+            activeService: string;
+            previewService?: string;
+            /** @enum {string} */
+            promotionPolicy: "Automatic" | "Manual";
+            /** Format: int32 */
+            scaleDownDelaySeconds?: number;
+        };
+        ClusterOrder: {
+            /** @enum {string} */
+            mode: "Sequential" | "Parallel";
+            /** @description Required for Sequential: every placed cluster, in release order. */
+            clusters?: string[];
+        };
+        /** @description Changed by the rollout actions (pause, resume, promote); an update keeps the current control. */
+        RolloutControl: {
+            paused?: boolean;
+            /**
+             * Format: int32
+             * @description Steps up to this one (1-based) are approved.
+             */
+            approvedStep?: number;
+        };
+        RolloutPatch: {
+            /** @enum {string} */
+            op: "add" | "remove" | "replace" | "test";
+            path: string;
+            /** @description Any JSON value. */
+            value?: unknown;
+        };
+        RolloutProviderConfig: {
+            kruise?: {
+                patches?: components["schemas"]["RolloutPatch"][];
+            };
+        };
+        RolloutStrategy: {
+            /** @enum {string} */
+            provider: "Kumquat" | "Kruise";
+            /** @enum {string} */
+            type: "Canary" | "BlueGreen";
+            canary?: components["schemas"]["CanaryStrategy"];
+            blueGreen?: components["schemas"]["BlueGreenStrategy"];
+            clusterOrder?: components["schemas"]["ClusterOrder"];
+            control?: components["schemas"]["RolloutControl"];
+            providerConfig?: components["schemas"]["RolloutProviderConfig"];
+        };
         ApplicationDesired: {
             workload: components["schemas"]["WorkloadRef"];
             selector?: components["schemas"]["LabelSelector"];
@@ -602,11 +977,34 @@ export interface components {
             schedule?: string;
             suspend?: boolean;
             jobAttributes?: components["schemas"]["JobAttributes"];
-            clusterAffinity?: Record<string, never>;
+            clusterAffinity?: components["schemas"]["ClusterAffinity"];
             clusterTolerations?: components["schemas"]["Toleration"][];
             overrides?: components["schemas"]["PolicyOverride"][];
             resiliency?: components["schemas"]["ResiliencyPolicy"];
-            rolloutStrategy?: Record<string, never>;
+            rolloutStrategy?: components["schemas"]["RolloutStrategy"];
+            /**
+             * Format: date-time
+             * @description Time of the last restart request (POST /applications/{id}/restart). An update keeps the current value.
+             */
+            restartedAt?: string;
+        };
+        LimitRangeItem: {
+            /** @enum {string} */
+            type: "Container" | "Pod" | "PersistentVolumeClaim";
+            max?: components["schemas"]["ResourceList"];
+            min?: components["schemas"]["ResourceList"];
+            default?: components["schemas"]["ResourceList"];
+            defaultRequest?: components["schemas"]["ResourceList"];
+            maxLimitRequestRatio?: components["schemas"]["ResourceList"];
+        };
+        /** @description Quota and default limits of the workspace namespace on every cluster. */
+        WorkspaceConstraints: {
+            quota?: {
+                hard: components["schemas"]["ResourceList"];
+            };
+            limitRange?: {
+                limits: components["schemas"]["LimitRangeItem"][];
+            };
         };
         WorkspaceDesired: {
             namespace?: string;
@@ -614,7 +1012,7 @@ export interface components {
                 [key: string]: string;
             };
             clusterSelector?: components["schemas"]["LabelSelector"];
-            resourceConstraints?: Record<string, never>;
+            resourceConstraints?: components["schemas"]["WorkspaceConstraints"];
         };
         WorkspaceDesiredState: {
             workspace: components["schemas"]["WorkspaceDesired"];
@@ -640,7 +1038,7 @@ export interface components {
             workspaceId: components["schemas"]["PublicID"];
             desired: components["schemas"]["ApplicationDesiredState"];
         };
-        /** @description desired, when present, replaces the whole desired state; send the full object obtained from GET. There is no separate scale endpoint: change replicas through this full update. */
+        /** @description desired, when present, replaces the whole desired state; send the full object obtained from GET. The rollout control and restartedAt belong to the actions (scale, restart, rollout/*) and keep their current values. */
         ApplicationUpdate: {
             /** @description Immutable. Omit, or send the current name; a different value returns 409. */
             name?: string;
@@ -674,6 +1072,35 @@ export interface components {
         ClusterAddonsUpdate: {
             addons: components["schemas"]["ClusterAddon"][];
         };
+        Condition: {
+            type: string;
+            /** @enum {string} */
+            status: "True" | "False" | "Unknown";
+            reason?: string;
+            message?: string;
+            /** Format: date-time */
+            lastTransitionTime: string;
+        };
+        RolloutProgress: {
+            /** @enum {string} */
+            phase: "Pending" | "Initial" | "Progressing" | "Paused" | "Succeeded" | "Failed";
+            /**
+             * Format: int32
+             * @description Counts from 0.
+             */
+            currentStep: number;
+            /** Format: int32 */
+            candidateReplicas: number;
+            /** Format: int32 */
+            stableReplicas: number;
+            /** Format: int32 */
+            updatedReplicas: number;
+            /** Format: int32 */
+            readyReplicas: number;
+            message?: string;
+            /** Format: date-time */
+            lastUpdateTime?: string;
+        };
         ClusterApplicationStatus: {
             clusterName: string;
             phase: string;
@@ -681,7 +1108,10 @@ export interface components {
             replicas: number;
             /** Format: int32 */
             readyReplicas: number;
+            /** Format: int32 */
+            availableReplicas: number;
             message?: string;
+            rollout?: components["schemas"]["RolloutProgress"];
         };
         ApplicationObserved: {
             schedulingPhase: string;
@@ -691,6 +1121,8 @@ export interface components {
             /** Format: int32 */
             globalReadyReplicas: number;
             clusters?: components["schemas"]["ClusterApplicationStatus"][];
+            /** @description Engine observations, such as Scheduled with the reason no cluster fits. */
+            conditions?: components["schemas"]["Condition"][];
         };
         WorkspaceClusterError: {
             name: string;
@@ -698,10 +1130,18 @@ export interface components {
             /** Format: date-time */
             lastTransitionTime: string;
         };
+        WorkspaceQuotaUsage: {
+            cluster: string;
+            hard?: components["schemas"]["ResourceList"];
+            used?: components["schemas"]["ResourceList"];
+        };
         WorkspaceObserved: {
             ready: boolean;
             appliedClusters?: string[];
             failedClusters?: components["schemas"]["WorkspaceClusterError"][];
+            /** @description Quota of the workspace namespace on each cluster. */
+            quota?: components["schemas"]["WorkspaceQuotaUsage"][];
+            conditions?: components["schemas"]["Condition"][];
         };
         /** @description Kubernetes label syntax. Matched by workspace clusterMatchLabels / clusterSelector. kumquat.io/registration-source and app.kubernetes.io/managed-by are reserved. */
         ClusterLabels: {
@@ -759,6 +1199,23 @@ export interface components {
             deleting?: boolean;
             /** @description What the deletion still waits for: applications placed on a Hub cluster, workspace namespaces, or a running Edge agent. */
             deletionBlocked?: string;
+            nodes?: components["schemas"]["NodeCount"];
+            resources?: components["schemas"]["ClusterResourceUsage"][];
+            conditions?: components["schemas"]["Condition"][];
+        };
+        NodeCount: {
+            total: number;
+            ready: number;
+        };
+        /** @description One resource of the cluster, summed over its nodes. Quantities as strings. */
+        ClusterResourceUsage: {
+            name: string;
+            /** @description What the nodes can run. */
+            allocatable: string;
+            /** @description Requested by running pods. */
+            allocated: string;
+            /** @description Requested by pods waiting to be scheduled. */
+            allocating?: string;
         };
         ObservedState: {
             application?: components["schemas"]["ApplicationObserved"];
@@ -766,7 +1223,22 @@ export interface components {
             cluster?: components["schemas"]["ClusterObserved"];
         };
         EmptyDesiredState: Record<string, never>;
+        /** @description The one status of a resource, derived from its lifecycle, configuration sync and what Engine observes. A resource takes the first phase of its kind that applies, in this order. Cluster: Deleting, AwaitingAdoption, Adopting, Failed, Rejected, Offline, Connecting, Progressing (labels being applied), Ready. Application: Deleting, Unsupported, AwaitingAdoption, Adopting, Failed, Stale, Unschedulable, PartiallyFailed (Failed when no cluster took the workload), Degraded, Paused, Suspended, Progressing, Healthy, Unknown. Workspace: Deleting, Unsupported, AwaitingAdoption, Adopting, Failed, Stale, PartiallyFailed, Progressing, Ready. */
+        ResourceStatus: {
+            /** @enum {string} */
+            phase: "Deleting" | "AwaitingAdoption" | "Adopting" | "Unsupported" | "Failed" | "Stale" | "Rejected" | "Offline" | "Connecting" | "Ready" | "Unschedulable" | "Degraded" | "Paused" | "Suspended" | "Progressing" | "Healthy" | "Unknown" | "PartiallyFailed";
+            /** @description Machine-readable cause, such as AgentRegistered, HeartbeatTimedOut, Unschedulable, AwaitingPromotion or RetryingApply. */
+            reason?: string;
+            /** @description Explains the reason. */
+            message?: string;
+        };
         ResourceBase: {
+            status: components["schemas"]["ResourceStatus"];
+            /**
+             * Format: int64
+             * @description Current desired-state revision.
+             */
+            revision: number;
             id: components["schemas"]["PublicID"];
             /** @enum {string} */
             kind: "workspace" | "application" | "cluster";
@@ -819,18 +1291,51 @@ export interface components {
             kind: "ClusterResource";
         };
         Resource: components["schemas"]["WorkspaceResource"] | components["schemas"]["ApplicationResource"] | components["schemas"]["ClusterResource"];
+        /** @enum {string} */
+        OperationAction: "apply" | "configure" | "delete" | "adopt" | "adopt-existing" | "scale" | "restart" | "rollout-pause" | "rollout-resume" | "rollout-promote" | "rollback";
+        /** @enum {string} */
+        OperationState: "pending" | "running" | "retrying" | "succeeded" | "failed";
+        OperationEvent: {
+            /** @enum {string} */
+            type: "accepted" | "started" | "attempt-failed" | "succeeded" | "failed" | "discarded" | "retried";
+            message?: string;
+            /** Format: date-time */
+            at: string;
+        };
         Operation: {
             id: components["schemas"]["PublicID"];
             resourceId: components["schemas"]["PublicID"];
-            /** @enum {string} */
-            action: "apply" | "configure" | "delete" | "adopt" | "adopt-existing";
-            /** @enum {string} */
-            state: "pending" | "retrying" | "succeeded" | "failed";
+            action: components["schemas"]["OperationAction"];
+            state: components["schemas"]["OperationState"];
             error?: string;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
             updatedAt: string;
+            /** @description Username of the submitter; system for repairs Kumquat queued itself. Absent on the 202 of a new request. */
+            actor?: string;
+            resourceName?: string;
+            /** @enum {string} */
+            resourceKind?: "workspace" | "application" | "cluster";
+            /** @description Timeline, only on GET /operations/{id} and retry. */
+            events?: components["schemas"]["OperationEvent"][];
+        };
+        RevisionBase: {
+            /** Format: int64 */
+            revision: number;
+            /** @description create, adopt, apply (update), an action name or rollback. */
+            action: string;
+            actor: string;
+            operationId?: components["schemas"]["PublicID"];
+            /** Format: date-time */
+            createdAt: string;
+            current: boolean;
+        };
+        WorkspaceRevision: components["schemas"]["RevisionBase"] & {
+            desired: components["schemas"]["WorkspaceDesiredState"];
+        };
+        ApplicationRevision: components["schemas"]["RevisionBase"] & {
+            desired: components["schemas"]["ApplicationDesiredState"];
         };
         ErrorEnvelope: {
             code: number;
@@ -839,6 +1344,8 @@ export interface components {
         RoleDTO: {
             id: components["schemas"]["PublicID"];
             name: string;
+            /** @description admin, member and guest: not renamed or deleted; the admin permissions are fixed. */
+            builtin: boolean;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -863,6 +1370,7 @@ export interface components {
             /** Format: email */
             email: string;
             nickname: string;
+            disabled: boolean;
             roleId?: components["schemas"]["PublicID"];
             role?: components["schemas"]["RoleDTO"];
             moduleId?: components["schemas"]["PublicID"];
@@ -998,6 +1506,22 @@ export interface components {
             message: string;
             data: components["schemas"]["Pagination"] & {
                 list?: components["schemas"]["Operation"][];
+            };
+        };
+        WorkspaceRevisionListEnvelope: {
+            /** @enum {integer} */
+            code: 0;
+            message: string;
+            data: components["schemas"]["Pagination"] & {
+                list?: components["schemas"]["WorkspaceRevision"][];
+            };
+        };
+        ApplicationRevisionListEnvelope: {
+            /** @enum {integer} */
+            code: 0;
+            message: string;
+            data: components["schemas"]["Pagination"] & {
+                list?: components["schemas"]["ApplicationRevision"][];
             };
         };
         ClusterAddonsEnvelope: {
@@ -1143,6 +1667,24 @@ export interface components {
                 "application/json": components["schemas"]["OperationListEnvelope"];
             };
         };
+        /** @description Workspace revisions */
+        WorkspaceRevisionList: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["WorkspaceRevisionListEnvelope"];
+            };
+        };
+        /** @description Application revisions */
+        ApplicationRevisionList: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ApplicationRevisionListEnvelope"];
+            };
+        };
         /** @description Operation */
         Operation: {
             headers: {
@@ -1261,6 +1803,36 @@ export interface components {
         ClusterUpdate: {
             content: {
                 "application/json": components["schemas"]["ClusterUpdate"];
+            };
+        };
+        PasswordReset: {
+            content: {
+                "application/json": components["schemas"]["PasswordResetRequest"];
+            };
+        };
+        RoleCreate: {
+            content: {
+                "application/json": components["schemas"]["RoleCreate"];
+            };
+        };
+        RoleRename: {
+            content: {
+                "application/json": components["schemas"]["RoleRename"];
+            };
+        };
+        RolePermissions: {
+            content: {
+                "application/json": components["schemas"]["RolePermissions"];
+            };
+        };
+        Rollback: {
+            content: {
+                "application/json": components["schemas"]["RollbackRequest"];
+            };
+        };
+        Scale: {
+            content: {
+                "application/json": components["schemas"]["ScaleRequest"];
             };
         };
     };
@@ -1392,6 +1964,58 @@ export interface operations {
             404: components["responses"]["Error"];
         };
     };
+    resetUserPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["PasswordReset"];
+        responses: {
+            200: components["responses"]["Message"];
+            400: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    disableUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["User"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    enableUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["User"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
     listRoles: {
         parameters: {
             query?: never;
@@ -1403,6 +2027,21 @@ export interface operations {
         responses: {
             200: components["responses"]["RoleList"];
             403: components["responses"]["Error"];
+        };
+    };
+    createRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["RoleCreate"];
+        responses: {
+            200: components["responses"]["Role"];
+            400: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
         };
     };
     getRole: {
@@ -1421,6 +2060,41 @@ export interface operations {
             404: components["responses"]["Error"];
         };
     };
+    renameRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["RoleRename"];
+        responses: {
+            200: components["responses"]["Role"];
+            400: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    deleteRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Message"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
     getRolePermissions: {
         parameters: {
             query?: never;
@@ -1435,6 +2109,24 @@ export interface operations {
             200: components["responses"]["PermissionList"];
             403: components["responses"]["Error"];
             404: components["responses"]["Error"];
+        };
+    };
+    setRolePermissions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["RolePermissions"];
+        responses: {
+            200: components["responses"]["PermissionList"];
+            400: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
         };
     };
     listModules: {
@@ -1718,6 +2410,43 @@ export interface operations {
             409: components["responses"]["Error"];
         };
     };
+    listWorkspaceRevisions: {
+        parameters: {
+            query?: {
+                page?: components["parameters"]["Page"];
+                size?: components["parameters"]["Size"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["WorkspaceRevisionList"];
+            404: components["responses"]["Error"];
+        };
+    };
+    rollbackWorkspace: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Rollback"];
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
     listApplications: {
         parameters: {
             query?: never;
@@ -1812,6 +2541,138 @@ export interface operations {
             202: components["responses"]["Accepted"];
             400: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    listApplicationRevisions: {
+        parameters: {
+            query?: {
+                page?: components["parameters"]["Page"];
+                size?: components["parameters"]["Size"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["ApplicationRevisionList"];
+            404: components["responses"]["Error"];
+        };
+    };
+    rollbackApplication: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Rollback"];
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    scaleApplication: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Scale"];
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    restartApplication: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    pauseApplicationRollout: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    resumeApplicationRollout: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    promoteApplicationRollout: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
             409: components["responses"]["Error"];
         };
     };
@@ -1949,6 +2810,9 @@ export interface operations {
         parameters: {
             query?: {
                 resourceId?: components["schemas"]["PublicID"];
+                state?: components["schemas"]["OperationState"];
+                kind?: "workspace" | "application" | "cluster";
+                action?: components["schemas"]["OperationAction"];
                 page?: components["parameters"]["Page"];
                 size?: components["parameters"]["Size"];
             };
@@ -1975,6 +2839,23 @@ export interface operations {
         responses: {
             200: components["responses"]["Operation"];
             404: components["responses"]["Error"];
+        };
+    };
+    retryOperation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PublicID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: components["responses"]["Accepted"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
         };
     };
 }

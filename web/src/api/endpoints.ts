@@ -16,13 +16,19 @@ import type {
   ModuleCreate,
   ModuleUpdate,
   Operation,
+  OperationAction,
+  OperationState,
   Page,
   Permission,
+  PermissionInput,
   Project,
   ProjectCreate,
   ProjectUpdate,
   PublicID,
   Role,
+  RoleCreate,
+  ApplicationRevision,
+  WorkspaceRevision,
   User,
   UserCreate,
   UserUpdate,
@@ -34,6 +40,13 @@ import type {
 export interface Paging {
   page?: number;
   size?: number;
+}
+
+export interface OperationFilter extends Paging {
+  resourceId?: PublicID;
+  state?: OperationState;
+  kind?: 'workspace' | 'application' | 'cluster';
+  action?: OperationAction;
 }
 
 const path = (...parts: string[]) => '/' + parts.map(encodeURIComponent).join('/');
@@ -53,12 +66,21 @@ export const endpoints = {
   createUser: (body: UserCreate) => request<User>({method: 'POST', url: '/users', data: body}),
   updateUser: (id: PublicID, body: UserUpdate) => request<User>({method: 'PUT', url: path('users', id), data: body}),
   deleteUser: (id: PublicID) => request<null>({method: 'DELETE', url: path('users', id)}),
+  resetUserPassword: (id: PublicID, newPassword: string) =>
+    request<null>({method: 'POST', url: path('users', id, 'reset-password'), data: {newPassword}}),
+  disableUser: (id: PublicID) => request<User>({method: 'POST', url: path('users', id, 'disable')}),
+  enableUser: (id: PublicID) => request<User>({method: 'POST', url: path('users', id, 'enable')}),
 
   // roles
   listRoles: () => request<Role[]>({url: '/roles'}),
   getRole: (id: PublicID) => request<Role>({url: path('roles', id)}),
   getRolePermissions: (id: PublicID) =>
     request<{permissions: Permission[]}>({url: path('roles', id, 'permissions')}),
+  createRole: (body: RoleCreate) => request<Role>({method: 'POST', url: '/roles', data: body}),
+  renameRole: (id: PublicID, name: string) => request<Role>({method: 'PUT', url: path('roles', id), data: {name}}),
+  deleteRole: (id: PublicID) => request<null>({method: 'DELETE', url: path('roles', id)}),
+  setRolePermissions: (id: PublicID, permissions: PermissionInput[]) =>
+    request<{permissions: Permission[]}>({method: 'PUT', url: path('roles', id, 'permissions'), data: {permissions}}),
 
   // modules
   listModules: () => request<Module[]>({url: '/modules'}),
@@ -95,6 +117,10 @@ export const endpoints = {
       data: {projectId},
       headers: idem(key),
     }),
+  listWorkspaceRevisions: (id: PublicID, paging: Paging) =>
+    request<Page<WorkspaceRevision>>({url: path('workspaces', id, 'revisions'), params: paging}),
+  rollbackWorkspace: (id: PublicID, revision: number, key: string) =>
+    request<Operation>({method: 'POST', url: path('workspaces', id, 'rollback'), data: {revision}, headers: idem(key)}),
 
   // applications
   listApplications: () => request<Items<ApplicationResource>>({url: '/applications'}),
@@ -112,6 +138,20 @@ export const endpoints = {
       data: {workspaceId},
       headers: idem(key),
     }),
+  listApplicationRevisions: (id: PublicID, paging: Paging) =>
+    request<Page<ApplicationRevision>>({url: path('applications', id, 'revisions'), params: paging}),
+  rollbackApplication: (id: PublicID, revision: number, key: string) =>
+    request<Operation>({method: 'POST', url: path('applications', id, 'rollback'), data: {revision}, headers: idem(key)}),
+  scaleApplication: (id: PublicID, replicas: number, key: string) =>
+    request<Operation>({method: 'POST', url: path('applications', id, 'scale'), data: {replicas}, headers: idem(key)}),
+  restartApplication: (id: PublicID, key: string) =>
+    request<Operation>({method: 'POST', url: path('applications', id, 'restart'), headers: idem(key)}),
+  pauseApplicationRollout: (id: PublicID, key: string) =>
+    request<Operation>({method: 'POST', url: path('applications', id, 'rollout', 'pause'), headers: idem(key)}),
+  resumeApplicationRollout: (id: PublicID, key: string) =>
+    request<Operation>({method: 'POST', url: path('applications', id, 'rollout', 'resume'), headers: idem(key)}),
+  promoteApplicationRollout: (id: PublicID, key: string) =>
+    request<Operation>({method: 'POST', url: path('applications', id, 'rollout', 'promote'), headers: idem(key)}),
 
   // clusters
   listClusters: () => request<Items<ClusterResource>>({url: '/clusters'}),
@@ -129,9 +169,9 @@ export const endpoints = {
     request<ClusterAddons>({method: 'PUT', url: path('clusters', id, 'addons'), data: {addons}}),
 
   // operations
-  listOperations: (filter: Paging & {resourceId?: PublicID}) =>
-    request<Page<Operation>>({url: '/operations', params: filter}),
+  listOperations: (filter: OperationFilter) => request<Page<Operation>>({url: '/operations', params: filter}),
   getOperation: (id: PublicID) => request<Operation>({url: path('operations', id)}),
+  retryOperation: (id: PublicID) => request<Operation>({method: 'POST', url: path('operations', id, 'retry')}),
 };
 
 export type OperationId = keyof typeof endpoints;

@@ -1,8 +1,8 @@
 import {useState} from 'react';
 import {QueryClient, useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
-import {endpoints, type Paging} from './endpoints';
+import {endpoints, type OperationFilter, type Paging} from './endpoints';
 import {newIdempotencyKey, RequestError} from './client';
-import type {Operation, PublicID} from './types';
+import type {Operation, Page, PublicID, Revision} from './types';
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -137,12 +137,19 @@ export const useClusterAddons = (id: PublicID | undefined) =>
     enabled: !!id,
   });
 
-export const useOperations = (filter: Paging & {resourceId?: PublicID}, enabled = true) =>
+export const useOperations = (filter: OperationFilter, enabled = true) =>
   useQuery({
     queryKey: [...keys.operations, 'list', filter],
     queryFn: () => endpoints.listOperations(filter),
     enabled,
     refetchInterval: 5_000,
+  });
+
+export const useRevisions = (kind: 'application' | 'workspace', id: PublicID, paging: Paging) =>
+  useQuery({
+    queryKey: [...(kind === 'application' ? keys.applications : keys.workspaces), id, 'revisions', paging],
+    queryFn: (): Promise<Page<Revision>> =>
+      kind === 'application' ? endpoints.listApplicationRevisions(id, paging) : endpoints.listWorkspaceRevisions(id, paging),
   });
 
 const terminal = (op?: Operation) => op?.state === 'succeeded' || op?.state === 'failed';

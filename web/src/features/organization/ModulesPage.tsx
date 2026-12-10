@@ -196,6 +196,8 @@ function ModuleDetail({
   const query = useModule(id);
   const children = useModuleChildren(id);
   const projects = useProjects({page: 1, size: 50}, id, can(user, 'project', 'read'));
+  // The server refuses to delete a subtree that still holds projects or users; projects are known here.
+  const hasProjects = (projects.data?.total ?? 0) > 0;
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const writable = can(user, 'module', 'write');
@@ -219,7 +221,12 @@ function ModuleDetail({
                   <Button icon="edit" onClick={() => setEditing(true)}>
                     {t('Edit')}
                   </Button>
-                  <Button icon="trash" onClick={() => setDeleting(true)}>
+                  <Button
+                    icon="trash"
+                    disabled={hasProjects}
+                    title={hasProjects ? t('Move or delete the projects of this module and its sub-modules first.') : undefined}
+                    onClick={() => setDeleting(true)}
+                  >
                     {t('Delete')}
                   </Button>
                 </>
@@ -234,7 +241,16 @@ function ModuleDetail({
               <dt>{t('Path')}</dt>
               <dd>{m.path}</dd>
               <dt>{t('Parent module')}</dt>
-              <dd>{m.parentId ? <Link to={`?selected=${m.parentId}`}>{moduleLabel(flat, m.parentId)}</Link> : t('None (top level)')}</dd>
+              <dd>
+                {!m.parentId ? (
+                  t('None (top level)')
+                ) : flat.some((p) => p.id === m.parentId) ? (
+                  <Link to={`?selected=${m.parentId}`}>{moduleLabel(flat, m.parentId)}</Link>
+                ) : (
+                  // The parent lies outside the caller's scope: name it, but do not link to a page they cannot open.
+                  m.path.slice(0, m.path.lastIndexOf('/')) || m.parentId
+                )}
+              </dd>
               <dt>{t('Level')}</dt>
               <dd>{m.level}</dd>
               <dt>{t('Sort order')}</dt>
@@ -262,11 +278,11 @@ function ModuleDetail({
             </QueryState>
           </Card>
           {can(user, 'project', 'read') && (
-            <Card title={t('Projects in this module')} flush actions={<Link to={`/organization/projects?module=${m.id}`}>{t('Manage projects')}</Link>}>
+            <Card title={t('Projects, including sub-modules')} flush actions={<Link to={`/organization/projects?module=${m.id}`}>{t('Manage projects')}</Link>}>
               <QueryState query={projects}>
                 {(page) => (
                   <DataTable
-                    caption={t('Projects in this module')}
+                    caption={t('Projects, including sub-modules')}
                     rows={page.list}
                     rowKey={(p) => p.id}
                     empty={<Empty title={t('No projects in this module')} />}
@@ -284,7 +300,7 @@ function ModuleDetail({
             open={deleting}
             onOpenChange={setDeleting}
             name={m.name}
-            description={t('Modules with sub-modules or projects cannot be deleted.')}
+            description={t('Sub-modules are deleted with it. A module whose subtree still has projects or users cannot be deleted.')}
             onConfirm={() => remove.mutate(m.id)}
             pending={remove.isPending}
             error={remove.error}

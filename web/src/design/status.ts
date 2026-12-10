@@ -1,6 +1,6 @@
-// One mapping table for every status shown in the console. Configuration
-// sync and runtime health are separate dimensions: "synced" never implies
-// "healthy".
+// One mapping table for every status shown in the console. Resources show
+// the one phase the API derives (ResourceStatus); the other tables are for
+// the per-dimension details behind it.
 import type {MessageKey} from '../i18n';
 import type {IconName} from './Icon';
 
@@ -39,8 +39,36 @@ const health: Record<string, StatusStyle> = {
   Suspended: {tone: 'neutral', icon: 'pause', label: 'Suspended'},
 };
 
+// phase is the API's ResourceStatus.phase, the main status of every
+// workspace, application and cluster.
+const phase: Record<string, StatusStyle> = {
+  Ready: {tone: 'success', icon: 'success', label: 'Ready'},
+  Healthy: {tone: 'success', icon: 'success', label: 'Healthy'},
+  Progressing: {tone: 'info', icon: 'clock', label: 'Progressing'},
+  Connecting: {tone: 'info', icon: 'clock', label: 'Connecting'},
+  Adopting: {tone: 'info', icon: 'clock', label: 'Adopting'},
+  AwaitingAdoption: {tone: 'brand', icon: 'adopt', label: 'Awaiting adoption'},
+  Paused: {tone: 'warning', icon: 'pause', label: 'Paused'},
+  Suspended: {tone: 'neutral', icon: 'pause', label: 'Suspended'},
+  Degraded: {tone: 'warning', icon: 'warning', label: 'Degraded'},
+  Stale: {tone: 'warning', icon: 'warning', label: 'Stale'},
+  Deleting: {tone: 'warning', icon: 'trash', label: 'Deleting'},
+  PartiallyFailed: {tone: 'danger', icon: 'error', label: 'Partially failed'},
+  Unschedulable: {tone: 'danger', icon: 'error', label: 'Unschedulable'},
+  Offline: {tone: 'danger', icon: 'error', label: 'Offline'},
+  Rejected: {tone: 'danger', icon: 'error', label: 'Rejected'},
+  Failed: {tone: 'danger', icon: 'error', label: 'Failed'},
+  Unsupported: {tone: 'danger', icon: 'error', label: 'Unsupported'},
+  Unknown: {tone: 'neutral', icon: 'info', label: 'Unknown'},
+};
+
+// Phases that need someone to act; the overview and the "Needs attention"
+// filters list them.
+export const attentionPhases = ['AwaitingAdoption', 'Failed', 'Unschedulable', 'Degraded', 'Offline', 'Rejected', 'PartiallyFailed', 'Stale', 'Unsupported'];
+
 const operation: Record<string, StatusStyle> = {
   pending: {tone: 'info', icon: 'clock', label: 'Pending'},
+  running: {tone: 'info', icon: 'refresh', label: 'Running'},
   retrying: {tone: 'warning', icon: 'refresh', label: 'Retrying'},
   succeeded: {tone: 'success', icon: 'success', label: 'Succeeded'},
   failed: {tone: 'danger', icon: 'error', label: 'Failed'},
@@ -75,7 +103,7 @@ const lifecycle: Record<string, StatusStyle> = {
 
 const unknown: StatusStyle = {tone: 'neutral', icon: 'info', label: null};
 
-export const statusTables = {sync, health, operation, cluster, addon, lifecycle};
+export const statusTables = {phase, sync, health, operation, cluster, addon, lifecycle};
 export type StatusKind = keyof typeof statusTables;
 
 export function statusStyle(kind: StatusKind, value: string | undefined | null): StatusStyle | null {
@@ -83,8 +111,6 @@ export function statusStyle(kind: StatusKind, value: string | undefined | null):
   return statusTables[kind][value] ?? unknown;
 }
 
-// Health of an application derives from its observed healthPhase.
-export function needsAttention(syncState: string, healthPhase: string | undefined): boolean {
-  if (syncState === 'failed' || syncState === 'stale') return true;
-  return !!healthPhase && !['Healthy', 'Ready', 'Succeeded'].includes(healthPhase);
+export function needsAttention(status: {phase: string}): boolean {
+  return attentionPhases.includes(status.phase);
 }

@@ -13,6 +13,7 @@ export function Dialog({
   description,
   children,
   actions,
+  wide,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -20,12 +21,14 @@ export function Dialog({
   description?: ReactNode;
   children?: ReactNode;
   actions?: ReactNode;
+  // wide dialogs hold a grid or table instead of a few fields.
+  wide?: boolean;
 }) {
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       <RDialog.Portal>
         <RDialog.Overlay className="overlay" />
-        <RDialog.Content className="dialog">
+        <RDialog.Content className={`dialog ${wide ? 'dialog--wide' : ''}`}>
           <RDialog.Title className="dialog__title">{title}</RDialog.Title>
           {description ? (
             <RDialog.Description className="text-secondary">{description}</RDialog.Description>

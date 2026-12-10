@@ -1,7 +1,7 @@
 import {useMemo, useState} from 'react';
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
 import {endpoints} from '../../api/endpoints';
-import {keys, useApplication, useSubmit, useWorkspaces} from '../../api/queries';
+import {keys, useApplication, useApplications, useClusters, useSubmit, useWorkspaces} from '../../api/queries';
 import type {ApplicationDesired, ApplicationResource, Container, PolicyOverride, WorkloadKind} from '../../api/types';
 import {useI18n} from '../../i18n';
 import {
@@ -9,18 +9,20 @@ import {
   compact,
   defaultApplication,
   kindTraits,
+  labelCatalog,
   setWorkloadKind,
+  taintCatalog,
   validateApplication,
   workloadKinds,
 } from '../../lib/desired';
 import {
   Button,
+  ChoiceInput,
   EnvEditor,
   Field,
   Fieldset,
   IconButton,
   Input,
-  JsonObjectEditor,
   KeyValueEditor,
   NumberInput,
   PageHeader,
@@ -31,6 +33,7 @@ import {
   Switch,
   TolerationsEditor,
 } from '../../design';
+import {ClusterAffinityEditor, ResourceRequirementsEditor, RolloutStrategyEditor} from '../../design/specEditors';
 import {DesiredForm, errorFor, type Section} from '../resources/DesiredForm';
 import {SubmitError, useAccepted} from '../resources/shared';
 
@@ -53,6 +56,14 @@ const jobFields = [
   ['failedJobsHistoryLimit', 'Failed jobs history'],
 ] as const;
 
+const schedules = [
+  ['*/5 * * * *', 'Every 5 minutes'],
+  ['0 * * * *', 'Every hour'],
+  ['0 0 * * *', 'Every day at 00:00'],
+  ['0 0 * * 1', 'Every Monday at 00:00'],
+  ['0 0 1 * *', 'On the 1st of every month'],
+] as const;
+
 const parseIntOrPercent = (text: string): number | string | undefined => {
   if (text.trim() === '') return undefined;
   return /^\d+$/.test(text.trim()) ? Number(text.trim()) : text.trim();
@@ -67,9 +78,19 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
   const [params] = useSearchParams();
   const [workspaceId, setWorkspaceId] = useState(existing?.parentId ?? params.get('workspaceId') ?? '');
   const [desired, setDesired] = useState<ApplicationDesired>(() => original ?? defaultApplication());
-  const [freeformValid, setFreeformValid] = useState<Record<string, boolean>>({});
   const [touched, setTouched] = useState(false);
-  const workspaces = useWorkspaces(!editing);
+  const workspaces = useWorkspaces();
+  const clusters = useClusters();
+  const apps = useApplications();
+  const adopted = (clusters.data ?? []).filter((c) => c.state !== 'discovered');
+  const clusterLabels = clusters.data && adopted.map((c) => ({name: c.name, labels: c.observed.cluster?.labels}));
+  // What the clusters and the other applications already use, offered in
+  // the editors so that only new values need typing.
+  const clusterCatalog = labelCatalog(adopted.map((c) => c.observed.cluster?.labels));
+  const taints = taintCatalog(adopted.flatMap((c) => c.observed.cluster?.taints ?? c.desired.cluster?.taints ?? []));
+  const others = (apps.data ?? []).filter((a) => a.id !== existing?.id);
+  const podLabels = labelCatalog(others.map((a) => a.desired.application.template?.labels));
+  const images = [...new Set(others.flatMap((a) => (a.desired.application.template?.containers ?? []).map((c) => c.image)).filter(Boolean))].sort();
 
   const errors = validateApplication(desired);
   const basicsError = !editing && (!name.trim() ? 'name' : !workspaceId ? 'workspace' : '');
@@ -84,7 +105,6 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
     patch({overrides: overrides.map((x, j) => (j === i ? {...x, ...o} : x))});
 
   const body = compact(desired);
-  const request = editing ? {desired: {application: body}} : {name: name.trim(), workspaceId, desired: {application: body}};
 
   const accepted = useAccepted((op) => navigate(`/applications/${op.resourceId}`));
   const submit = useSubmit<void>(
@@ -94,12 +114,11 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
         : endpoints.createApplication({name: name.trim(), workspaceId, desired: {application: body}}, key),
     {invalidate: [keys.applications], onAccepted: accepted},
   );
-  const blocked = errors.length > 0 || !!basicsError || Object.values(freeformValid).some((v) => !v);
+  const blocked = errors.length > 0 || !!basicsError;
   const onSubmit = () => {
     setTouched(true);
     if (!blocked) submit.submit();
   };
-  const validity = (field: string) => (valid: boolean) => setFreeformValid((v) => ({...v, [field]: valid}));
 
   const sections: Section[] = [
     {
@@ -112,7 +131,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
           </Field>
           <Field label={t('Workspace')} required hint={editing ? t('The workspace cannot be changed.') : undefined} error={touched && !editing && !workspaceId ? t('Required') : undefined}>
             {editing ? (
-              <Input value={existing.parentId ?? ''} disabled />
+              <Input value={workspaces.data?.find((w) => w.id === existing.parentId)?.name ?? existing.parentId ?? ''} disabled />
             ) : (
               <Select
                 value={workspaceId}
@@ -148,8 +167,20 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
           </div>
           {traits.schedule && (
             <div className="grid-2">
-              <Field label={t('Schedule')} required hint={t('Cron expression, e.g. */5 * * * *')} error={err('schedule')}>
-                <Input value={desired.schedule ?? ''} onChange={(e) => patch({schedule: e.target.value})} />
+              <Field label={t('Schedule')} required hint={t('Choose a common schedule, or Other… for a cron expression.')} error={err('schedule')}>
+                <ChoiceInput
+                  value={desired.schedule ?? ''}
+                  placeholder="*/5 * * * *"
+                  choices={schedules.map(([value, label]) => ({
+                    value,
+                    label: (
+                      <>
+                        {t(label)} <span className="mono text-secondary">{value}</span>
+                      </>
+                    ),
+                  }))}
+                  onChange={(schedule) => patch({schedule})}
+                />
               </Field>
               <Fieldset legend={t('Suspend')}>
                 <Switch label={t('Suspend')} checked={!!desired.suspend} onChange={(suspend) => patch({suspend: suspend || undefined})} />
@@ -194,7 +225,7 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
                   <Input value={c.name} onChange={(e) => setContainer(i, {name: e.target.value})} />
                 </Field>
                 <Field label={t('Image')} required error={err(`template.containers.${i}.image`)}>
-                  <Input value={c.image} placeholder="registry/app:1.0.0" onChange={(e) => setContainer(i, {image: e.target.value})} />
+                  <Input list="known-images" value={c.image} placeholder="registry/app:1.0.0" onChange={(e) => setContainer(i, {image: e.target.value})} />
                 </Field>
               </div>
               <div className="grid-2">
@@ -207,6 +238,9 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
               </div>
               <Fieldset legend={t('Environment variables')} hint={t('Values come from Secrets only; inline values are not accepted.')}>
                 <EnvEditor value={c.env} onChange={(env) => setContainer(i, {env})} />
+              </Fieldset>
+              <Fieldset legend={t('Resources')} hint={t('Requests reserve capacity for scheduling; limits cap what the container may use.')}>
+                <ResourceRequirementsEditor value={c.resources} onChange={(resources) => setContainer(i, {resources})} />
               </Fieldset>
             </div>
           ))}
@@ -233,10 +267,11 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
               value={desired.template?.labels}
               onChange={(labels) => patch({template: {...desired.template, labels}})}
               addLabel={t('Add label')}
+              catalog={podLabels}
             />
           </Fieldset>
           <Fieldset legend={t('Pod selector')} hint={t('Leave empty to derive the selector from the pod labels.')}>
-            <SelectorEditor value={desired.selector} onChange={(selector) => patch({selector})} />
+            <SelectorEditor value={desired.selector} onChange={(selector) => patch({selector})} catalog={labelCatalog([desired.template?.labels])} />
           </Fieldset>
         </>
       ),
@@ -247,14 +282,13 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
       content: (
         <>
           <Fieldset legend={t('Cluster tolerations')} hint={t('Allow placement on clusters with matching taints.')}>
-            <TolerationsEditor value={desired.clusterTolerations} onChange={(clusterTolerations) => patch({clusterTolerations})} />
+            <TolerationsEditor value={desired.clusterTolerations} onChange={(clusterTolerations) => patch({clusterTolerations})} catalog={taints} />
           </Fieldset>
-          <Fieldset legend={t('Cluster affinity')} hint={t('Free-form object in the API contract; edit as JSON.')}>
-            <JsonObjectEditor
-              label={t('Cluster affinity')}
+          <Fieldset legend={t('Cluster affinity')} hint={t('Narrow down the workspace clusters by their labels.')}>
+            <ClusterAffinityEditor
               value={desired.clusterAffinity}
               onChange={(clusterAffinity) => patch({clusterAffinity})}
-              onValidity={validity('clusterAffinity')}
+              clusters={clusterLabels}
             />
           </Fieldset>
         </>
@@ -273,10 +307,10 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
                 <IconButton label={t('Remove override')} icon="trash" onClick={() => patch({overrides: overrides.filter((_, j) => j !== i)})} />
               </div>
               <Fieldset legend={t('Target clusters')}>
-                <SelectorEditor value={o.clusterSelector} onChange={(clusterSelector) => setOverride(i, {clusterSelector})} />
+                <SelectorEditor value={o.clusterSelector} onChange={(clusterSelector) => setOverride(i, {clusterSelector})} catalog={clusterCatalog} />
               </Fieldset>
               <Field label={t('Image')}>
-                <Input value={o.image ?? ''} onChange={(e) => setOverride(i, {image: e.target.value || undefined})} />
+                <Input list="known-images" value={o.image ?? ''} onChange={(e) => setOverride(i, {image: e.target.value || undefined})} />
               </Field>
               <div className="grid-2">
                 <Fieldset legend={t('Command')}>
@@ -289,14 +323,8 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
               <Fieldset legend={t('Environment variables')}>
                 <EnvEditor value={o.env} onChange={(env) => setOverride(i, {env})} />
               </Fieldset>
-              <Fieldset legend={t('Resources')} hint={t('Kubernetes resource requirements as JSON.')}>
-                <JsonObjectEditor
-                  label={t('Resources')}
-                  value={o.resources}
-                  onChange={(resources) => setOverride(i, {resources})}
-                  onValidity={validity(`overrides.${i}.resources`)}
-                  rows={4}
-                />
+              <Fieldset legend={t('Resources')}>
+                <ResourceRequirementsEditor value={o.resources} onChange={(resources) => setOverride(i, {resources})} />
               </Fieldset>
             </div>
           ))}
@@ -332,14 +360,11 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
       id: 'rollout',
       title: 'Rollout strategy',
       content: (
-        <Fieldset legend={t('Rollout strategy')} hint={t('Free-form object in the API contract; edit as JSON.')}>
-          <JsonObjectEditor
-            label={t('Rollout strategy')}
-            value={desired.rolloutStrategy}
-            onChange={(rolloutStrategy) => patch({rolloutStrategy})}
-            onValidity={validity('rolloutStrategy')}
-          />
-        </Fieldset>
+        <RolloutStrategyEditor
+          clusters={adopted.map((c) => c.name)}
+          value={desired.rolloutStrategy}
+          onChange={(rolloutStrategy) => patch({rolloutStrategy: rolloutStrategy && {...rolloutStrategy, control: desired.rolloutStrategy?.control}})}
+        />
       ),
     },
   ];
@@ -361,12 +386,15 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
         title={editing ? t('Edit {name}', {name: existing.name}) : t('Deploy application')}
         description={t('The desired state is applied asynchronously; progress appears in the activity tray.')}
       />
+      <datalist id="known-images">
+        {images.map((image) => (
+          <option key={image} value={image} />
+        ))}
+      </datalist>
       <DesiredForm
         sections={sections}
         desired={desired}
-        onDesiredChange={setDesired}
         original={original}
-        request={request}
         errors={touched ? errors : []}
         banner={<SubmitError submit={submit} />}
         actions={

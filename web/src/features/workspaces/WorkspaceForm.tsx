@@ -4,22 +4,22 @@ import {endpoints} from '../../api/endpoints';
 import {keys, useAllProjects, useApplications, useClusters, useSubmit, useWorkspace} from '../../api/queries';
 import type {WorkspaceDesired, WorkspaceResource} from '../../api/types';
 import {useI18n} from '../../i18n';
-import {clone, compact, defaultWorkspace, effectiveSelector, selectorMatches, validateWorkspace} from '../../lib/desired';
+import {clone, compact, defaultWorkspace, effectiveSelector, labelCatalog, selectorMatches, validateWorkspace} from '../../lib/desired';
 import {
   Badge,
   Button,
   Field,
   Fieldset,
   Input,
-  JsonObjectEditor,
   KeyValueEditor,
   Message,
   PageHeader,
   QueryState,
   Select,
   SelectorEditor,
-  StatusBadge,
+  PhaseBadge,
 } from '../../design';
+import {ConstraintsEditor} from '../../design/specEditors';
 import {DesiredForm, errorFor, type Section} from '../resources/DesiredForm';
 import {SubmitError, useAccepted} from '../resources/shared';
 
@@ -41,9 +41,8 @@ function WorkspaceForm({existing}: {existing?: WorkspaceResource}) {
   const [name, setName] = useState(existing?.name ?? '');
   const [projectId, setProjectId] = useState(existing?.projectId ?? '');
   const [desired, setDesired] = useState<WorkspaceDesired>(() => original ?? defaultWorkspace());
-  const [constraintsValid, setConstraintsValid] = useState(true);
   const [touched, setTouched] = useState(false);
-  const projects = useAllProjects(!editing);
+  const projects = useAllProjects();
   const clusters = useClusters();
   const apps = useApplications(editing);
   const hasApps = editing && (apps.data ?? []).some((a) => a.parentId === existing.id);
@@ -54,7 +53,6 @@ function WorkspaceForm({existing}: {existing?: WorkspaceResource}) {
   const advanced = !!desired.clusterSelector;
 
   const body = compact(desired);
-  const request = editing ? {desired: {workspace: body}} : {name: name.trim(), projectId, desired: {workspace: body}};
   const accepted = useAccepted((op) => navigate(`/workspaces/${op.resourceId}`));
   const submit = useSubmit<void>(
     (_, key) =>
@@ -63,14 +61,17 @@ function WorkspaceForm({existing}: {existing?: WorkspaceResource}) {
         : endpoints.createWorkspace({name: name.trim(), projectId, desired: {workspace: body}}, key),
     {invalidate: [keys.workspaces], onAccepted: accepted},
   );
-  const blocked = errors.length > 0 || !constraintsValid || (!editing && (!name.trim() || !projectId));
+  const blocked = errors.length > 0 || (!editing && (!name.trim() || !projectId));
   const onSubmit = () => {
     setTouched(true);
     if (!blocked) submit.submit();
   };
 
   const selector = effectiveSelector(desired);
-  const matched = (clusters.data ?? []).filter((c) => selectorMatches(selector, c.observed.cluster?.labels));
+  // Only adopted clusters take workspaces; discovered ones wait for adoption.
+  const eligible = (clusters.data ?? []).filter((c) => c.state !== 'discovered' && c.state !== 'deleting');
+  const matched = eligible.filter((c) => selectorMatches(selector, c.observed.cluster?.labels));
+  const catalog = labelCatalog(eligible.map((c) => c.observed.cluster?.labels));
 
   // Switching modes converts between the shorthand labels map and the full
   // selector without losing the labels already entered.
@@ -90,7 +91,7 @@ function WorkspaceForm({existing}: {existing?: WorkspaceResource}) {
           </Field>
           <Field label={t('Project')} required hint={editing ? t('The project cannot be changed.') : undefined} error={touched && !editing && !projectId ? t('Required') : undefined}>
             {editing ? (
-              <Input value={existing.projectId ?? ''} disabled />
+              <Input value={projects.data?.find((p) => p.id === existing.projectId)?.name ?? existing.projectId ?? ''} disabled />
             ) : (
               <Select
                 value={projectId}
@@ -125,14 +126,14 @@ function WorkspaceForm({existing}: {existing?: WorkspaceResource}) {
             </Button>
           </div>
           {advanced ? (
-            <SelectorEditor value={desired.clusterSelector} onChange={(clusterSelector) => patch({clusterSelector})} />
+            <SelectorEditor value={desired.clusterSelector} onChange={(clusterSelector) => patch({clusterSelector})} catalog={catalog} />
           ) : (
             <Fieldset legend={t('Cluster labels')} hint={t('Clusters carrying all of these labels are selected. An empty selector selects no cluster.')}>
-              <KeyValueEditor value={desired.clusterMatchLabels} onChange={(clusterMatchLabels) => patch({clusterMatchLabels})} addLabel={t('Add label')} />
+              <KeyValueEditor value={desired.clusterMatchLabels} onChange={(clusterMatchLabels) => patch({clusterMatchLabels})} addLabel={t('Add label')} catalog={catalog} />
             </Fieldset>
           )}
           {err('clusterSelector') && <span className="field__error">{err('clusterSelector')}</span>}
-          <Message tone={matched.length ? 'info' : 'warning'} title={t('{count} of {total} clusters match', {count: matched.length, total: clusters.data?.length ?? 0})}>
+          <Message tone={matched.length ? 'info' : 'warning'} title={t('{count} of {total} clusters match', {count: matched.length, total: eligible.length})}>
             <div className="row">
               {matched.map((c) => (
                 <Badge key={c.id} tone="brand">
@@ -149,14 +150,7 @@ function WorkspaceForm({existing}: {existing?: WorkspaceResource}) {
       id: 'constraints',
       title: 'Resource constraints',
       content: (
-        <Fieldset legend={t('Resource constraints')} hint={t('Free-form object in the API contract; edit as JSON.')}>
-          <JsonObjectEditor
-            label={t('Resource constraints')}
-            value={desired.resourceConstraints}
-            onChange={(resourceConstraints) => patch({resourceConstraints})}
-            onValidity={setConstraintsValid}
-          />
-        </Fieldset>
+        <ConstraintsEditor value={desired.resourceConstraints} onChange={(resourceConstraints) => patch({resourceConstraints})} />
       ),
     },
   ];
@@ -181,9 +175,7 @@ function WorkspaceForm({existing}: {existing?: WorkspaceResource}) {
       <DesiredForm
         sections={sections}
         desired={desired}
-        onDesiredChange={setDesired}
         original={original}
-        request={request}
         errors={touched ? errors : []}
         banner={<SubmitError submit={submit} />}
         actions={
@@ -199,7 +191,7 @@ function WorkspaceForm({existing}: {existing?: WorkspaceResource}) {
   );
 }
 
-function ClusterLabels({clusters}: {clusters: {id: string; name: string; observed: {cluster?: {labels?: Record<string, string>; state: string}}}[]}) {
+function ClusterLabels({clusters}: {clusters: {id: string; name: string; status: {phase: string; reason?: string; message?: string}; observed: {cluster?: {labels?: Record<string, string>}}}[]}) {
   const {t} = useI18n();
   if (clusters.length === 0) return null;
   return (
@@ -209,7 +201,7 @@ function ClusterLabels({clusters}: {clusters: {id: string; name: string; observe
         {clusters.map((c) => (
           <div key={c.id} className="row">
             <strong>{c.name}</strong>
-            <StatusBadge kind="cluster" value={c.observed.cluster?.state} />
+            <PhaseBadge status={c.status} />
             {Object.entries(c.observed.cluster?.labels ?? {}).map(([k, v]) => (
               <code key={k}>
                 {k}={v}

@@ -655,6 +655,13 @@ code,
   color: var(--color-fg-1);
 }
 
+/* The list clips overflow, so draw the focus ring inside the trigger. */
+.tabs__trigger:focus-visible {
+  outline-offset: -2px;
+  box-shadow: none;
+  border-radius: var(--radius-medium);
+}
+
 .tabs__trigger[data-state='active'] {
   color: var(--color-fg-1);
   font-weight: var(--font-weight-semibold);
@@ -694,6 +701,10 @@ code,
   border-radius: var(--radius-xlarge);
   background: var(--color-bg-1);
   box-shadow: var(--shadow-64);
+}
+
+.dialog--wide {
+  inline-size: min(880px, calc(100vw - var(--spacing-xxxl)));
 }
 
 .dialog__title {
@@ -967,6 +978,7 @@ code,
 }
 
 .diff__path {
+  font-family: var(--font-base);
   color: var(--color-fg-2);
   font-weight: var(--font-weight-semibold);
 }
@@ -985,4 +997,106 @@ code,
   padding: 0 var(--spacing-xs);
   border-radius: var(--radius-small);
   overflow-wrap: anywhere;
+}
+
+/* Status badge with a reason tooltip */
+.badge-trigger {
+  display: inline-flex;
+  border-radius: var(--radius-small);
+  cursor: help;
+}
+
+/* Collapsible developer section */
+.disclosure {
+  border-top: 1px solid var(--color-stroke-2);
+  padding-top: var(--spacing-m);
+}
+
+.disclosure > summary {
+  cursor: pointer;
+  color: var(--color-fg-3);
+  font-size: var(--font-size-200);
+  margin-bottom: var(--spacing-s);
+}
+
+/* Structured spec editors */
+.quantity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px;
+  gap: var(--spacing-s);
+}
+
+.row--wrap {
+  flex-wrap: wrap;
+}
+
+.text-warning {
+  color: var(--color-warning-fg);
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-s);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.steps__item {
+  display: grid;
+  grid-template-columns: var(--size-control) minmax(0, 1fr);
+  gap: var(--spacing-s);
+  align-items: center;
+}
+
+.steps__index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
+  border-radius: var(--radius-circular);
+  background: var(--color-bg-3);
+  font-size: var(--font-size-200);
+  font-variant-numeric: tabular-nums;
+}
+
+.editor-row--step {
+  grid-template-columns: minmax(0, 1fr) 180px 120px var(--size-control);
+}
+
+/* Usage meter */
+.meter {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) auto;
+  gap: var(--spacing-s);
+  align-items: center;
+}
+
+/* Pick-or-type inputs */
+.choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--spacing-xs);
+}
+
+.choice__summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.choice__menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: max(var(--radix-popover-trigger-width), 220px);
+  max-block-size: var(--radix-popover-content-available-height, 360px);
+}
+
+.choice__menu .choice {
+  margin-block-start: var(--spacing-xs);
+  padding-block-start: var(--spacing-xs);
+  border-block-start: 1px solid var(--color-stroke-2);
 }

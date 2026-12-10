@@ -107,10 +107,16 @@ test('diff lists leaf changes', () => {
   assert.deepEqual(desired.diff({a: 1}, {a: 1}), []);
 });
 
-test('parseJsonObject accepts only objects', () => {
-  assert.deepEqual(desired.parseJsonObject('{"a":1}'), {a: 1});
-  assert.throws(() => desired.parseJsonObject('[1]'));
-  assert.throws(() => desired.parseJsonObject('null'));
+test('diff lists a section added or removed as a whole field by field', () => {
+  const changes = desired.diff({replicas: 1}, {replicas: 1, resiliency: {minAvailable: 1, selector: {matchLabels: {app: 'web'}}}});
+  assert.deepEqual(
+    changes.map((c) => [c.path, c.before, c.after]),
+    [
+      ['resiliency.minAvailable', undefined, 1],
+      ['resiliency.selector.matchLabels.app', undefined, 'web'],
+    ],
+  );
+  assert.deepEqual(desired.diff({args: ['a']}, {}).map((c) => c.path), ['args[0]']);
 });
 
 test('modules: flatten, descendants, label', () => {
@@ -130,4 +136,37 @@ test('resourcePath maps public IDs by prefix', () => {
   assert.equal(resourcePath('module_x1'), '/organization/modules?selected=module_x1');
   assert.equal(resourcePath('42'), null);
   assert.equal(resourcePath('secret_abc'), null);
+});
+
+test('quantities split, format and compare', () => {
+  assert.deepEqual(desired.parseQuantity('500m'), {amount: '500', unit: 'm'});
+  assert.deepEqual(desired.parseQuantity('2'), {amount: '2', unit: ''});
+  assert.equal(desired.formatQuantity({amount: '', unit: 'Mi'}), undefined);
+  assert.equal(desired.formatQuantity({amount: '1.5', unit: 'Gi'}), '1.5Gi');
+  assert.equal(desired.quantityValue('500m'), 0.5);
+  assert.equal(desired.quantityValue('1Gi'), 2 ** 30);
+  assert.ok(Number.isNaN(desired.quantityValue('lots')));
+  assert.equal(desired.usageRatio('512Mi', '1Gi'), 0.5);
+  assert.equal(desired.usageRatio(undefined, '4'), 0);
+  assert.equal(desired.usageRatio('1', undefined), null);
+});
+
+test('cluster affinity: required terms are ORed, preferred terms add weight', () => {
+  const affinity = {
+    required: [
+      {matchExpressions: [{key: 'region', operator: 'In', values: ['eu']}, {key: 'gpu', operator: 'Exists'}]},
+      {matchExpressions: [{key: 'tier', operator: 'Gt', values: ['2']}]},
+    ],
+    preferred: [{weight: 30, preference: {matchExpressions: [{key: 'zone', operator: 'NotIn', values: ['a']}]}}],
+  };
+  assert.deepEqual(desired.affinityAdmits(affinity, {region: 'eu', gpu: 'true', zone: 'b'}), {admitted: true, score: 30});
+  assert.deepEqual(desired.affinityAdmits(affinity, {region: 'eu', zone: 'a'}), {admitted: false, score: 0});
+  assert.equal(desired.affinityAdmits(affinity, {tier: '3', zone: 'a'}).admitted, true);
+  assert.equal(desired.affinityAdmits(affinity, {tier: 'x'}).admitted, false);
+  assert.deepEqual(desired.affinityAdmits(undefined, {}), {admitted: true, score: 0});
+});
+
+test('catalogs gather the keys and values already in use', () => {
+  assert.deepEqual(desired.labelCatalog([{env: 'prod', region: 'bj'}, {env: 'dev'}, undefined]), {env: ['dev', 'prod'], region: ['bj']});
+  assert.deepEqual(desired.taintCatalog([{key: 'gpu', effect: 'NoSchedule'}, {key: 'tier', value: 'edge', effect: 'NoExecute'}]), {gpu: [], tier: ['edge']});
 });

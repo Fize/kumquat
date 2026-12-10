@@ -3,6 +3,8 @@
 // consistent, validate, compact and compare.
 import type {
   ApplicationDesired,
+  ClusterAffinity,
+  ClusterSelectorRequirement,
   Json,
   LabelSelector,
   LabelSelectorRequirement,
@@ -173,6 +175,98 @@ export function selectorMatches(selector: LabelSelector | null | undefined, labe
   return true;
 }
 
+// requirementMatches follows Kubernetes node-selector semantics, which
+// cluster affinity reuses for cluster labels (Gt and Lt compare integers).
+export function requirementMatches(expr: ClusterSelectorRequirement, labels: Record<string, string> = {}): boolean {
+  const has = Object.prototype.hasOwnProperty.call(labels, expr.key);
+  const values = expr.values ?? [];
+  switch (expr.operator) {
+    case 'In':
+      return has && values.includes(labels[expr.key]);
+    case 'NotIn':
+      return !has || !values.includes(labels[expr.key]);
+    case 'Exists':
+      return has;
+    case 'DoesNotExist':
+      return !has;
+    case 'Gt':
+    case 'Lt': {
+      const label = Number.parseInt(labels[expr.key] ?? '', 10);
+      const bound = Number.parseInt(values[0] ?? '', 10);
+      if (!has || Number.isNaN(label) || Number.isNaN(bound)) return false;
+      return expr.operator === 'Gt' ? label > bound : label < bound;
+    }
+  }
+  return false;
+}
+
+// affinityAdmits reports whether a cluster qualifies under the required
+// terms (any term, every expression in it); no required terms admit every
+// cluster. score sums the weights of the preferred terms it matches.
+export function affinityAdmits(affinity: ClusterAffinity | undefined, labels: Record<string, string> = {}): {admitted: boolean; score: number} {
+  const terms = affinity?.required ?? [];
+  const admitted = terms.length === 0 || terms.some((term) => term.matchExpressions.every((e) => requirementMatches(e, labels)));
+  const score = (affinity?.preferred ?? [])
+    .filter((p) => p.preference.matchExpressions.every((e) => requirementMatches(e, labels)))
+    .reduce((sum, p) => sum + p.weight, 0);
+  return {admitted, score};
+}
+
+// A Kubernetes quantity split into its number and unit suffix, for inputs
+// that edit the number with a unit picker.
+export interface Quantity {
+  amount: string;
+  unit: string;
+}
+
+const quantityPattern = /^([0-9]*\.?[0-9]+)([a-zA-Z]*)$/;
+
+export function parseQuantity(value: string | undefined): Quantity {
+  const match = quantityPattern.exec((value ?? '').trim());
+  return match ? {amount: match[1], unit: match[2]} : {amount: (value ?? '').trim(), unit: ''};
+}
+
+export function formatQuantity(q: Quantity): string | undefined {
+  return q.amount.trim() === '' ? undefined : `${q.amount.trim()}${q.unit}`;
+}
+
+export function isQuantity(value: string): boolean {
+  return quantityPattern.test(value.trim());
+}
+
+const unitScale: Record<string, number> = {
+  '': 1,
+  n: 1e-9,
+  u: 1e-6,
+  m: 1e-3,
+  k: 1e3,
+  M: 1e6,
+  G: 1e9,
+  T: 1e12,
+  P: 1e15,
+  Ki: 2 ** 10,
+  Mi: 2 ** 20,
+  Gi: 2 ** 30,
+  Ti: 2 ** 40,
+  Pi: 2 ** 50,
+};
+
+// quantityValue converts a quantity to its base unit (cores, bytes, count)
+// so usage can be compared with a limit; NaN when it cannot be read.
+export function quantityValue(value: string | undefined): number {
+  const q = parseQuantity(value);
+  const scale = unitScale[q.unit];
+  return scale === undefined || q.amount === '' ? NaN : Number(q.amount) * scale;
+}
+
+// usageRatio is used / hard between 0 and 1, or null when either is unknown.
+export function usageRatio(used: string | undefined, hard: string | undefined): number | null {
+  const u = quantityValue(used ?? '0');
+  const h = quantityValue(hard);
+  if (!Number.isFinite(u) || !Number.isFinite(h) || h <= 0) return null;
+  return Math.min(1, u / h);
+}
+
 // compact removes undefined values, empty strings in optional positions,
 // empty arrays and empty objects, so optional sections the user left blank
 // are omitted from the request rather than sent as empty values.
@@ -200,24 +294,48 @@ export interface Change {
   after: unknown;
 }
 
-// diff lists leaf-level changes between two JSON values, for the
-// "changes since the current version" review shown before an update.
+// diff lists leaf-level changes between two desired states, for the
+// "changes since the current version" review shown before an update. A
+// section added or removed as a whole is listed field by field, so every
+// change names a single value.
 export function diff(before: unknown, after: unknown, path = ''): Change[] {
-  const isObject = (v: unknown) => v !== null && typeof v === 'object';
-  if (!isObject(before) || !isObject(after) || Array.isArray(before) !== Array.isArray(after)) {
-    return JSON.stringify(before) === JSON.stringify(after) ? [] : [{path: path || '(root)', before, after}];
+  const isObject = (v: unknown): v is Json => v !== null && typeof v === 'object';
+  const absent = (v: unknown) => v === undefined || v === null;
+  const nested = isObject(before) && isObject(after) && Array.isArray(before) === Array.isArray(after);
+  const expand = (isObject(before) && absent(after)) || (absent(before) && isObject(after));
+  if (!nested && !expand) {
+    return JSON.stringify(before) === JSON.stringify(after) ? [] : [{path, before, after}];
   }
-  const keys = new Set([...Object.keys(before as Json), ...Object.keys(after as Json)]);
+  const b = isObject(before) ? before : undefined;
+  const a = isObject(after) ? after : undefined;
+  const list = Array.isArray(b ?? a);
+  const keys = new Set([...Object.keys(b ?? {}), ...Object.keys(a ?? {})]);
   const changes: Change[] = [];
   for (const key of [...keys].sort()) {
-    const child = Array.isArray(before) ? `${path}[${key}]` : path ? `${path}.${key}` : key;
-    changes.push(...diff((before as Json)[key], (after as Json)[key], child));
+    const child = list ? `${path}[${key}]` : path ? `${path}.${key}` : key;
+    changes.push(...diff(b?.[key], a?.[key], child));
   }
   return changes;
 }
 
-export function parseJsonObject(text: string): Json {
-  const value = JSON.parse(text);
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('A JSON object is required');
-  return value;
+// Catalog of known keys and the values seen for each, gathered from label
+// maps or taints, to offer them in the editors instead of typing.
+export type Catalog = Record<string, string[]>;
+
+export function catalogOf(entries: Iterable<[string, string | undefined]>): Catalog {
+  const out: Record<string, Set<string>> = {};
+  for (const [key, value] of entries) {
+    if (!key) continue;
+    out[key] ??= new Set();
+    if (value) out[key].add(value);
+  }
+  return Object.fromEntries(Object.keys(out).sort().map((k) => [k, [...out[k]].sort()]));
+}
+
+export function labelCatalog(maps: (Record<string, string> | undefined)[]): Catalog {
+  return catalogOf(maps.flatMap((m) => Object.entries(m ?? {})));
+}
+
+export function taintCatalog(taints: ({key: string; value?: string} | undefined)[]): Catalog {
+  return catalogOf(taints.flatMap((x) => (x ? [[x.key, x.value] as [string, string | undefined]] : [])));
 }

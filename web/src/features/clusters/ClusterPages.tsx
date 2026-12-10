@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {Link, useNavigate, useParams} from 'react-router-dom';
+import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
 import {endpoints} from '../../api/endpoints';
 import {keys, useApplications, useCluster, useClusterAddons, useClusters, useSave, useSubmit, useWorkspaces} from '../../api/queries';
 import type {ClusterAddon, ClusterAddons, ClusterResource, ClusterSource, Taint} from '../../api/types';
@@ -22,8 +22,11 @@ import {
   Message,
   PageHeader,
   QueryState,
+  Select,
   StatusBadge,
   Switch,
+  Tag,
+  needsAttention,
   TaintsEditor,
   Tabs,
   Textarea,
@@ -31,23 +34,28 @@ import {
   useToast,
 } from '../../design';
 import {useSession} from '../../app/session';
-import {DeleteResource, JsonBlock, LifecycleBadge, OperationsTable, SubmitError, useAccepted} from '../resources/shared';
+import {Conditions, DeleteResource, OperationsTable, ResourceStatus, SubmitError, useAccepted} from '../resources/shared';
+import {labelCatalog, taintCatalog, usageRatio} from '../../lib/desired';
 
 // A cluster joins in one of two ways. Registered clusters (source api) are
 // dialled by Kumquat with the kubeconfig given here and are managed from this
 // console from creation. Agent clusters dial Kumquat themselves and wait as
 // discovered until an administrator adopts them: until then Engine takes no
 // heartbeat from them and schedules nothing onto them.
-const sourceLabel: Record<ClusterSource, MessageKey> = {api: 'Registered', agent: 'Agent', engine: 'Engine'};
+// Shown as one "joined via" fact: the source already fixes the connection
+// direction (api dials the cluster, agent dials Kumquat), so the console does
+// not show Engine's Hub/Edge connection mode as a separate column.
+const sourceLabel: Record<ClusterSource, MessageKey> = {api: 'Via kubeconfig', agent: 'Via agent', engine: 'Built into Engine'};
 const sourceHint: Record<ClusterSource, MessageKey> = {
   api: 'Registered here with a kubeconfig; Kumquat connects to the cluster.',
   agent: 'Registered by its agent, which connects to Kumquat.',
   engine: 'Declared in Engine directly, such as the cluster hosting Kumquat.',
 };
 
+// Where a cluster came from is a fact, not a state: it takes no status tone.
 function SourceBadge({source}: {source: ClusterSource}) {
   const {t} = useI18n();
-  return <Badge tone={source === 'api' ? 'brand' : 'neutral'}>{t(sourceLabel[source])}</Badge>;
+  return <Tag title={t(sourceHint[source])}>{t(sourceLabel[source])}</Tag>;
 }
 
 function ApiServer({value}: {value?: string}) {
@@ -77,12 +85,14 @@ function clusterTaints(cluster: ClusterResource) {
 function Taints({taints}: {taints?: Taint[]}) {
   if (!taints?.length) return <span className="text-secondary">—</span>;
   return (
-    <span className="row">
+    <span className="row row--wrap">
       {taints.map((x) => (
-        <code key={`${x.key}:${x.effect}`}>
-          {x.key}
-          {x.value ? `=${x.value}` : ''}:{x.effect}
-        </code>
+        <Tag key={`${x.key}:${x.effect}`}>
+          <span className="mono">
+            {x.key}
+            {x.value ? `=${x.value}` : ''}:{x.effect}
+          </span>
+        </Tag>
       ))}
     </span>
   );
@@ -92,15 +102,18 @@ function isDeleting(cluster: ClusterResource) {
   return cluster.state === 'deleting' || cluster.syncState === 'deleting' || !!cluster.observed.cluster?.deleting;
 }
 
+// The labels workspaces select on; the ones Kumquat sets itself are left out.
 function Labels({labels}: {labels?: Record<string, string>}) {
-  const entries = Object.entries(labels ?? {});
+  const entries = Object.entries(editableLabels(labels));
   if (entries.length === 0) return <span className="text-secondary">—</span>;
   return (
-    <span className="row">
+    <span className="row row--wrap">
       {entries.map(([k, v]) => (
-        <code key={k}>
-          {k}={v}
-        </code>
+        <Tag key={k}>
+          <span className="mono">
+            {k}={v}
+          </span>
+        </Tag>
       ))}
     </span>
   );
@@ -112,6 +125,8 @@ export function ClusterListPage() {
   const navigate = useNavigate();
   const query = useClusters();
   const [search, setSearch] = useState('');
+  const [params, setParams] = useSearchParams();
+  const filter = params.get('show') ?? '';
   const [registering, setRegistering] = useState(false);
   return (
     <>
@@ -130,6 +145,17 @@ export function ClusterListPage() {
         <Field label={t('Search')}>
           <Input type="search" value={search} placeholder={t('Name, label or ID')} onChange={(e) => setSearch(e.target.value)} />
         </Field>
+        <Field label={t('Show')}>
+          <Select
+            value={filter}
+            onChange={(show) => setParams(show ? {show} : {}, {replace: true})}
+            options={[
+              {value: '', label: t('All')},
+              {value: 'attention', label: t('Needs attention')},
+              {value: 'discovered', label: t('Awaiting adoption')},
+            ]}
+          />
+        </Field>
       </div>
       <Card flush>
         <QueryState query={query}>
@@ -137,10 +163,12 @@ export function ClusterListPage() {
             const q = search.trim().toLowerCase();
             const rows = items.filter(
               (c) =>
-                !q ||
-                c.name.toLowerCase().includes(q) ||
-                c.id.includes(q) ||
-                Object.entries(c.observed.cluster?.labels ?? {}).some(([k, v]) => `${k}=${v}`.toLowerCase().includes(q)),
+                (filter !== 'attention' || needsAttention(c.status)) &&
+                (filter !== 'discovered' || c.state === 'discovered') &&
+                (!q ||
+                  c.name.toLowerCase().includes(q) ||
+                  c.id.includes(q) ||
+                  Object.entries(c.observed.cluster?.labels ?? {}).some(([k, v]) => `${k}=${v}`.toLowerCase().includes(q))),
             );
             return (
               <DataTable
@@ -163,20 +191,14 @@ export function ClusterListPage() {
                       </div>
                     ),
                   },
-                  {
-                    key: 'state',
-                    header: t('State'),
-                    sortValue: (c) => c.observed.cluster?.state ?? '',
-                    render: (c) => (
-                      <span className="row">
-                        <StatusBadge kind="cluster" value={c.observed.cluster?.state} />
-                        <LifecycleBadge state={c.state} />
-                      </span>
-                    ),
-                  },
-                  {key: 'mode', header: t('Connection'), render: (c) => c.observed.cluster?.connectionMode ?? '—'},
-                  {key: 'source', header: t('Source'), sortValue: (c) => c.source, render: (c) => <SourceBadge source={c.source} />},
+                  {key: 'state', header: t('Status'), sortValue: (c) => c.status.phase, render: (c) => <ResourceStatus resource={c} />},
+                  {key: 'source', header: t('Joined via'), sortValue: (c) => c.source, render: (c) => <SourceBadge source={c.source} />},
                   {key: 'version', header: t('Kubernetes'), render: (c) => c.observed.cluster?.kubernetesVersion ?? '—'},
+                  {
+                    key: 'nodes',
+                    header: t('Nodes'),
+                    render: (c) => (c.observed.cluster?.nodes ? `${c.observed.cluster.nodes.ready}/${c.observed.cluster.nodes.total}` : '—'),
+                  },
                   {key: 'labels', header: t('Labels'), render: (c) => <Labels labels={c.observed.cluster?.labels} />},
                   {
                     key: 'heartbeat',
@@ -240,8 +262,7 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
         title={
           <span className="row">
             {cluster.name}
-            <StatusBadge kind="cluster" value={observed?.state} />
-            <LifecycleBadge state={cluster.state} />
+            <ResourceStatus resource={cluster} />
           </span>
         }
         description={<code>{cluster.id}</code>}
@@ -268,6 +289,21 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
           )
         }
       />
+      {cluster.state === 'discovered' && (
+        <Message
+          tone="info"
+          title={t('This cluster waits for adoption')}
+          actions={
+            writable && (
+              <Button variant="primary" icon="adopt" onClick={() => setAdopting(true)}>
+                {t('Adopt cluster')}
+              </Button>
+            )
+          }
+        >
+          {t('Its agent registered it, but Kumquat ignores it until an administrator adopts it: no heartbeat is taken and no workspace or application is placed on it. Check the labels and taints below before adopting.')}
+        </Message>
+      )}
       {deleting && (
         <Message tone="warning" title={t('This cluster is being deleted')}>
           {observed?.deletionBlocked ?? t('Engine is releasing the cluster; it disappears from the list once released.')}
@@ -283,17 +319,19 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
               <div className="grid-2">
                 <Card title={t('Summary')}>
                   <dl className="meta">
-                    <dt>{t('State')}</dt>
+                    <dt>{t('Status')}</dt>
+                    <dd>
+                      <ResourceStatus resource={cluster} />
+                    </dd>
+                    <dt>{t('Engine state')}</dt>
                     <dd>
                       <StatusBadge kind="cluster" value={observed?.state} />
                     </dd>
-                    <dt>{t('Source')}</dt>
-                    <dd className="stack" style={{gap: 2}}>
+                    <dt>{t('Joined via')}</dt>
+                    <dd className="stack" style={{gap: 2, alignItems: 'flex-start'}}>
                       <SourceBadge source={cluster.source} />
                       <span className="text-small text-secondary">{t(sourceHint[cluster.source])}</span>
                     </dd>
-                    <dt>{t('Connection')}</dt>
-                    <dd>{observed?.connectionMode ?? '—'}</dd>
                     <dt>{t('API server')}</dt>
                     <dd>
                       <ApiServer value={observed?.apiServer ?? cluster.desired.cluster?.apiServer} />
@@ -327,6 +365,7 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
               </div>
             ),
           },
+          {value: 'capacity', label: t('Capacity'), content: <Capacity cluster={cluster} />},
           {value: 'addons', label: t('Add-ons'), content: <AddonsPanel cluster={cluster} />},
           {
             value: 'workloads',
@@ -344,7 +383,7 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
                       {key: 'name', header: t('Name'), render: (a) => <Link to={`/applications/${a.id}`}>{a.name}</Link>},
                       {
                         key: 'phase',
-                        header: t('Phase'),
+                        header: t('Status'),
                         render: (a) => (
                           <StatusBadge kind="health" value={a.observed.application?.clusters?.find((c) => c.clusterName === cluster.name)?.phase} />
                         ),
@@ -376,7 +415,17 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
               </div>
             ),
           },
-          {value: 'observed', label: t('Observed state'), content: <JsonBlock value={cluster.observed} label={t('Observed state')} />},
+          {
+            value: 'conditions',
+            label: t('Conditions'),
+            content: (
+              <div className="stack">
+                <Card flush>
+                  <Conditions conditions={observed?.conditions} />
+                </Card>
+              </div>
+            ),
+          },
           {value: 'operations', label: t('Operations'), content: <OperationsTable resourceId={cluster.id} />},
         ]}
       />
@@ -412,6 +461,10 @@ function ClusterForm({existing, onClose}: {existing?: ClusterResource; onClose: 
   const [labels, setLabels] = useState<Record<string, string>>(() => (existing ? editableLabels(clusterLabels(existing)) : {}));
   const [taints, setTaints] = useState<Taint[]>(() => (existing ? (clusterTaints(existing) ?? []) : []));
   const withKubeconfig = !existing || existing.source === 'api';
+  // Labels and taints of the other clusters are offered for picking.
+  const others = (useClusters().data ?? []).filter((c) => c.id !== existing?.id);
+  const labelChoices = labelCatalog(others.map((c) => editableLabels(clusterLabels(c))));
+  const taintChoices = taintCatalog(others.flatMap((c) => clusterTaints(c) ?? []));
   const submit = useSubmit<void>(
     (_, key) =>
       existing
@@ -470,10 +523,10 @@ function ClusterForm({existing, onClose}: {existing?: ClusterResource; onClose: 
         </Field>
       )}
       <Fieldset legend={t('Labels')} hint={t('Workspaces select clusters by these labels.')}>
-        <KeyValueEditor value={labels} onChange={setLabels} addLabel={t('Add label')} />
+        <KeyValueEditor value={labels} onChange={setLabels} addLabel={t('Add label')} catalog={labelChoices} />
       </Fieldset>
       <Fieldset legend={t('Taints')} hint={t('Applications land on a tainted cluster only when they tolerate the taint.')}>
-        <TaintsEditor value={taints} onChange={setTaints} />
+        <TaintsEditor value={taints} onChange={setTaints} catalog={taintChoices} />
       </Fieldset>
       <SubmitError submit={submit} />
     </Dialog>
@@ -608,6 +661,59 @@ function AddonsEditor({cluster, data}: {cluster: ClusterResource; data: ClusterA
           </div>
         </Card>
       )}
+    </div>
+  );
+}
+
+// Capacity shows the nodes and how much of what they can run is requested.
+function Capacity({cluster}: {cluster: ClusterResource}) {
+  const {t} = useI18n();
+  const observed = cluster.observed.cluster;
+  const resources = observed?.resources ?? [];
+  if (!observed?.nodes && !resources.length) {
+    return (
+      <Card>
+        <Empty title={t('No capacity reported')}>{t('Capacity appears once the cluster is adopted and reports its nodes.')}</Empty>
+      </Card>
+    );
+  }
+  return (
+    <div className="grid-2">
+      <Card title={t('Nodes')}>
+        {observed?.nodes ? (
+          <div className="stack stack--s">
+            <span className="stat__value">
+              {observed.nodes.ready}/{observed.nodes.total}
+            </span>
+            <span className="text-secondary">{t('Ready nodes')}</span>
+          </div>
+        ) : (
+          '—'
+        )}
+      </Card>
+      <Card title={t('Requested resources')}>
+        <div className="stack stack--s">
+          {resources.map((r) => {
+            const ratio = usageRatio(r.allocated, r.allocatable);
+            return (
+              <div key={r.name} className="stack" style={{gap: 'var(--spacing-xxs)'}}>
+                <div className="meter">
+                  <span className="mono text-small">{r.name}</span>
+                  <div className="bar" role="meter" aria-label={r.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={ratio === null ? undefined : Math.round(ratio * 100)}>
+                    <div className={`bar__fill ${ratio !== null && ratio >= 0.85 ? 'bar__fill--warning' : ''}`} style={{inlineSize: `${(ratio ?? 0) * 100}%`}} />
+                  </div>
+                  <span className="mono text-small">
+                    {r.allocated} / {r.allocatable}
+                  </span>
+                </div>
+                {r.allocating && r.allocating !== '0' && (
+                  <span className="text-small text-secondary">{t('{amount} more requested by pods waiting to be scheduled', {amount: r.allocating})}</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </Card>
     </div>
   );
 }

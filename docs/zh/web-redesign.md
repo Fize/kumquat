@@ -1,155 +1,162 @@
-# Kumquat Web 控制台重设计方案
+# Kumquat Web 控制台重设计方案（第二版）
 
-> 状态：待实施。前提：后端已统一为公开 ID + camelCase + 权限表授权（见 `docs/zh/api.md` 的“约定”一节），本方案不再包含任何“绕过后端限制”的 UI 设计。
+> 状态：已实施。第一版（设计系统、API 全覆盖、权限驱动导航）已完成；本版解决排查出的三类问题：状态不统一、原始 JSON 上屏、功能没有真正接入。
+>
+> 前提：项目尚未发布，API 契约可以直接修改，不保留兼容层；凭据从不入库也从不返回。
 
-## 1. 目标
+## 1. 排查结论
 
-1. **全量覆盖 API**：`apiserver/openapi/openapi.yaml` 中的 42 个操作，每一个都有对应的页面入口，并由 CI 测试保证。
-2. **统一、可验证的设计体系**：Fluent 2 + Kumquat 橙品牌色，`validate_ui.py --spec fluent` 零错误。
-3. **结构化编辑代替原始 JSON**：desired 状态的每个字段都有表单控件；JSON 仅作为与表单双向同步的“高级”标签页。
-4. **可维护的代码**：常规格式书写（禁止压成单行），按功能分目录，类型从 OpenAPI 生成。
+| 类别 | 问题 | 根因 |
+|---|---|---|
+| 状态 | 一个对象挂 2～3 个徽章（同步、健康、生命周期），会出现“就绪 + 待纳管”“已同步 + 降级”这类组合 | 没有“主状态”，前端各页面各自拼装 |
+| 状态 | 来源（注册/Agent/Engine）、连接方式（Hub/Edge）被当成状态展示 | 属性和状态没有区分 |
+| 状态 | 工作空间有失败集群仍显示“进行中”；概览“就绪集群”把删除中、待纳管算进分母 | 推导规则分散在页面里 |
+| JSON | 应用、工作空间、集群详情的“期望状态 / 观测状态”是 JSON 文本 | 没有结构化视图 |
+| JSON | 集群亲和性、覆盖资源、发布策略、资源约束只能写 JSON | OpenAPI 把它们定义成自由 `object` |
+| 功能 | 集群容量、Conditions、发布进度、配额用量看不到 | Engine 有数据，API 不暴露 |
+| 功能 | 发布暂停/继续/推进、回滚、重启、扩缩容、操作重试、角色管理、重置密码、禁用用户都做不了 | 没有接口 |
+| 交互 | 删除按钮样式和“不能删”的提示方式三处三样；跨对象引用不能跳转；操作页时间线是写死的 | 没有统一规范 |
 
-## 2. 现状问题
+`validate_ui.py --spec fluent` 对 tokens / components / layout 为 0 错误，设计 token 层不需要重做。
 
-| 问题 | 表现 |
+## 2. 统一状态模型
+
+**原则：状态由后端计算，Web 和 kumctl 共用；前端只负责颜色、图标和文案。**
+
+`ResourceView` 增加 `status`：
+
+```json
+"status": {"phase": "AwaitingAdoption", "reason": "AgentRegistered", "message": "由 Agent 自注册，纳管后才接收心跳和调度"}
+```
+
+`phase` 是唯一的主状态，按优先级从高到低取第一个成立的：
+
+| 资源 | phase（优先级从高到低） |
 |---|---|
-| 代码不可维护 | 组件压成单行（`Resources.tsx` 22KB / 23 行，`index.css` 32KB）；只有一个 `UI.tsx`，缺 Tabs、Drawer、Toast、Switch、树、KV 编辑器 |
-| 设计规范不一致 | README 自称 Material，又有大量“有文档的偏离”；无统一 token 与尺寸体系 |
-| 大量字段只能写 JSON | 应用的 selector、多容器、command/args、jobAttributes、clusterAffinity、tolerations、overrides、resiliency、rolloutStrategy；工作空间的 matchExpressions、resourceConstraints；项目 config；插件 config |
-| 缺详情视图 | `getUser`、`getRole`、`getModule`、`getProject` 未接入；模块子节点以 JSON 显示 |
-| 权限展示粗糙 | 仅在入口层判断能否读，按钮级（write/delete）未统一按权限表控制 |
+| 集群 | `Deleting` › `AwaitingAdoption` › `Adopting` › `Rejected` › `Offline` › `Connecting` › `Ready` |
+| 应用 | `Deleting` › `AwaitingAdoption` › `Unsupported` › `Failed`（同步失败） › `Stale`（Engine 对象丢失） › `Unschedulable` › `PartiallyFailed`（部分集群下发失败；全部失败时为 `Failed`） › `Degraded` › `Paused`（发布暂停） › `Suspended` › `Progressing` › `Healthy` |
+| 工作空间 | `Deleting` › `AwaitingAdoption` › `Failed` › `Stale` › `PartiallyFailed` › `Progressing` › `Ready` |
+| 操作 | `pending` › `running`（被 worker 认领） › `retrying` › `succeeded` / `failed` |
 
-## 3. 设计规范：Fluent 2 + Kumquat 橙
+- 集群只有“已纳管且心跳正常”才是 `Ready`；来源和连接方式降级为属性。Engine 直接声明的集群显示属性“Engine 内置”。
+- `reason` 是机器可读的原因码，`message` 是给人看的原因，来自 Engine Conditions、操作错误或删除阻塞原因。
+- 分维度明细（同步状态、连接状态、调度阶段、健康阶段）仍保留在 `syncState` 和 `observed` 中，前端放在主徽章的悬浮卡片里。
 
-| Token | 值 |
+## 3. API 变更
+
+### 3.1 暴露 Engine 已有的数据
+
+| 资源 | 新增字段 |
 |---|---|
-| 品牌色 | `--brand-rest #c2410c` / `--brand-hover #a9360a` / `--brand-pressed #8d2f0a`（对白底 ≥ 4.5:1）；浅底 `--brand-bg #fff4ed` |
-| 中性前景 | `#242424` 主文字 / `#424242` 次要 / `#616161` 说明 |
-| 中性背景 | `#ffffff` 卡片 / `#fafafa` 页面 / `#f5f5f5` 悬停 |
-| 描边 | `#d1d1d1` 控件 / `#e0e0e0` 分隔 |
-| 状态色 | success `#107c10`、warning `#bc4b09`、danger `#c50f1f`、info `#0f6cbd`，均配浅底与图标，不单靠颜色表达 |
-| 字号 | 28/36 页面标题 Semibold，20/28 小节，14/20 正文，12/16 说明；ID 用等宽 |
-| 间距 | 4px 栅格：4 / 8 / 12 / 16 / 24 / 32 |
-| 圆角 | 控件 4px，卡片/对话框 8px，徽章全圆角 |
-| 阴影 | 卡片 shadow4，浮层 shadow16，对话框 shadow64 |
-| 控件高度 | 默认 32px，主表单按钮 40px，触屏断点 44px |
-| 焦点 | 2px 描边 `#000` 内 + 1px 白外，键盘可见 |
+| 集群 `observed.cluster` | `nodes`（总数/就绪数）、`resources`（各资源的可分配 / 已分配 / 待分配）、`conditions` |
+| 应用 `observed.application` | `conditions`；每个集群的 `availableReplicas`、`rollout`（阶段、当前步骤、新旧版本副本数、消息） |
+| 工作空间 `observed.workspace` | `conditions`；每个集群的配额用量 `quota`（hard / used）——需要 Engine 先采集 |
 
-**状态双维度：** 配置同步（`syncState`：pending / retrying / synced / failed / deleting / stale）与运行健康（`healthPhase` / `ready` / 集群 `state`）分别用一个徽章，由同一张映射表（`design/status.ts`）决定颜色、图标、文案。“同步成功 ≠ 健康”。
+### 3.2 自由对象改为明确的 schema
 
-## 4. 信息架构
+`clusterAffinity`、`overrides[].resources`、`rolloutStrategy`、`resourceConstraints` 在 DTO 和 OpenAPI 中改为强类型，前端据此生成表单：
+
+- `ClusterAffinity`：`required`（满足任一组规则）与 `preferred`（带权重的规则），规则是 `key / operator / values`。
+- `ResourceRequirements`：`requests` / `limits`，键为资源名，值为数量字符串。
+- `RolloutStrategy`：`provider`、`type`、`canary.steps[]`（副本比例 + 暂停：手动或秒数）、`blueGreen`、`clusterOrder`。发布控制（`control`）不在表单中，只能通过 3.3 的发布操作修改。
+- `WorkspaceConstraints`：`quota.hard`（资源名 → 数量）、`limitRange.limits[]`（类型、default、defaultRequest、min、max）。
+
+### 3.3 新增操作接口
+
+所有对应用的变更都生成新的期望版本，走现有的 outbox 异步机制，返回 202 和操作（幂等键语义不变）。
+
+| 接口 | 语义 |
+|---|---|
+| `POST /applications/{id}/scale` `{replicas}` | 只改副本数 |
+| `POST /applications/{id}/restart` | 更新 Pod 模板的重启时间注解，触发滚动重启 |
+| `POST /applications/{id}/rollout/pause` | `rolloutStrategy.control.paused = true` |
+| `POST /applications/{id}/rollout/resume` | `paused = false` |
+| `POST /applications/{id}/rollout/promote` | 批准当前暂停的步骤（`approvedStep` 推进到下一步） |
+| `GET /applications/{id}/revisions` | 期望状态的历史版本（版本号、时间、操作人、动作、摘要） |
+| `POST /applications/{id}/rollback` `{revision}` | 以历史版本的期望状态生成新版本 |
+| `GET /workspaces/{id}/revisions`、`POST /workspaces/{id}/rollback` | 同上 |
+| `POST /operations/{id}/retry` | 失败操作对应的期望版本仍是当前版本时，重新入队；否则 409 |
+| `POST /roles`、`PUT /roles/{id}`、`DELETE /roles/{id}` | 自定义角色增删改 |
+| `PUT /roles/{id}/permissions` | 整体替换权限表 |
+| `POST /users/{id}/reset-password` `{newPassword}` | 管理员重置密码 |
+| `POST /users/{id}/disable`、`POST /users/{id}/enable` | 禁用后登录和已签发的令牌都失效 |
+
+**取消操作不做。** 在期望状态模型里，期望版本一旦写入，后台就会持续收敛到它；“取消”在语义上等于回滚到上一个版本，由“回滚”承担。
+
+**角色规则：**
+- 内置角色 admin / member / guest 不能删除、不能改名；admin 的权限不能修改，防止把所有人锁在门外。
+- 自定义角色有用户时不能删除（409）。
+- 非管理员只能授予权限不超过自己的角色（创建用户、修改用户角色、编辑角色权限都检查），防止越权。
+
+**操作记录：** `Operation` 增加 `actor`（操作人用户名）、`resourceName`、`resourceKind`，以及时间线 `events[]`（受理、认领、每次尝试的结果和错误、完成）。列表支持按 `state`、`kind`、`action` 过滤。
+
+## 4. 页面设计
+
+### 4.1 信息架构
 
 ```
-概览            集群健康 / 需关注的应用 / 进行中的操作 / 模块范围筛选
+概览            待处理事项 / 集群容量 / 进行中的发布 / 最近操作
 交付
-  应用          列表 → 详情 [概览 | 集群分布 | 期望状态 | 观测状态 | 操作] → 编辑
-  工作空间      列表 → 详情 [概览 | 应用 | 集群投放 | 期望状态 | 操作] → 编辑
+  应用          列表 → 详情 [概览 | 运行状态 | 配置 | 版本历史 | 操作记录]
+  工作空间      列表 → 详情 [概览 | 应用 | 集群与配额 | 配置 | 版本历史 | 操作记录]
 基础设施
-  集群          列表 → 详情 [概览 | 标签 | 插件 | 运行的应用]
-  操作          列表（分页、按资源过滤）→ 详情时间线
+  集群          列表 → 详情 [概览 | 容量与节点 | 工作负载 | 插件 | 操作记录]
+  操作          列表（状态 / 类型 / 动作过滤）→ 详情（真实时间线、重试）
 组织
-  模块          树 + 右侧详情面板
-  项目          表格（可按模块过滤）+ 详情抽屉
-  用户          表格 + 详情抽屉（角色、模块、有效权限）
-  角色与权限    左：角色列表；右：角色详情 + 权限矩阵（资源 × 动作）
-账户            资料 / 修改密码
+  模块、项目、用户（含禁用、重置密码）、角色与权限（自定义角色、权限矩阵编辑）
+账户
 ```
 
-**导航与按钮全部由 `/auth/me` 返回的权限表驱动**（`can(resource, action)`），不按角色名判断。唯一例外是“接管已有对象（adopt-existing）”，后端仅允许管理员，UI 同样只对管理员显示。
+### 4.2 统一组件规范
 
-**全局交互：**
-- 顶栏：模块范围切换器（影响概览、项目、资源列表的筛选）、ID 跳转框（按 `application_` / `workspace_` / `op_` / `user_` 等前缀直达）、语言切换、用户菜单。
-- 活动托盘：所有返回 202 的写操作进入托盘轮询 `GET /operations/{id}`，结束时 Toast 通知；托盘历史来自 `GET /operations`，不再存浏览器本地。
-- 删除：输入资源名确认；幂等键与“结果不确定时重试”逻辑保留。
-- 空状态、加载骨架、错误（带重试）三态统一组件。
+| 场景 | 规范 |
+|---|---|
+| 主状态 | 一个 `StatusBadge`；悬浮显示 `reason` / `message` 和分维度明细 |
+| 对象属性 | 来源、连接方式、工作负载类型等用中性 `Tag` 展示，不着状态色 |
+| 删除 | 统一 `variant="danger"`；不能删时禁用按钮 + Tooltip 说明原因 + 阻塞对象链接 |
+| 跨对象引用 | 一律显示名称并可点击跳转（集群、工作空间、项目、模块、操作） |
+| 枚举文案 | 全部走 i18n，未知值原样显示 |
+| 错误 | 后端错误码映射成可读文案；原文放在可展开的“详情”里 |
+| 原始数据 | 控制台不显示 JSON：详情页只有结构化视图；变更与版本对比按表单字段名列出（如“模板 › 容器 1 › 镜像”），值以文字显示。需要原始对象时用 kumctl 或 API |
+| 页面状态 | 加载骨架、空状态（带下一步动作）、错误（带重试）、部分失败四态统一 |
 
-## 5. API → 页面映射（42 个操作）
+### 4.3 关键页面
 
-| 分组 | operationId | 页面 / 入口 |
-|---|---|---|
-| 认证 | `login` | 登录页 |
-| | `getCurrentUser` | 会话恢复、权限表来源、账户页 |
-| | `changePassword` | 账户页 |
-| 用户 | `listUsers` | 组织 › 用户 表格 |
-| | `getUser` | 用户详情抽屉 |
-| | `createUser` / `updateUser` | 用户表单（角色、模块下拉，模块可清空） |
-| | `deleteUser` | 行操作 / 抽屉操作 |
-| 角色 | `listRoles` | 角色列表、用户表单角色下拉 |
-| | `getRole` | 角色详情 |
-| | `getRolePermissions` | 权限矩阵 |
-| 模块 | `listModules` | 模块树、所有模块选择器 |
-| | `getModule` | 模块详情面板 |
-| | `listModuleChildren` | 树节点懒加载 / 详情“子模块”区 |
-| | `createModule` / `updateModule` / `deleteModule` | 树右键菜单与详情面板（父模块创建后不可改） |
-| 项目 | `listProjects` | 项目表格、资源表单的项目选择器 |
-| | `listProjectsByModule` | 项目表格的模块过滤、模块详情“项目”区 |
-| | `getProject` | 项目详情抽屉 |
-| | `createProject` / `updateProject` / `deleteProject` | 项目表单（config 用 KV 编辑器；模块创建后不可改） |
-| 工作空间 | `listWorkspaces` / `getWorkspace` | 列表 / 详情 |
-| | `createWorkspace` / `updateWorkspace` / `deleteWorkspace` | 工作空间表单（集群选择器带“匹配预览”） |
-| | `adoptExistingWorkspace` | 详情页“接管已有对象”（仅管理员） |
-| 应用 | `listApplications` / `getApplication` | 列表 / 详情 |
-| | `createApplication` / `updateApplication` / `deleteApplication` | 应用表单 |
-| | `adoptExistingApplication` | 详情页“接管已有对象”（仅管理员） |
-| 集群 | `listClusters` / `getCluster` | 列表 / 详情（显示 labels） |
-| | `adoptCluster` | 集群详情“纳管”（仅 Agent 自注册、待纳管的集群） |
-| | `getClusterAddons` / `updateClusterAddons` | 集群详情 › 插件：开关、配置 KV、移除（提交完整列表） |
-| 操作 | `listOperations` | 操作页、活动托盘、资源详情“操作”标签（`resourceId` 过滤） |
-| | `getOperation` | 操作详情、托盘轮询 |
+**概览：** 第一行是“需要处理”：待纳管集群、离线集群、失败或不可调度的应用、部分失败的工作空间、失败的操作，每项点击进入已过滤的列表。第二行是集群容量（CPU、内存的已分配 / 可分配）和进行中的发布。
 
-## 6. 表单设计
+**应用详情：**
+- 顶部操作：编辑、扩缩容、重启；有发布策略时显示暂停/继续、推进（仅在等待人工确认时可用）；删除。
+- 运行状态：每个集群一行，显示阶段、就绪/可用副本、发布进度（第 N/M 步、新旧版本副本），原因来自 Conditions。
+- 配置：容器表格、环境变量引用、调度规则（可读的规则句子）、覆盖项卡片、韧性、发布策略步骤时间线。
+- 版本历史：版本列表、与当前版本的差异、回滚。
 
-单页分节表单（左侧锚点导航），右侧实时显示请求体；编辑时显示与原值的 diff。“高级 JSON”为与表单双向同步的标签页，JSON 无效时禁止切回表单并定位错误。
+**工作空间详情：** 集群与配额页签显示每个集群的下发结果和配额用量条；失败集群显示原因。
 
-**应用：**
-1. 基本信息：名称、工作空间（创建后不可改）
-2. 工作负载：类型（Deployment / StatefulSet / DaemonSet / ReplicaSet / Job / CronJob）、副本数、schedule / suspend、jobAttributes
-3. 容器：可增删多个；image、command、args、env（仅 Secret 引用）
-4. 标签与选择器：KV 编辑器 + matchExpressions 行编辑器
-5. 调度：clusterTolerations 行编辑器；clusterAffinity 在 schema 中为 `object`，先用 JSON 子编辑器（schema 细化后再做成表单）
-6. 差异化覆盖：每条 override 一张卡片（clusterSelector 选目标集群，覆盖 image / env / resources / command / args）
-7. 韧性：minAvailable / maxUnavailable（整数或百分比）
-8. 发布策略：rolloutStrategy（schema 为 `object`，同样先用 JSON 子编辑器）
+**集群详情：** 待纳管时顶部显示纳管引导（说明 + 纳管按钮）；容量与节点页签显示节点就绪数和资源条；删除按 Edge / Hub 显示前置条件清单。
 
-**工作空间：** 名称、项目（创建后不可改）、namespace（已有应用时不可改）、集群选择器（matchLabels + matchExpressions，**用 `GET /clusters` 返回的 labels 实时预览将匹配的集群**）、resourceConstraints。
+**操作：** 列表显示资源名称、操作人；详情时间线来自 `events[]`；失败且仍可重试时显示“重试”。
 
-**集群插件：** 每个插件一行：开关、状态徽章、配置 KV 编辑器、移除；保存时提交完整列表并提示“列表外的插件会被移除”。
+**角色与权限：** 左侧角色列表（内置角色带标记），右侧权限矩阵（资源 × 读/写，允许/拒绝；写权限同时授权删除，权限动作只有 `read`、`write` 和 `*`），可新建、改名、删除自定义角色。
 
-## 7. 技术方案
+**用户：** 行内显示状态（正常/已禁用）；操作菜单有编辑、重置密码、禁用/启用、删除。
 
-| 层 | 选型 | 理由 |
-|---|---|---|
-| 无障碍原语 | `radix-ui` | Dialog、Select、Tabs、Switch、Toast、DropdownMenu、Popover、Tooltip 的焦点与键盘行为；无样式，用 Fluent token 自绘 |
-| 数据 | `@tanstack/react-query` | 缓存、轮询、取消、写后失效；幂等键与不确定重试放在 mutation 层 |
-| 类型 | `openapi-typescript`（dev） | 从 `openapi.yaml` 生成类型，替换手写 `types/index.ts` |
-| HTTP | 保留 axios | 现有幂等重试基于它 |
-| 样式 | CSS 变量 token + Tailwind（已有） | token 单一来源 |
-| 不引入 | react-hook-form、zod、TanStack Table、cmdk、图标库 | 规模不需要；表单直接编辑 desired 对象，校验沿用 `validateDesired` |
+### 4.4 表单
 
-**目录：**
+- 期望状态的每个字段都有结构化控件，表单不提供 JSON 编辑或请求体预览。
+- 取值能从已有数据得知的字段用“选择或填写”控件：列表给出已知取值，列表里没有的选“其他…”再手动填写。已知取值包括集群标签与污点、其他应用的 Pod 标签与镜像、常用配额资源、集群名和常用 Cron 周期。
+- 资源数量输入：数值 + 单位选择（CPU：核 / m；内存：Mi / Gi）。
+- 集群亲和性：规则行编辑器，旁边实时显示“将匹配的集群”。
+- 发布策略：类型选择后显示对应的步骤编辑器（金丝雀步骤：副本比例、暂停方式）。
+- 提交前预览：按字段列出“旧值 → 新值”，请求体放在折叠区。
 
-```
-web/src/
-  api/        schema.d.ts（生成）  client.ts  endpoints.ts（每个 operationId 一个函数）  queries.ts
-  design/     tokens.css  status.ts  components/{Button,Input,Select,Dialog,Drawer,Tabs,Toast,Badge,Table,Tree,KVEditor,...}
-  app/        Shell.tsx  router.tsx  ActivityTray.tsx  IdJump.tsx  permissions.ts
-  features/   overview  applications  workspaces  clusters  operations  modules  projects  users  roles  account
-  i18n/       zh.ts  en.ts
-```
-
-**CI 守护：**
-- `tests/api-coverage.test`：读取 OpenAPI 的 42 个 operationId，断言 `endpoints.ts` 都有实现且被 `features/` 引用；后端新增接口而 UI 未跟上时失败。
-- `npm run gen:api` 的产物与提交版本一致（防止契约漂移）。
-- `validate_ui.py --spec fluent` 纳入 `npm test`。
-
-## 8. 分期
+## 5. 实施顺序
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| P0 基础 | 引入依赖；生成类型；`endpoints.ts` 覆盖 42 个操作；覆盖率测试；React Query 接入 | 覆盖率测试列出全部 42 个操作（初期允许“未引用”清单，P3 结束清零） |
-| P1 设计系统 | token、约 20 个基础组件、应用外壳、权限驱动导航、Toast、活动托盘、ID 跳转 | `validate_ui.py --spec fluent` 0 错误；键盘可完成导航 |
-| P2 交付 | 应用、工作空间、集群、操作的列表 / 详情 / 表单；插件管理；集群匹配预览 | 表单可编辑字段与 schema 对齐；旧页面删除 |
-| P3 组织 | 模块树、项目 / 用户 / 角色详情、权限矩阵、账户 | 覆盖率测试“未引用”清单为空 |
-| P4 验证 | 单元测试 + 基于 dual-kind 环境的 Playwright E2E（登录、建模块/项目、建工作空间、部署应用、扩缩、插件开关、删除） | E2E 通过 |
+| 1 后端：状态与数据 | `status` 计算；暴露 Conditions、容量、发布进度、配额用量（含 Engine 采集）；自由对象改强类型 | 单元测试覆盖每个 phase 的推导；契约一致性测试通过 |
+| 2 后端：新操作 | 版本历史表、回滚、扩缩容、重启、发布控制、操作重试与时间线、角色管理、重置密码、禁用用户 | 服务与处理器测试；越权与内置角色保护测试 |
+| 3 kumctl | 新状态列；新操作子命令 | 命令测试 |
+| 4 Web：统一 | 状态组件、属性标签、删除规范、关联跳转、错误文案；结构化视图替换 JSON | API 覆盖测试包含全部新操作；`validate_ui.py` 0 错误 |
+| 5 Web：新功能 | 概览待办与容量、应用运行状态与发布控制、版本历史与回滚、工作空间配额、集群容量、操作页、角色与用户管理、结构化表单 | kind 环境端到端走通 |
 
-每个阶段结束都可独立构建、测试、提交；P2 起按功能逐页替换旧实现，不保留旧页面。
+每个阶段都能独立构建、测试和提交。
