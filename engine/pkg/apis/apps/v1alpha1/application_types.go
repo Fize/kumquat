@@ -167,6 +167,112 @@ type ApplicationSpec struct {
 	// The selected adapter owns single-cluster release execution.
 	// +optional
 	RolloutStrategy *RolloutStrategy `json:"rolloutStrategy,omitempty"`
+
+	// Configs are rendered into immutable, content-addressed ConfigMaps on
+	// every placed cluster and injected into the pod template: env configs as
+	// envFrom, file configs as one read-only file per key under Path.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Configs []ApplicationConfig `json:"configs,omitempty"`
+
+	// Secrets mounts existing Secrets of the member cluster as read-only
+	// directories. The platform never reads their data.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Secrets []SecretMount `json:"secrets,omitempty"`
+}
+
+// ConfigType says how a config reaches the containers.
+// +kubebuilder:validation:Enum=env;file
+type ConfigType string
+
+const (
+	// ConfigTypeEnv injects every key as an environment variable.
+	ConfigTypeEnv ConfigType = "env"
+	// ConfigTypeFile mounts every key as a file under the config's path.
+	ConfigTypeFile ConfigType = "file"
+)
+
+// DefaultConfigPath is the directory of a file config without a path.
+const DefaultConfigPath = "/etc/kumquat"
+
+// ApplicationConfig is configuration data owned by the application.
+// +kubebuilder:validation:XValidation:rule="self.type == 'file' || (!has(self.path) && !has(self.mode) && !has(self.binaryData))",message="path, mode and binaryData apply only to file configs"
+type ApplicationConfig struct {
+	// Name is unique within the application. It is kept short enough to
+	// prefix the volume name it is mounted through.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=40
+	Name string `json:"name"`
+
+	// Type is env or file.
+	Type ConfigType `json:"type"`
+
+	// +optional
+	Data map[string]string `json:"data,omitempty"`
+
+	// BinaryData is only valid for file configs.
+	// +optional
+	BinaryData map[string][]byte `json:"binaryData,omitempty"`
+
+	// Path is the directory holding the files of a file config. It defaults
+	// to DefaultConfigPath/<name>.
+	// +optional
+	Path string `json:"path,omitempty"`
+
+	// Mode is the permission of the mounted files; it defaults to 0644.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=511
+	Mode *int32 `json:"mode,omitempty"`
+
+	// Containers limits injection to the named containers; empty means all.
+	// +optional
+	Containers []string `json:"containers,omitempty"`
+}
+
+// MountPath returns the directory of a file config.
+func (c ApplicationConfig) MountPath() string {
+	if c.Path != "" {
+		return c.Path
+	}
+	return DefaultConfigPath + "/" + c.Name
+}
+
+// SecretMount mounts an existing Secret of the member cluster.
+type SecretMount struct {
+	// Name is the Secret name.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Path is the directory the Secret is mounted at. It is owned by the
+	// Secret: anything the image keeps there is hidden.
+	// +kubebuilder:validation:MinLength=1
+	Path string `json:"path"`
+
+	// Mode is the permission of the mounted files; it defaults to 0400.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=511
+	Mode *int32 `json:"mode,omitempty"`
+
+	// Optional lets pods start while the Secret is missing.
+	// +optional
+	Optional bool `json:"optional,omitempty"`
+
+	// Containers limits the mount to the named containers; empty means all.
+	// +optional
+	Containers []string `json:"containers,omitempty"`
+}
+
+// PodTemplatePath returns where a workload kind keeps its pod template.
+func PodTemplatePath(kind string) []string {
+	if kind == "CronJob" {
+		return []string{"spec", "jobTemplate", "spec", "template"}
+	}
+	return []string{"spec", "template"}
 }
 
 // ResiliencyPolicy defines the disruption budget
@@ -186,11 +292,26 @@ type PolicyOverride struct {
 	// +optional
 	ClusterSelector *metav1.LabelSelector `json:"clusterSelector,omitempty"`
 
+	// Containers overrides pod template containers matched by name.
+	// +optional
+	Containers []ContainerOverride `json:"containers,omitempty"`
+
+	// Configs replaces keys of the application's configs matched by name.
+	// +optional
+	Configs []ConfigOverride `json:"configs,omitempty"`
+}
+
+// ContainerOverride overrides one pod template container.
+type ContainerOverride struct {
+	// Name selects the container.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
 	// Image overrides the container image
 	// +optional
 	Image string `json:"image,omitempty"`
 
-	// Env overrides or appends environment variables
+	// Env overrides or appends environment variables by name
 	// +optional
 	Env []v1.EnvVar `json:"env,omitempty"`
 
@@ -205,6 +326,20 @@ type PolicyOverride struct {
 	// Args overrides the arguments to the entrypoint
 	// +optional
 	Args []string `json:"args,omitempty"`
+}
+
+// ConfigOverride replaces or adds keys of one config. Its type, path and mode
+// are fixed by the config itself.
+type ConfigOverride struct {
+	// Name selects the config.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// +optional
+	Data map[string]string `json:"data,omitempty"`
+
+	// +optional
+	BinaryData map[string][]byte `json:"binaryData,omitempty"`
 }
 
 // ClusterTopology describes the distribution of replicas across a cluster

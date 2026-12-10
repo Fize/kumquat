@@ -8,10 +8,10 @@ import (
 
 	rollout "github.com/fize/kumquat/engine/internal/manager/rollout"
 	apps "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
-	"github.com/fize/kumquat/engine/pkg/util/labels"
+	storagev1alpha1 "github.com/fize/kumquat/engine/pkg/apis/storage/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -40,24 +40,22 @@ type workloadActivationGate interface {
 func NewRolloutCoordinator(cm clientManager, adapters map[apps.RolloutProvider]rollout.Adapter) *RolloutCoordinator {
 	return &RolloutCoordinator{ClientManager: cm, Adapters: adapters}
 }
+
+// buildDesiredDeployment is the fallback without a cluster lookup: overrides
+// with a cluster selector cannot match a cluster it knows only by name.
 func buildDesiredDeployment(ctx context.Context, app *apps.Application, t apps.ClusterTopology, cli client.Client) (*appsv1.Deployment, error) {
+	return desiredDeployment(ctx, app, t, cli, &storagev1alpha1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: t.Name}})
+}
+
+// desiredDeployment renders the Deployment a rollout adapter releases to one
+// cluster, through the same renderWorkload as every other workload.
+func desiredDeployment(ctx context.Context, app *apps.Application, t apps.ClusterTopology, cli client.Client, cluster *storagev1alpha1.ManagedCluster) (*appsv1.Deployment, error) {
 	copy := app.DeepCopy()
 	copy.Spec.Replicas = &t.Replicas
-	u := &unstructured.Unstructured{}
-	u.SetAPIVersion("apps/v1")
-	u.SetKind("Deployment")
-	u.SetName(app.Name)
-	u.SetNamespace(app.Namespace)
-	labels.CopyBusinessIdentity(u, app)
-	r := &ApplicationReconciler{}
-	if e := r.configureWorkload(u, copy.Spec, 0); e != nil {
-		return nil, e
-	}
-	if e := preserveLiveWorkloadSelector(ctx, cli, u, app.Spec.Selector != nil); e != nil {
-		return nil, e
-	}
-	if e := configureImmutablePodIdentity(u, labels.ImmutablePodIdentity(app)); e != nil {
-		return nil, e
+	copy.Spec.Workload = apps.WorkloadGVK{APIVersion: "apps/v1", Kind: "Deployment"}
+	u, err := renderWorkload(ctx, cli, copy, cluster, 0)
+	if err != nil {
+		return nil, err
 	}
 	d := &appsv1.Deployment{}
 	if e := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, d); e != nil {

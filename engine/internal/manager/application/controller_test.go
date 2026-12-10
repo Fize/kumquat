@@ -739,7 +739,7 @@ func TestApplicationReconciler_WithOverrides(t *testing.T) {
 					ClusterSelector: &metav1.LabelSelector{
 						MatchLabels: map[string]string{"env": "prod"},
 					},
-					Image: "nginx:1.21",
+					Containers: []appsv1alpha1.ContainerOverride{{Name: "nginx", Image: "nginx:1.21"}},
 				},
 			},
 		},
@@ -774,7 +774,13 @@ func TestApplicationReconciler_WithOverrides(t *testing.T) {
 	_, err := r.Reconcile(ctx, ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace},
 	})
-	assert.NoError(t, err)
+	require.NoError(t, err)
+
+	var deploy appsv1.Deployment
+	require.NoError(t, targetCl.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, &deploy))
+	container := deploy.Spec.Template.Spec.Containers[0]
+	assert.Equal(t, "nginx:1.21", container.Image)
+	assert.Contains(t, container.Env, corev1.EnvVar{Name: ClusterEnv, Value: clusterName})
 }
 
 func TestApplicationReconciler_PDB(t *testing.T) {

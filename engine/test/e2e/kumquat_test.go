@@ -1815,7 +1815,7 @@ func testOverrides(t *testing.T, env *TestEnvironment) {
 						ClusterSelector: &metav1.LabelSelector{
 							MatchLabels: map[string]string{"env": "production"},
 						},
-						Image: "nginx:production",
+						Containers: []appsv1alpha1.ContainerOverride{{Name: "nginx", Image: "nginx:production"}},
 					},
 				},
 			},
@@ -1846,7 +1846,7 @@ func testOverrides(t *testing.T, env *TestEnvironment) {
 		assert.NotEmpty(t, finalApp.Status.Placement.Topology, "Should have placement")
 		assert.NotNil(t, finalApp.Spec.Overrides, "Overrides should be set")
 		assert.Len(t, finalApp.Spec.Overrides, 1, "Should have 1 override")
-		assert.Equal(t, "nginx:production", finalApp.Spec.Overrides[0].Image, "Override image should be set")
+		assert.Equal(t, "nginx:production", finalApp.Spec.Overrides[0].Containers[0].Image, "Override image should be set")
 	})
 
 	t.Run("EnvOverride", func(t *testing.T) {
@@ -1908,7 +1908,7 @@ func testOverrides(t *testing.T, env *TestEnvironment) {
 						ClusterSelector: &metav1.LabelSelector{
 							MatchLabels: map[string]string{"region": "us-west"},
 						},
-						Env: []corev1.EnvVar{
+						Containers: []appsv1alpha1.ContainerOverride{{Name: "nginx", Env: []corev1.EnvVar{
 							{
 								Name:  "REGION",
 								Value: "us-west",
@@ -1917,7 +1917,7 @@ func testOverrides(t *testing.T, env *TestEnvironment) {
 								Name:  "EXTRA_CONFIG",
 								Value: "west-specific",
 							},
-						},
+						}}},
 					},
 				},
 			},
@@ -1933,7 +1933,7 @@ func testOverrides(t *testing.T, env *TestEnvironment) {
 		var finalApp appsv1alpha1.Application
 		c.Get(ctx, types.NamespacedName{Name: appName, Namespace: namespace}, &finalApp)
 		assert.NotEmpty(t, finalApp.Spec.Overrides, "Overrides should be set")
-		assert.Len(t, finalApp.Spec.Overrides[0].Env, 2, "Should have 2 env overrides")
+		assert.Len(t, finalApp.Spec.Overrides[0].Containers[0].Env, 2, "Should have 2 env overrides")
 	})
 
 	t.Run("ResourceOverride", func(t *testing.T) {
@@ -1995,7 +1995,7 @@ func testOverrides(t *testing.T, env *TestEnvironment) {
 						ClusterSelector: &metav1.LabelSelector{
 							MatchLabels: map[string]string{"size": "large"},
 						},
-						Resources: &corev1.ResourceRequirements{
+						Containers: []appsv1alpha1.ContainerOverride{{Name: "nginx", Resources: &corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{
 								corev1.ResourceCPU:    resource.MustParse("500m"),
 								corev1.ResourceMemory: resource.MustParse("512Mi"),
@@ -2004,7 +2004,7 @@ func testOverrides(t *testing.T, env *TestEnvironment) {
 								corev1.ResourceCPU:    resource.MustParse("1"),
 								corev1.ResourceMemory: resource.MustParse("1Gi"),
 							},
-						},
+						}}},
 					},
 				},
 			},
@@ -2020,8 +2020,8 @@ func testOverrides(t *testing.T, env *TestEnvironment) {
 		var finalApp appsv1alpha1.Application
 		c.Get(ctx, types.NamespacedName{Name: appName, Namespace: namespace}, &finalApp)
 		assert.NotEmpty(t, finalApp.Spec.Overrides, "Overrides should be set")
-		assert.NotNil(t, finalApp.Spec.Overrides[0].Resources, "Resource override should be set")
-		assert.Equal(t, "500m", finalApp.Spec.Overrides[0].Resources.Requests.Cpu().String(), "CPU request override should match")
+		assert.NotNil(t, finalApp.Spec.Overrides[0].Containers[0].Resources, "Resource override should be set")
+		assert.Equal(t, "500m", finalApp.Spec.Overrides[0].Containers[0].Resources.Requests.Cpu().String(), "CPU request override should match")
 	})
 }
 

@@ -34,6 +34,7 @@ import (
 	"k8s.io/client-go/tools/record"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 
 	"k8s.io/client-go/util/retry"
@@ -138,6 +139,28 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return topologyList[i].Name < topologyList[j].Name
 	})
 
+	// applyErrs holds, per cluster, why the workload could not be applied.
+	// Configs and Secrets come first: a workload must never reach a cluster
+	// before the ConfigMaps and Secrets its pods read.
+	applyErrs := map[string]error{}
+	for _, topology := range topologyList {
+		var clusterObj clusterv1alpha1.ManagedCluster
+		if err := r.Get(ctx, client.ObjectKey{Name: topology.Name}, &clusterObj); err != nil {
+			if errors.IsNotFound(err) {
+				continue
+			}
+			return ctrl.Result{}, err
+		}
+		targetClient, err := r.ClientManager.GetClient(ctx, topology.Name)
+		if err != nil {
+			continue
+		}
+		if err := prepareCluster(ctx, targetClient, &app, &clusterObj); err != nil {
+			logger.Error(err, "Failed to prepare cluster for workload", "cluster", topology.Name)
+			applyErrs[topology.Name] = err
+		}
+	}
+
 	if app.Spec.RolloutStrategy != nil {
 		// Persist cleanup intent before the first target write; a later failure must not orphan earlier targets.
 		cleanupCoverageChanged := false
@@ -163,17 +186,20 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if r.RolloutCoordinator == nil {
 			return ctrl.Result{}, fmt.Errorf("rollout coordinator is not initialized")
 		}
-		rolloutErr := r.RolloutCoordinator.ReconcileRollout(ctx, &app, app.Status.Placement.Topology)
-		if err := r.persistRolloutStatus(ctx, &app); err != nil {
-			return ctrl.Result{}, stderrors.Join(rolloutErr, err)
-		}
-		if rolloutErr != nil {
-			return ctrl.Result{}, rolloutErr
+		// The coordinator preflights every target before its first write, so
+		// one unprepared cluster holds the whole rollout back; the per-cluster
+		// failures still reach the status below.
+		if len(applyErrs) == 0 {
+			rolloutErr := r.RolloutCoordinator.ReconcileRollout(ctx, &app, app.Status.Placement.Topology)
+			if err := r.persistRolloutStatus(ctx, &app); err != nil {
+				return ctrl.Result{}, stderrors.Join(rolloutErr, err)
+			}
+			if rolloutErr != nil {
+				return ctrl.Result{}, rolloutErr
+			}
 		}
 	}
 
-	// applyErrs holds, per cluster, why the workload could not be applied.
-	applyErrs := map[string]error{}
 	for i, topology := range topologyList {
 		currentClusters[topology.Name] = true
 		startTime := time.Now()
@@ -232,6 +258,10 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			cumulativeReplicas += topology.Replicas
 		}
 
+		if _, failed := applyErrs[topology.Name]; failed {
+			continue
+		}
+
 		if app.Spec.RolloutStrategy == nil {
 			if err := r.reconcileWorkload(ctx, targetClient, &app, &clusterObj, ordinalStart); err != nil {
 				// One cluster failing must not hold back the others or hide
@@ -287,6 +317,10 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 					logger.Error(err, "Failed to delete workload on cluster during cleanup", "cluster", oldCluster)
 					return ctrl.Result{}, err
 				}
+			}
+			if err := deleteConfigs(ctx, targetClient, &app); err != nil {
+				logger.Error(err, "Failed to delete configs on cluster during cleanup", "cluster", oldCluster)
+				return ctrl.Result{}, err
 			}
 		}
 	}
@@ -407,6 +441,25 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
+	// Superseded ConfigMaps go once no pod reads them. A failure here costs
+	// only space, so it is logged and retried on the next reconcile.
+	for _, clusterName := range newAppliedClusters {
+		if _, failed := applyErrs[clusterName]; failed {
+			continue
+		}
+		var clusterObj clusterv1alpha1.ManagedCluster
+		if err := r.Get(ctx, client.ObjectKey{Name: clusterName}, &clusterObj); err != nil {
+			continue
+		}
+		targetClient, err := r.ClientManager.GetClient(ctx, clusterName)
+		if err != nil {
+			continue
+		}
+		if err := collectConfigs(ctx, targetClient, &app, &clusterObj); err != nil {
+			logger.Error(err, "Failed to collect superseded configs", "cluster", clusterName)
+		}
+	}
+
 	if len(applyErrs) > 0 {
 		names := make([]string, 0, len(applyErrs))
 		for name := range applyErrs {
@@ -485,6 +538,9 @@ func (r *ApplicationReconciler) reconcileDelete(ctx context.Context, app *appsv1
 			} else if !errors.IsNotFound(err) {
 				errs = append(errs, err)
 			}
+			if err := deleteConfigs(ctx, targetClient, app); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", clusterName, err))
+			}
 		}
 		if app.Spec.Resiliency != nil {
 			pdb := &unstructured.Unstructured{}
@@ -560,27 +616,9 @@ func (r *ApplicationReconciler) reconcileWorkload(ctx context.Context, cli clien
 		}
 	}
 
-	log := log.FromContext(ctx)
-	u := &unstructured.Unstructured{}
-	u.SetAPIVersion(app.Spec.Workload.APIVersion)
-	u.SetKind(app.Spec.Workload.Kind)
-	u.SetName(app.Name)
-	u.SetNamespace(app.Namespace)
-
-	labels.CopyBusinessIdentity(u, app)
-	log.Info("Reconciling workload", "template", app.Spec.Template)
-
-	if err := r.configureWorkload(u, app.Spec, ordinalStart); err != nil {
-		return err
-	}
-	if err := preserveLiveWorkloadSelector(ctx, cli, u, app.Spec.Selector != nil); err != nil {
-		return err
-	}
-	if err := configureImmutablePodIdentity(u, labels.ImmutablePodIdentity(app)); err != nil {
-		return err
-	}
-
-	if err := overrides.ApplyOverrides(u, app, cluster.Labels); err != nil {
+	log.FromContext(ctx).Info("Reconciling workload", "template", app.Spec.Template)
+	u, err := renderWorkload(ctx, cli, app, cluster, ordinalStart)
+	if err != nil {
 		return err
 	}
 
@@ -643,6 +681,98 @@ func (r *ApplicationReconciler) reconcileWorkload(ctx context.Context, cli clien
 	return nil
 }
 
+// renderWorkload is the only way a workload for a cluster is built, whether the
+// application controller or a rollout adapter applies it.
+func renderWorkload(ctx context.Context, cli client.Client, app *appsv1alpha1.Application, cluster *clusterv1alpha1.ManagedCluster, ordinalStart int32) (*unstructured.Unstructured, error) {
+	u := &unstructured.Unstructured{}
+	u.SetAPIVersion(app.Spec.Workload.APIVersion)
+	u.SetKind(app.Spec.Workload.Kind)
+	u.SetName(app.Name)
+	u.SetNamespace(app.Namespace)
+	labels.CopyBusinessIdentity(u, app)
+
+	if err := (&ApplicationReconciler{}).configureWorkload(u, app.Spec, ordinalStart); err != nil {
+		return nil, err
+	}
+	if err := preserveLiveWorkloadSelector(ctx, cli, u, app.Spec.Selector != nil); err != nil {
+		return nil, err
+	}
+	if err := configureImmutablePodIdentity(u, labels.ImmutablePodIdentity(app)); err != nil {
+		return nil, err
+	}
+
+	matching, err := overrides.Matching(app, cluster.Labels)
+	if err != nil {
+		return nil, err
+	}
+	configs, err := renderConfigs(app, matching)
+	if err != nil {
+		return nil, err
+	}
+	path := appsv1alpha1.PodTemplatePath(app.Spec.Workload.Kind)
+	raw, found, err := unstructured.NestedMap(u.Object, path...)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("%s has no pod template", app.Spec.Workload.Kind)
+	}
+	var tpl corev1.PodTemplateSpec
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &tpl); err != nil {
+		return nil, err
+	}
+	if err := finalizePodTemplate(&tpl, app, cluster.Name, matching, configs); err != nil {
+		return nil, err
+	}
+	out, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&tpl)
+	if err != nil {
+		return nil, err
+	}
+	unstructured.RemoveNestedField(out, "metadata", "creationTimestamp")
+	if err := unstructured.SetNestedMap(u.Object, out, path...); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// prepareCluster makes a cluster ready for the workload: its ConfigMaps exist
+// and every Secret the pods need is there. A failure keeps the workload off
+// the cluster rather than leaving pods stuck on a missing reference.
+func prepareCluster(ctx context.Context, cli client.Client, app *appsv1alpha1.Application, cluster *clusterv1alpha1.ManagedCluster) error {
+	matching, err := overrides.Matching(app, cluster.Labels)
+	if err != nil {
+		return err
+	}
+	configs, err := renderConfigs(app, matching)
+	if err != nil {
+		return err
+	}
+	var tpl corev1.PodTemplateSpec
+	if err := json.Unmarshal(app.Spec.Template.Raw, &tpl); err != nil {
+		return err
+	}
+	if err := finalizePodTemplate(&tpl, app, cluster.Name, matching, configs); err != nil {
+		return err
+	}
+	if err := checkSecrets(ctx, cli, app.Namespace, requiredSecrets(&tpl.Spec)); err != nil {
+		return err
+	}
+	return ensureConfigs(ctx, cli, configs)
+}
+
+// collectConfigs removes the ConfigMaps of a cluster no pod needs any more.
+func collectConfigs(ctx context.Context, cli client.Client, app *appsv1alpha1.Application, cluster *clusterv1alpha1.ManagedCluster) error {
+	matching, err := overrides.Matching(app, cluster.Labels)
+	if err != nil {
+		return err
+	}
+	configs, err := renderConfigs(app, matching)
+	if err != nil {
+		return err
+	}
+	return gcConfigs(ctx, cli, app, configs)
+}
+
 func preserveLiveWorkloadSelector(ctx context.Context, cli client.Client, desired *unstructured.Unstructured, selectorExplicit bool) error {
 	live := &unstructured.Unstructured{}
 	live.SetGroupVersionKind(desired.GroupVersionKind())
@@ -687,11 +817,7 @@ func (r *ApplicationReconciler) configureWorkload(u *unstructured.Unstructured, 
 	}
 
 	kind := u.GetKind()
-
-	templatePath := []string{"spec", "template"}
-	if kind == "CronJob" {
-		templatePath = []string{"spec", "jobTemplate", "spec", "template"}
-	}
+	templatePath := appsv1alpha1.PodTemplatePath(kind)
 
 	if err := unstructured.SetNestedField(u.Object, templateMap, templatePath...); err != nil {
 		return err
@@ -815,10 +941,7 @@ func configureImmutablePodIdentity(u *unstructured.Unstructured, identity map[st
 	if identity[labels.ApplicationIDKey] == "" || identity[labels.WorkspaceIDKey] == "" {
 		return errors.NewBadRequest("application-id and workspace-id labels are required stable identities")
 	}
-	templatePath := []string{"spec", "template"}
-	if u.GetKind() == "CronJob" {
-		templatePath = []string{"spec", "jobTemplate", "spec", "template"}
-	}
+	templatePath := appsv1alpha1.PodTemplatePath(u.GetKind())
 	current, _, err := unstructured.NestedStringMap(u.Object, append(templatePath, "metadata", "labels")...)
 	if err != nil {
 		return err
@@ -1019,26 +1142,11 @@ func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return r.reconcileWorkload(ctx, target.Client, copy, &clusterObj, ordinal)
 	}
 	r.RolloutCoordinator.Desired = func(ctx context.Context, app *appsv1alpha1.Application, topology appsv1alpha1.ClusterTopology, cli client.Client) (*appsv1.Deployment, error) {
-		d, err := buildDesiredDeployment(ctx, app, topology, cli)
-		if err != nil {
-			return nil, err
-		}
 		var clusterObj clusterv1alpha1.ManagedCluster
-		if err = r.Get(ctx, client.ObjectKey{Name: topology.Name}, &clusterObj); err != nil {
+		if err := r.Get(ctx, client.ObjectKey{Name: topology.Name}, &clusterObj); err != nil {
 			return nil, err
 		}
-		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(d)
-		if err != nil {
-			return nil, err
-		}
-		u := &unstructured.Unstructured{Object: m}
-		if err = overrides.ApplyOverrides(u, app, clusterObj.Labels); err != nil {
-			return nil, err
-		}
-		if err = runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, d); err != nil {
-			return nil, err
-		}
-		return d, nil
+		return desiredDeployment(ctx, app, topology, cli, &clusterObj)
 	}
 	r.RolloutStatusAggr = NewRolloutStatusAggregator(r.ClientManager, r.RolloutCoordinator.Adapters)
 

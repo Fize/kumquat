@@ -28,6 +28,14 @@ rules:
 - apiGroups: ["policy"]
   resources: ["poddisruptionbudgets"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+# Application configs are rendered into ConfigMaps on the member cluster.
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+# Referenced Secrets are checked for existence only, by metadata.
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get"]
 {{- if .Values.addons.enabled }}
 - apiGroups: [""]
   resources: ["secrets", "configmaps", "serviceaccounts", "services", "events", "persistentvolumeclaims"]

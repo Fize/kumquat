@@ -14,30 +14,32 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+// Package overrides resolves the per-cluster view of an Application: which
+// overrides select a cluster, and what they do to containers and configs.
 package overrides
 
 import (
+	"fmt"
+
 	appsv1alpha1 "github.com/fize/kumquat/engine/pkg/apis/apps/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime"
 )
 
-func ApplyOverrides(u *unstructured.Unstructured, app *appsv1alpha1.Application, clusterLabels map[string]string) error {
+// Matching returns the overrides selecting a cluster, in declaration order.
+func Matching(app *appsv1alpha1.Application, clusterLabels map[string]string) ([]appsv1alpha1.PolicyOverride, error) {
+	var out []appsv1alpha1.PolicyOverride
 	for _, override := range app.Spec.Overrides {
 		matches, err := matchesCluster(override.ClusterSelector, clusterLabels)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if matches {
-			if err := applyOverride(u, override); err != nil {
-				return err
-			}
+			out = append(out, override)
 		}
 	}
-	return nil
+	return out, nil
 }
 
 func matchesCluster(selector *metav1.LabelSelector, clusterLabels map[string]string) (bool, error) {
@@ -51,94 +53,95 @@ func matchesCluster(selector *metav1.LabelSelector, clusterLabels map[string]str
 	return s.Matches(labels.Set(clusterLabels)), nil
 }
 
-func applyOverride(u *unstructured.Unstructured, override appsv1alpha1.PolicyOverride) error {
-	containers, found, err := unstructured.NestedSlice(u.Object, "spec", "template", "spec", "containers")
-	if err != nil || !found {
-		return nil
-	}
-
-	if len(containers) > 0 {
-		container := containers[0].(map[string]interface{})
-
-		if override.Image != "" {
-			container["image"] = override.Image
-		}
-
-		if len(override.Command) > 0 {
-			cmdSlice := make([]interface{}, len(override.Command))
-			for i, v := range override.Command {
-				cmdSlice[i] = v
+// ApplyContainers applies the container overrides of every matching override
+// to the pod spec. A later override wins over an earlier one.
+func ApplyContainers(spec *corev1.PodSpec, matching []appsv1alpha1.PolicyOverride) error {
+	for _, override := range matching {
+		for _, co := range override.Containers {
+			container := findContainer(spec, co.Name)
+			if container == nil {
+				return fmt.Errorf("override targets unknown container %q", co.Name)
 			}
-			container["command"] = cmdSlice
-		}
-
-		if len(override.Args) > 0 {
-			argsSlice := make([]interface{}, len(override.Args))
-			for i, v := range override.Args {
-				argsSlice[i] = v
-			}
-			container["args"] = argsSlice
-		}
-
-		if len(override.Env) > 0 {
-			currentEnv, _, _ := unstructured.NestedSlice(container, "env")
-			newEnv, err := mergeEnv(currentEnv, override.Env)
-			if err != nil {
-				return err
-			}
-			container["env"] = newEnv
-		}
-
-		if override.Resources != nil {
-			resMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(override.Resources)
-			if err != nil {
-				return err
-			}
-			container["resources"] = resMap
-		}
-
-		containers[0] = container
-		if err := unstructured.SetNestedSlice(u.Object, containers, "spec", "template", "spec", "containers"); err != nil {
-			return err
+			applyContainer(container, co)
 		}
 	}
 	return nil
 }
 
-func mergeEnv(current []interface{}, overrides []corev1.EnvVar) ([]interface{}, error) {
-	envMap := make(map[string]interface{})
-	var result []interface{}
+func findContainer(spec *corev1.PodSpec, name string) *corev1.Container {
+	for i := range spec.Containers {
+		if spec.Containers[i].Name == name {
+			return &spec.Containers[i]
+		}
+	}
+	return nil
+}
 
-	for _, e := range current {
-		if em, ok := e.(map[string]interface{}); ok {
-			if name, ok := em["name"].(string); ok {
-				envMap[name] = em
-				result = append(result, em)
+func applyContainer(c *corev1.Container, o appsv1alpha1.ContainerOverride) {
+	if o.Image != "" {
+		c.Image = o.Image
+	}
+	if len(o.Command) > 0 {
+		c.Command = append([]string(nil), o.Command...)
+	}
+	if len(o.Args) > 0 {
+		c.Args = append([]string(nil), o.Args...)
+	}
+	if len(o.Env) > 0 {
+		c.Env = MergeEnv(c.Env, o.Env)
+	}
+	if o.Resources != nil {
+		c.Resources = *o.Resources.DeepCopy()
+	}
+}
+
+// MergeEnv replaces variables of the same name in place and appends new ones.
+func MergeEnv(current, overrides []corev1.EnvVar) []corev1.EnvVar {
+	out := append([]corev1.EnvVar(nil), current...)
+	for _, o := range overrides {
+		replaced := false
+		for i := range out {
+			if out[i].Name == o.Name {
+				out[i] = *o.DeepCopy()
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			out = append(out, *o.DeepCopy())
+		}
+	}
+	return out
+}
+
+// Configs returns the application's configs with the data of every matching
+// config override merged in key by key.
+func Configs(app *appsv1alpha1.Application, matching []appsv1alpha1.PolicyOverride) ([]appsv1alpha1.ApplicationConfig, error) {
+	out := make([]appsv1alpha1.ApplicationConfig, len(app.Spec.Configs))
+	index := make(map[string]int, len(app.Spec.Configs))
+	for i, c := range app.Spec.Configs {
+		out[i] = *c.DeepCopy()
+		index[c.Name] = i
+	}
+	for _, override := range matching {
+		for _, co := range override.Configs {
+			i, ok := index[co.Name]
+			if !ok {
+				return nil, fmt.Errorf("override targets unknown config %q", co.Name)
+			}
+			if len(co.Data) > 0 && out[i].Data == nil {
+				out[i].Data = map[string]string{}
+			}
+			for k, v := range co.Data {
+				out[i].Data[k] = v
+			}
+			if len(co.BinaryData) > 0 && out[i].BinaryData == nil {
+				out[i].BinaryData = map[string][]byte{}
+			}
+			for k, v := range co.BinaryData {
+				out[i].BinaryData[k] = append([]byte(nil), v...)
 			}
 		}
 	}
-
-	for _, override := range overrides {
-		overrideMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&override)
-		if err != nil {
-			return nil, err
-		}
-
-		name := override.Name
-		if _, exists := envMap[name]; exists {
-			for i, e := range result {
-				if em, ok := e.(map[string]interface{}); ok {
-					if em["name"] == name {
-						result[i] = overrideMap
-						break
-					}
-				}
-			}
-		} else {
-			result = append(result, overrideMap)
-			envMap[name] = overrideMap
-		}
-	}
-
-	return result, nil
+	return out, nil
 }
