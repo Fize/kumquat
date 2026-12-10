@@ -209,7 +209,7 @@ The list's `sources` describe every cluster the query covered:
 - `synced: false`: the cluster's pods are still loading, or Engine cannot reach it (see `message`); the page lacks its pods.
 - `stale: true`: the cluster is not Ready; its pods are the last ones Engine saw.
 
-On top of this, the Kumquat API serves `GET /api/v1/applications/{id}/pods`, `/workspaces/{id}/pods` and `/clusters/{id}/pods` under the caller's permissions, with `cluster`, `node`, `phase` and `name` filters (plus `namespace` for clusters) and `page`/`size` paging. The console's Runtime tabs of applications and workspaces and the Pods tab of clusters use them.
+On top of this, the Kumquat API serves `GET /api/v1/applications/{id}/pods`, `/workspaces/{id}/pods` and `/clusters/{id}/pods` under the caller's permissions, with `cluster`, `node`, `phase` and `name` filters (plus `namespace` for clusters) and `page`/`size` paging. The console's Runtime tabs of applications and workspaces and the Pods tab of clusters use them. `GET /api/v1/pods` lists pods across every cluster for callers with cluster read permission, with the same filters (including `namespace`); the console's Platform → Pods page uses it, and reads each pod's log and events through the cluster it runs on.
 
 ### Logs and Events
 

@@ -459,7 +459,7 @@ kubectl get clusterpods -l kumquat.io/application-id=application_xxx --field-sel
 - `synced: false`：该集群的 Pod 仍在首次加载，或 Engine 连不上它（`message` 说明原因），本页不含它的 Pod；
 - `stale: true`：集群不是 Ready，返回的是它停止上报前最后看到的 Pod。
 
-Kumquat API 在此之上按权限提供 `GET /api/v1/applications/{id}/pods`、`/workspaces/{id}/pods` 和 `/clusters/{id}/pods`，支持 `cluster`、`node`、`phase`、`name` 筛选（集群维度另有 `namespace`）和 `page`/`size` 分页，控制台应用和工作空间的“运行”标签页、集群的“Pod”标签页即使用它们。
+Kumquat API 在此之上按权限提供 `GET /api/v1/applications/{id}/pods`、`/workspaces/{id}/pods` 和 `/clusters/{id}/pods`，支持 `cluster`、`node`、`phase`、`name` 筛选（集群维度另有 `namespace`）和 `page`/`size` 分页，控制台应用和工作空间的“运行”标签页、集群的“Pod”标签页即使用它们。`GET /api/v1/pods` 跨所有集群列出 Pod，需要集群的读权限，支持同样的筛选（包括 `namespace`），控制台“平台 → Pod”页面使用它；这些 Pod 的日志和事件通过所在集群的接口读取。
 
 ### 日志与事件
 
