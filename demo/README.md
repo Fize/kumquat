@@ -9,6 +9,7 @@ Prerequisites: Docker, Kind, kubectl, Helm, Go, curl, Python 3, and OpenSSL.
 
 ```bash
 ./demo/demo.sh up
+./demo/demo.sh seed   # optional: multi-level modules, projects, workspaces and applications
 ./demo/demo.sh test
 ./demo/demo.sh status
 ./demo/demo.sh down

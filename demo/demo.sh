@@ -247,6 +247,16 @@ cmd_status() {
 
 cmd_test() { "${SCRIPT_DIR}/test/e2e_test.sh"; }
 
+# cmd_seed adds a multi-level module tree with projects, workspaces and
+# applications. It is idempotent; the admin credentials go to the script
+# through its environment and are not printed.
+cmd_seed() {
+  KUMQUAT_DEMO_API_URL="http://127.0.0.1:${API_PORT}" \
+    KUMQUAT_ADMIN_USERNAME="$(secret_value bootstrap-admin-username)" \
+    KUMQUAT_ADMIN_PASSWORD="$(secret_value bootstrap-admin-password)" \
+    python3 "${SCRIPT_DIR}/seed.py"
+}
+
 cmd_down() {
   local cluster
   for cluster in kumquat-hub kumquat-sub-1 kumquat-sub-2; do
@@ -268,9 +278,10 @@ cmd_down() {
   log "removed only demo-owned clusters and network; images were retained"
 }
 
-usage() { printf 'Usage: %s {up|test|e2e|status|down|build}\n' "$0"; }
+usage() { printf 'Usage: %s {up|seed|test|e2e|status|down|build}\n' "$0"; }
 case "${1:-}" in
   up) cmd_up ;;
+  seed) cmd_seed ;;
   test|e2e) cmd_test ;;
   status) cmd_status ;;
   down) cmd_down ;;
