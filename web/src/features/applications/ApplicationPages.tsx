@@ -37,10 +37,13 @@ import {
   DeleteResource,
   IdLink,
   ProjectLink,
+  FavoriteButton,
   ResourceStatus,
   Revisions,
   SubmitError,
   useAccepted,
+  Breadcrumb,
+  useOwnerTrail,
 } from '../resources/shared';
 import {PodIssues, PodsPanel, podKey} from '../resources/pods';
 import {AffinitySummary, RequirementsText, RolloutSummary, SelectorText, TolerationsText} from '../resources/specViews';
@@ -138,7 +141,6 @@ export function ApplicationListPage() {
                   {key: 'kind', header: t('Workload'), sortValue: (a) => a.desired.application.workload.kind, render: (a) => <Tag>{a.desired.application.workload.kind}</Tag>},
                   {key: 'workspace', header: t('Workspace'), sortValue: (a) => workspaceName(a.parentId), render: (a) => workspaceName(a.parentId)},
                   {key: 'replicas', header: t('Ready'), render: replicaText},
-                  {key: 'clusters', header: t('Clusters'), sortValue: (a) => a.observed.application?.clusters?.length ?? 0, render: (a) => a.observed.application?.clusters?.length ?? 0},
                   {key: 'revision', header: t('Revision'), sortValue: (a) => a.revision, render: (a) => `#${a.revision}`},
                   {
                     key: 'actions',
@@ -207,6 +209,7 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
   const managed = !unassigned && app.source === 'api' && app.syncState !== 'deleting';
   const writable = managed && can(user, 'application', 'write');
   const workspace = workspaces.data?.find((w) => w.id === app.parentId);
+  const trail = useOwnerTrail(app.projectId, app.parentId ? {id: app.parentId, name: workspace?.name} : undefined);
   const rollout = desired.rolloutStrategy;
   const paused = !!rollout?.control?.paused;
   const canPromote = !!rollout && !paused && promotable(app);
@@ -218,11 +221,12 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
   return (
     <>
       <PageHeader
-        breadcrumb={<Link to="/applications">{t('Applications')}</Link>}
+        breadcrumb={<Breadcrumb items={trail} />}
         title={
           <span className="row">
             {app.name}
             <ResourceStatus resource={app} />
+            <FavoriteButton id={app.id} />
           </span>
         }
         description={<CopyId value={app.id} />}
@@ -280,7 +284,6 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
             label: t('Overview'),
             content: (
               <div className="stack">
-                <ClusterRuntime clusters={observed?.clusters ?? []} rollout={!!rollout} onOpen={(cluster) => setTab('runtime', {cluster})} />
                 <PodIssues id={app.id} onOpen={openPod} />
                 <div className="grid-2">
                   <Card title={t('Summary')}>
@@ -303,10 +306,6 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
                           #{app.revision}
                         </button>
                       </dd>
-                      <dt>{t('Source')}</dt>
-                      <dd>
-                        <Tag>{app.source}</Tag>
-                      </dd>
                     </dl>
                   </Card>
                   <Card title={t('Replicas')}>
@@ -322,8 +321,6 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
                             <dd>{desired.replicas}</dd>
                           </>
                         )}
-                        <dt>{t('Observed at')}</dt>
-                        <dd title={formatTime(app.observedAt, locale)}>{relativeTime(app.observedAt, locale)}</dd>
                       </dl>
                     ) : (
                       <Empty title={t('Not observed yet')}>{t('Status appears after the engine reports it.')}</Empty>
@@ -359,19 +356,35 @@ function ApplicationDetail({app}: {app: ApplicationResource}) {
   );
 }
 
-// RolloutProgress is one line per cluster of where a rollout stands.
+// RolloutProgress tells where a rollout stands. Clusters moving in step read
+// as one application; only clusters that diverge are told apart, since that
+// is when where it runs explains what is going on.
 function RolloutProgress({clusters}: {clusters: ClusterApplicationStatus[]}) {
   const {t} = useI18n();
   const rolling = clusters.filter((c) => c.rollout || c.phase === 'Progressing');
   if (!rolling.length) return null;
+  const line = (cs: ClusterApplicationStatus[]) => {
+    const sum = (f: (c: ClusterApplicationStatus) => number) => cs.reduce((n, c) => n + f(c), 0);
+    const r = cs[0].rollout;
+    return r
+      ? t('step {n} · {updated} updated · {ready} ready', {n: r.currentStep + 1, updated: sum((c) => c.rollout?.updatedReplicas ?? 0), ready: sum((c) => c.rollout?.readyReplicas ?? 0)})
+      : t('{ready}/{total} ready', {ready: sum((c) => c.readyReplicas), total: sum((c) => c.replicas)});
+  };
+  const messages = [...new Set(rolling.map((c) => c.rollout?.message || c.message).filter(Boolean))];
+  const together = rolling.every((c) => !!c.rollout === !!rolling[0].rollout && c.rollout?.currentStep === rolling[0].rollout?.currentStep && c.rollout?.phase === rolling[0].rollout?.phase);
+  if (together) {
+    return (
+      <div>
+        {line(rolling)}
+        {messages.length > 0 && <span className="text-secondary"> · {messages.join(' · ')}</span>}
+      </div>
+    );
+  }
   return (
     <ul className="stack stack--s" style={{margin: 0, paddingInlineStart: 'var(--spacing-l)'}}>
       {rolling.map((c) => (
         <li key={c.clusterName}>
-          <strong>{c.clusterName}</strong>{' '}
-          {c.rollout
-            ? t('step {n} · {updated} updated · {ready} ready', {n: c.rollout.currentStep + 1, updated: c.rollout.updatedReplicas, ready: c.rollout.readyReplicas})
-            : t('{ready}/{total} ready', {ready: c.readyReplicas, total: c.replicas})}
+          <strong>{c.clusterName}</strong> {line([c])}
           {(c.rollout?.message || c.message) && <span className="text-secondary"> · {c.rollout?.message || c.message}</span>}
         </li>
       ))}
@@ -483,68 +496,6 @@ function ReplicaBar({ready, total}: {ready: number; total: number}) {
   );
 }
 
-// ClusterRuntime is one row per cluster the application runs on; a row opens
-// that cluster's pods.
-function ClusterRuntime({clusters, rollout, onOpen}: {clusters: ClusterApplicationStatus[]; rollout: boolean; onOpen: (cluster: string) => void}) {
-  const {t} = useI18n();
-  return (
-    <Card title={t('Clusters')} flush>
-      <DataTable
-        caption={t('Clusters')}
-        rows={clusters}
-        rowKey={(c) => c.clusterName}
-        onRowClick={(c) => onOpen(c.clusterName)}
-        empty={<Empty title={t('Not placed on any cluster yet')}>{t('Placement appears after the engine schedules the application.')}</Empty>}
-        columns={[
-          {key: 'cluster', header: t('Cluster'), sortValue: (c) => c.clusterName, render: (c) => c.clusterName},
-          {key: 'phase', header: t('Status'), render: (c) => <StatusBadge kind="health" value={c.phase} />},
-          {key: 'ready', header: t('Ready'), render: (c) => <ReplicaBar ready={c.readyReplicas} total={c.replicas} />},
-          {key: 'available', header: t('Available'), render: (c) => c.availableReplicas},
-          ...(rollout
-            ? [
-                {
-                  key: 'rollout',
-                  header: t('Rollout'),
-                  render: (c: ClusterApplicationStatus) =>
-                    c.rollout ? (
-                      <span className="stack" style={{gap: 0}}>
-                        <span className="row">
-                          <StatusBadge kind="health" value={c.rollout.phase} />
-                          <span>{t('Step {n}', {n: c.rollout.currentStep + 1})}</span>
-                        </span>
-                        <span className="text-small text-secondary">
-                          {t('{updated} updated · {ready} ready', {updated: c.rollout.updatedReplicas, ready: c.rollout.readyReplicas})}
-                        </span>
-                      </span>
-                    ) : (
-                      '—'
-                    ),
-                },
-              ]
-            : []),
-          {key: 'message', header: t('Message'), render: (c) => c.rollout?.message || c.message || '—'},
-          {
-            key: 'pods',
-            header: <span className="visually-hidden">{t('Pods')}</span>,
-            className: 'table__actions',
-            render: (c) => (
-              <Button
-                variant="subtle"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpen(c.clusterName);
-                }}
-              >
-                {t('View pods')}
-              </Button>
-            ),
-          },
-        ]}
-      />
-    </Card>
-  );
-}
-
 // RollbackDialog returns to the previous revision, the usual way out of a
 // bad release.
 function RollbackDialog({app, onClose}: {app: ApplicationResource; onClose: () => void}) {
@@ -577,6 +528,8 @@ function RollbackDialog({app, onClose}: {app: ApplicationResource; onClose: () =
 function Configuration({app}: {app: ApplicationResource}) {
   const {t, locale} = useI18n();
   const d: ApplicationDesired = app.desired.application;
+  // Cluster scheduling is an advanced choice; it shows only once made.
+  const scheduled = !!d.clusterAffinity || !!d.clusterTolerations?.length || !!d.overrides?.length;
   return (
     <div className="stack">
       <Card title={t('Containers')} flush>
@@ -637,7 +590,7 @@ function Configuration({app}: {app: ApplicationResource}) {
             )}
           </dl>
         </Card>
-        <Card title={t('Cluster scheduling')}>
+        {scheduled && <Card title={t('Cluster scheduling')}>
           <dl className="meta">
             <dt>{t('Cluster affinity')}</dt>
             <dd>
@@ -650,7 +603,7 @@ function Configuration({app}: {app: ApplicationResource}) {
             <dt>{t('Per-cluster overrides')}</dt>
             <dd>{d.overrides?.length ? t('{count} overrides', {count: d.overrides.length}) : t('None')}</dd>
           </dl>
-        </Card>
+        </Card>}
       </div>
       <Card title={t('Configuration')}>
         <dl className="meta">

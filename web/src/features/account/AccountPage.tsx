@@ -6,7 +6,7 @@ import {useI18n} from '../../i18n';
 import {formatTime} from '../../lib/format';
 import {Button, Card, CopyId, ErrorMessage, Field, Input, Message, PageHeader} from '../../design';
 import {useSession} from '../../app/session';
-import {PermissionMatrix} from '../organization/RolesPage';
+import {PermissionMatrix} from '../access/RolesPage';
 
 export function AccountPage() {
   const {t, locale} = useI18n();
@@ -32,7 +32,7 @@ export function AccountPage() {
               <dt>{t('Role')}</dt>
               <dd>{user.role?.name ?? '—'}</dd>
               <dt>{t('Module')}</dt>
-              <dd>{user.module ? <Link to={`/organization/modules?selected=${user.module.id}`}>{user.module.path || user.module.name}</Link> : t('No module')}</dd>
+              <dd>{user.module ? <Link to={`/modules?selected=${user.module.id}`}>{user.module.path || user.module.name}</Link> : t('No module')}</dd>
               <dt>{t('Created')}</dt>
               <dd>{formatTime(user.createdAt, locale)}</dd>
             </dl>

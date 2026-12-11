@@ -1,8 +1,8 @@
 import {useEffect, useMemo, useRef, useState, type KeyboardEvent} from 'react';
-import {Link, useSearchParams} from 'react-router-dom';
+import {Link, useNavigate, useSearchParams} from 'react-router-dom';
 import {endpoints} from '../../api/endpoints';
-import {keys, useModule, useModuleChildren, useModules, useProjects, useSave} from '../../api/queries';
-import type {Module} from '../../api/types';
+import {keys, useApplications, useModule, useModuleChildren, useModules, useProjects, useSave, useWorkspaces} from '../../api/queries';
+import type {ApplicationResource, Module} from '../../api/types';
 import {useI18n} from '../../i18n';
 import {can} from '../../lib/permissions';
 import {formatTime} from '../../lib/format';
@@ -23,7 +23,11 @@ import {
   PageHeader,
   QueryState,
   Select,
+  Stat,
+  needsAttention,
 } from '../../design';
+import {ProjectLink, useApplicationColumns} from '../resources/shared';
+import {Health} from './ProjectsPage';
 import {useSession} from '../../app/session';
 
 export function ModulesPage() {
@@ -41,7 +45,7 @@ export function ModulesPage() {
     <>
       <PageHeader
         title={t('Modules')}
-        description={t('Modules form the organization tree. Users bound to a module manage everything beneath it.')}
+        description={t('Modules divide the business into a tree; projects, applications and workspaces belong to one. Users bound to a module manage everything beneath it.')}
         actions={
           writable && (
             <Button variant="primary" icon="plus" onClick={() => setCreating({parentId: ''})}>
@@ -60,7 +64,7 @@ export function ModulesPage() {
           <ModuleDetail key={selected} id={selected} flat={flat} onSelect={select} onAddChild={(parentId) => setCreating({parentId})} />
         ) : (
           <Card>
-            <Empty title={t('Select a module')}>{t('Pick a module in the tree to see its projects and sub-modules.')}</Empty>
+            <Empty title={t('Select a module')}>{t('Pick a module in the tree to see how its projects and applications are doing.')}</Empty>
           </Card>
         )}
       </div>
@@ -180,6 +184,10 @@ function ModuleTree({flat, selected, onSelect}: {flat: Module[]; selected: strin
   );
 }
 
+// ModuleDetail is the view over one part of the business: how its projects
+// and applications are doing, rolled up over the sub-modules, and what needs
+// someone. Applications are listed only when they need attention; the rest
+// are reached through their project, where they live.
 function ModuleDetail({
   id,
   flat,
@@ -193,9 +201,13 @@ function ModuleDetail({
 }) {
   const {t, locale} = useI18n();
   const {user} = useSession();
+  const navigate = useNavigate();
   const query = useModule(id);
   const children = useModuleChildren(id);
   const projects = useProjects({page: 1, size: 50}, id, can(user, 'project', 'read'));
+  const workspaces = useWorkspaces(can(user, 'workspace', 'read'));
+  const apps = useApplications(can(user, 'application', 'read'));
+  const columns = useApplicationColumns();
   // The server refuses to delete a subtree that still holds projects or users; projects are known here.
   const hasProjects = (projects.data?.total ?? 0) > 0;
   const [editing, setEditing] = useState(false);
@@ -205,6 +217,20 @@ function ModuleDetail({
     setDeleting(false);
     onSelect('');
   });
+
+  // subtree is a module with everything beneath it, by path.
+  const subtree = (moduleId: string) => {
+    const root = flat.find((m) => m.id === moduleId);
+    return new Set(flat.filter((m) => m.id === moduleId || (root?.path && m.path.startsWith(`${root.path}/`))).map((m) => m.id));
+  };
+  const appsIn = (ids: Set<string>) => (apps.data ?? []).filter((a) => a.moduleId && ids.has(a.moduleId));
+  const mine = subtree(id);
+  const ownApps = appsIn(mine);
+  const ownWorkspaces = (workspaces.data ?? []).filter((w) => w.moduleId && mine.has(w.moduleId));
+  const attention = ownApps.filter((a) => needsAttention(a.status));
+  const workspaceNames = new Map((workspaces.data ?? []).map((w) => [w.id, w.name]));
+  const loading = apps.isPending || workspaces.isPending;
+  const dash = (n: number) => (loading ? '…' : n);
 
   return (
     <QueryState query={query}>
@@ -233,6 +259,75 @@ function ModuleDetail({
               )
             }
           >
+            <div className="grid-4">
+              <Stat label={t('Projects')} value={projects.data ? projects.data.total : '…'} />
+              <Stat label={t('Workspaces')} value={dash(ownWorkspaces.length)} />
+              <Stat label={t('Applications')} value={dash(ownApps.length)} />
+              <Stat label={t('Needs attention')} value={dash(attention.length)} />
+            </div>
+          </Card>
+          {attention.length > 0 && (
+            <Card title={t('Applications that need attention')} flush>
+              <DataTable
+                caption={t('Applications that need attention')}
+                rows={attention}
+                rowKey={(a) => a.id}
+                onRowClick={(a) => navigate(`/applications/${a.id}`)}
+                columns={[
+                  columns[1],
+                  {key: 'project', header: t('Project'), render: (a: ApplicationResource) => <ProjectLink id={a.projectId} />},
+                  {key: 'workspace', header: t('Workspace'), render: (a: ApplicationResource) => workspaceNames.get(a.parentId ?? '') ?? '—'},
+                  columns[2],
+                  columns[3],
+                ]}
+              />
+            </Card>
+          )}
+          {can(user, 'project', 'read') && (
+            <Card title={t('Projects, including sub-modules')} flush actions={<Link to={`/projects?module=${m.id}`}>{t('Manage projects')}</Link>}>
+              <QueryState query={projects}>
+                {(page) => {
+                  const projectApps = (projectId: string) => (apps.data ?? []).filter((a) => a.projectId === projectId);
+                  const rank = (projectId: string) => projectApps(projectId).filter((a) => needsAttention(a.status)).length;
+                  return (
+                    <DataTable
+                      caption={t('Projects, including sub-modules')}
+                      rows={[...page.list].sort((a, b) => rank(b.id) - rank(a.id) || a.name.localeCompare(b.name))}
+                      rowKey={(p) => p.id}
+                      onRowClick={(p) => navigate(`/projects/${p.id}`)}
+                      empty={<Empty title={t('No projects in this module')} />}
+                      columns={[
+                        {key: 'name', header: t('Name'), render: (p) => <Link to={`/projects/${p.id}`}>{p.name}</Link>},
+                        {key: 'module', header: t('Module'), render: (p) => moduleLabel(flat, p.moduleId)},
+                        {key: 'apps', header: t('Applications'), render: (p) => projectApps(p.id).length},
+                        {key: 'health', header: t('Status'), render: (p) => <Health apps={projectApps(p.id)} />},
+                      ]}
+                    />
+                  );
+                }}
+              </QueryState>
+            </Card>
+          )}
+          <Card title={t('Sub-modules')} flush>
+            <QueryState query={children}>
+              {(list) => (
+                <DataTable
+                  caption={t('Sub-modules')}
+                  rows={list}
+                  rowKey={(c) => c.id}
+                  onRowClick={(c) => onSelect(c.id)}
+                  empty={<Empty title={t('No sub-modules')} />}
+                  columns={[
+                    {key: 'name', header: t('Name'), sortValue: (c) => c.name, render: (c) => c.name},
+                    {key: 'apps', header: t('Applications'), render: (c) => appsIn(subtree(c.id)).length},
+                    {key: 'health', header: t('Status'), render: (c) => <Health apps={appsIn(subtree(c.id))} />},
+                    {key: 'sort', header: t('Sort order'), sortValue: (c) => c.sort, render: (c) => c.sort},
+                  ]}
+                />
+              )}
+            </QueryState>
+          </Card>
+          <Card title={t('Details')}>
             <dl className="meta">
               <dt>{t('ID')}</dt>
               <dd>
@@ -253,48 +348,10 @@ function ModuleDetail({
               </dd>
               <dt>{t('Level')}</dt>
               <dd>{m.level}</dd>
-              <dt>{t('Sort order')}</dt>
-              <dd>{m.sort}</dd>
               <dt>{t('Created')}</dt>
               <dd>{formatTime(m.createdAt, locale)}</dd>
             </dl>
           </Card>
-          <Card title={t('Sub-modules')} flush>
-            <QueryState query={children}>
-              {(list) => (
-                <DataTable
-                  caption={t('Sub-modules')}
-                  rows={list}
-                  rowKey={(c) => c.id}
-                  onRowClick={(c) => onSelect(c.id)}
-                  empty={<Empty title={t('No sub-modules')} />}
-                  columns={[
-                    {key: 'name', header: t('Name'), sortValue: (c) => c.name, render: (c) => c.name},
-                    {key: 'sort', header: t('Sort order'), sortValue: (c) => c.sort, render: (c) => c.sort},
-                    {key: 'id', header: t('ID'), render: (c) => <code>{c.id}</code>},
-                  ]}
-                />
-              )}
-            </QueryState>
-          </Card>
-          {can(user, 'project', 'read') && (
-            <Card title={t('Projects, including sub-modules')} flush actions={<Link to={`/organization/projects?module=${m.id}`}>{t('Manage projects')}</Link>}>
-              <QueryState query={projects}>
-                {(page) => (
-                  <DataTable
-                    caption={t('Projects, including sub-modules')}
-                    rows={page.list}
-                    rowKey={(p) => p.id}
-                    empty={<Empty title={t('No projects in this module')} />}
-                    columns={[
-                      {key: 'name', header: t('Name'), render: (p) => <Link to={`/organization/projects?selected=${p.id}`}>{p.name}</Link>},
-                      {key: 'module', header: t('Module'), render: (p) => moduleLabel(flat, p.moduleId)},
-                    ]}
-                  />
-                )}
-              </QueryState>
-            </Card>
-          )}
           {editing && <ModuleDialog flat={flat} existing={m} onClose={() => setEditing(false)} />}
           <ConfirmDelete
             open={deleting}

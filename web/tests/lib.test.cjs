@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const desired = require('../.test-build/lib/desired.js');
-const {can, isAdmin, canSeeOrganization} = require('../.test-build/lib/permissions.js');
+const {can, isAdmin} = require('../.test-build/lib/permissions.js');
 const {flattenModules, descendants, moduleLabel} = require('../.test-build/lib/modules.js');
 const {resourcePath} = require('../.test-build/lib/format.js');
 
@@ -19,9 +19,7 @@ test('can: exact, wildcard and deny-wins', () => {
   assert.equal(can({permissions: undefined}, 'application', 'read'), false);
 });
 
-test('organization visibility and admin', () => {
-  assert.equal(canSeeOrganization({permissions: [allow('application', '*')]}), false);
-  assert.equal(canSeeOrganization({permissions: [allow('role', 'read')]}), true);
+test('admin is the built-in role name', () => {
   assert.equal(isAdmin({role: {name: 'admin'}}), true);
   assert.equal(isAdmin({role: {name: 'operator'}}), false);
 });
@@ -175,7 +173,8 @@ test('modules: flatten, descendants, label', () => {
 test('resourcePath maps public IDs by prefix', () => {
   assert.equal(resourcePath('application_abc123'), '/applications/application_abc123');
   assert.equal(resourcePath(' op_9z '), '/operations/op_9z');
-  assert.equal(resourcePath('module_x1'), '/organization/modules?selected=module_x1');
+  assert.equal(resourcePath('module_x1'), '/modules?selected=module_x1');
+  assert.equal(resourcePath('user_u1'), '/access/users?selected=user_u1');
   assert.equal(resourcePath('42'), null);
   assert.equal(resourcePath('secret_abc'), null);
 });
@@ -222,4 +221,14 @@ test('nearlyFull lists resources at or above the threshold, fullest first', () =
   ]);
   assert.deepEqual(full.map((i) => i.name), ['memory', 'cpu']);
   assert.equal(desired.nearlyFull([{name: 'cpu', used: '3', hard: '4'}]).length, 0);
+});
+
+test('quotaNearlyFull names the fullest quotas per cluster', () => {
+  const full = desired.quotaNearlyFull([
+    {cluster: 'hub', hard: {cpu: '4', memory: '8Gi'}, used: {cpu: '3.6', memory: '1Gi'}},
+    {cluster: 'member', hard: {pods: '10'}, used: {pods: '10'}},
+  ]);
+  assert.deepEqual(full.map((f) => f.name), ['member pods', 'hub cpu']);
+  assert.equal(full[0].ratio, 1);
+  assert.deepEqual(desired.quotaNearlyFull(undefined), []);
 });

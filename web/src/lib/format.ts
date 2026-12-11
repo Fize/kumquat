@@ -29,10 +29,10 @@ export function resourcePath(id: string): string | null {
     workspace: '/workspaces/',
     cluster: '/clusters/',
     op: '/operations/',
-    module: '/organization/modules?selected=',
-    project: '/organization/projects?selected=',
-    user: '/organization/users?selected=',
-    role: '/organization/roles?selected=',
+    module: '/modules?selected=',
+    project: '/projects/',
+    user: '/access/users?selected=',
+    role: '/access/roles?selected=',
   };
   const match = /^([a-z]+)_[a-z0-9]+$/.exec(id.trim());
   if (!match || !prefixes[match[1]]) return null;

@@ -36,7 +36,7 @@ import {
 import {ConfigOverridesEditor, ConfigsEditor, ContainerOverridesEditor, SecretMountsEditor} from '../../design/configEditors';
 import {ClusterAffinityEditor, ResourceRequirementsEditor, RolloutStrategyEditor} from '../../design/specEditors';
 import {DesiredForm, errorFor, type Section} from '../resources/DesiredForm';
-import {SubmitError, useAccepted} from '../resources/shared';
+import {Breadcrumb, SubmitError, useAccepted, useOwnerTrail} from '../resources/shared';
 import {useSession} from '../../app/session';
 import {useScope} from '../../app/scope';
 import {can} from '../../lib/permissions';
@@ -96,6 +96,10 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
   const [desired, setDesired] = useState<ApplicationDesired>(() => original ?? defaultApplication());
   const [touched, setTouched] = useState(false);
   const workspaces = useWorkspaces();
+  // The trail follows the workspace being deployed into, so opening the form
+  // from a project or workspace keeps the user where they came from.
+  const parent = workspaces.data?.find((w) => w.id === (existing?.parentId ?? workspaceId));
+  const trail = useOwnerTrail(parent?.projectId ?? existing?.projectId, parent && {id: parent.id, name: parent.name});
   const {user} = useSession();
   const {inScope} = useScope();
   const selectable = (workspaces.data ?? []).filter((w) => w.state !== 'unassigned' && w.syncState !== 'deleting' && (w.id === workspaceId || inScope(w.moduleId)));
@@ -418,15 +422,9 @@ function ApplicationForm({existing}: {existing?: ApplicationResource}) {
     <>
       <PageHeader
         breadcrumb={
-          <>
-            <Link to="/applications">{t('Applications')}</Link>
-            {editing && (
-              <>
-                <span>/</span>
-                <Link to={`/applications/${existing.id}`}>{existing.name}</Link>
-              </>
-            )}
-          </>
+          <Breadcrumb
+            items={[...trail, editing && {to: `/applications/${existing.id}`, label: existing.name}]}
+          />
         }
         title={editing ? t('Edit {name}', {name: existing.name}) : t('Deploy application')}
         description={t('The desired state is applied asynchronously; progress appears in the activity tray.')}

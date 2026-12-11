@@ -1,5 +1,5 @@
 import {useMemo, useState} from 'react';
-import {Link, useNavigate, useParams} from 'react-router-dom';
+import {useNavigate, useParams, useSearchParams} from 'react-router-dom';
 import {endpoints} from '../../api/endpoints';
 import {keys, useAllProjects, useApplications, useClusters, useSubmit, useWorkspace} from '../../api/queries';
 import type {WorkspaceDesired, WorkspaceResource} from '../../api/types';
@@ -21,7 +21,7 @@ import {
 } from '../../design';
 import {ConstraintsEditor} from '../../design/specEditors';
 import {DesiredForm, errorFor, type Section} from '../resources/DesiredForm';
-import {SubmitError, useAccepted} from '../resources/shared';
+import {Breadcrumb, SubmitError, useAccepted, useOwnerTrail} from '../resources/shared';
 
 export function WorkspaceCreatePage() {
   return <WorkspaceForm />;
@@ -39,7 +39,10 @@ function WorkspaceForm({existing}: {existing?: WorkspaceResource}) {
   const editing = !!existing;
   const original = useMemo(() => (existing ? clone(existing.desired.workspace) : undefined), [existing]);
   const [name, setName] = useState(existing?.name ?? '');
-  const [projectId, setProjectId] = useState(existing?.projectId ?? '');
+  const [params] = useSearchParams();
+  // ?projectId= comes from a project's page: the workspace is created there.
+  const [projectId, setProjectId] = useState(existing?.projectId ?? params.get('projectId') ?? '');
+  const trail = useOwnerTrail(projectId || undefined, existing && {id: existing.id, name: existing.name});
   const [desired, setDesired] = useState<WorkspaceDesired>(() => original ?? defaultWorkspace());
   const [touched, setTouched] = useState(false);
   const projects = useAllProjects();
@@ -158,17 +161,7 @@ function WorkspaceForm({existing}: {existing?: WorkspaceResource}) {
   return (
     <>
       <PageHeader
-        breadcrumb={
-          <>
-            <Link to="/workspaces">{t('Workspaces')}</Link>
-            {editing && (
-              <>
-                <span>/</span>
-                <Link to={`/workspaces/${existing.id}`}>{existing.name}</Link>
-              </>
-            )}
-          </>
-        }
+        breadcrumb={<Breadcrumb items={trail} />}
         title={editing ? t('Edit {name}', {name: existing.name}) : t('Create workspace')}
         description={t('A workspace is a namespace provisioned on a set of clusters.')}
       />

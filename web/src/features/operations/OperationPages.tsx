@@ -8,7 +8,7 @@ import {formatTime, relativeTime, resourcePath} from '../../lib/format';
 import {can} from '../../lib/permissions';
 import {Button, Card, DataTable, Empty, ErrorMessage, Field, Message, PageHeader, Pagination, QueryState, Select, StatusBadge, Tag, useToast} from '../../design';
 import {useSession} from '../../app/session';
-import {ActionLabel, actionLabels, IdLink} from '../resources/shared';
+import {ActionLabel, actionLabels, Breadcrumb, IdLink, type Crumb} from '../resources/shared';
 
 const SIZE = 20;
 
@@ -159,6 +159,12 @@ const eventCopy: Record<OperationEvent['type'], {label: MessageKey; dot: string}
   retried: {label: 'Queued again', dot: 'timeline__dot--done'},
 };
 
+const resourceLists: Record<string, {to: string; label: MessageKey}> = {
+  application: {to: '/applications', label: 'Applications'},
+  workspace: {to: '/workspaces', label: 'Workspaces'},
+  cluster: {to: '/clusters', label: 'Clusters'},
+};
+
 function OperationDetail({op}: {op: Operation}) {
   const {t, locale} = useI18n();
   const {user} = useSession();
@@ -170,10 +176,21 @@ function OperationDetail({op}: {op: Operation}) {
   );
   const canRetry = op.state === 'failed' && !!op.resourceKind && can(user, op.resourceKind, 'write');
   const events = op.events ?? [];
+  // The trail leads back to the resource the operation changed, which is
+  // where its author came from; the operation log is the fallback once the
+  // resource is gone.
+  const list = op.resourceKind && resourceLists[op.resourceKind];
+  const gone = !path || op.action === 'delete';
+  const trail: Crumb[] =
+    list && !gone
+      ? [{to: list.to, label: t(list.label)}, {to: path, label: op.resourceName ?? op.resourceId}]
+      : can(user, 'cluster', 'read') || !list
+        ? [{to: '/operations', label: t('Operation log')}]
+        : [{to: list.to, label: t(list.label)}];
   return (
     <>
       <PageHeader
-        breadcrumb={<Link to="/operations">{t('Operation log')}</Link>}
+        breadcrumb={<Breadcrumb items={trail} />}
         title={
           <span className="row">
             <ActionLabel action={op.action} />

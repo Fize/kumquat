@@ -620,6 +620,13 @@ code,
   white-space: nowrap;
 }
 
+/* A column holding one icon button, such as a favorite star: as narrow as
+   the button. */
+.table__icon {
+  inline-size: 1px;
+  padding-inline-end: 0;
+}
+
 .pagination {
   display: flex;
   align-items: center;
@@ -649,6 +656,15 @@ code,
   font: inherit;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.tabs__link {
+  display: inline-flex;
+  align-items: center;
+}
+
+.tabs__link:hover {
+  text-decoration: none;
 }
 
 .tabs__trigger:hover {
@@ -1206,4 +1222,13 @@ code,
   margin-block-start: var(--spacing-xs);
   padding-block-start: var(--spacing-xs);
   border-block-start: 1px solid var(--color-stroke-2);
+}
+
+/* A toggle button that is on, such as a favorite: the icon fills in. */
+.btn--icon[aria-pressed='true'] {
+  color: var(--color-brand-rest);
+}
+
+.btn--icon[aria-pressed='true'] .icon {
+  fill: currentColor;
 }

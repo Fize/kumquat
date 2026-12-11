@@ -8,7 +8,7 @@ export function FleetPodsPage() {
   const {t} = useI18n();
   return (
     <>
-      <PageHeader title={t('Pods')} description={t('Pods across every cluster. Filter by node to see what a node runs, or by namespace.')} />
+      <PageHeader title={t('All pods')} description={t('Pods across every cluster. Filter by node to see what a node runs, or by namespace.')} />
       <PodsPanel scope="fleet" />
     </>
   );

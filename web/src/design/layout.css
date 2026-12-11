@@ -106,6 +106,24 @@
   background: var(--color-brand-rest);
 }
 
+.nav__count {
+  margin-inline-start: auto;
+  min-inline-size: 20px;
+  padding: 0 var(--spacing-xs);
+  border-radius: 10px;
+  background: var(--color-brand-rest);
+  color: var(--color-on-brand);
+  font-size: var(--font-size-200);
+  font-weight: var(--font-weight-semibold);
+  line-height: 20px;
+  text-align: center;
+}
+
+.nav__divider {
+  margin: var(--spacing-m) var(--spacing-s) var(--spacing-xs);
+  border-block-start: 1px solid var(--color-stroke-2);
+}
+
 .sidebar__footer {
   margin-block-start: auto;
 }

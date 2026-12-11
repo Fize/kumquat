@@ -8,44 +8,96 @@ import {useSession} from './session';
 import {ActivityTray} from './activity';
 import {ScopeSelect} from './scope';
 import {GlobalSearch} from './search';
+import {useWorkbench} from '../features/overview/tasks';
+import {accessTabs} from '../features/access/AccessLayout';
 
 interface NavEntry {
   to: string;
   label: MessageKey;
   icon: IconName;
-  resource?: string;
+  resource: string;
+  // Paths that also belong to this entry: workspaces and applications live
+  // inside projects, so their pages keep "Projects" current.
+  also?: string[];
 }
 
-const groups: {label?: MessageKey; items: NavEntry[]}[] = [
-  {items: [{to: '/', label: 'Workbench', icon: 'home'}]},
-  {
-    label: 'Delivery',
-    items: [
-      {to: '/applications', label: 'Applications', icon: 'app', resource: 'application'},
-      {to: '/workspaces', label: 'Workspaces', icon: 'workspace', resource: 'workspace'},
-    ],
-  },
-  {
-    // The platform is for those who run the clusters. Everyone else follows
-    // their own changes on the workbench and in each resource's history; the
-    // operation log stays reachable from there.
-    label: 'Platform',
-    items: [
-      {to: '/clusters', label: 'Clusters', icon: 'cluster', resource: 'cluster'},
-      {to: '/pods', label: 'Pods', icon: 'pod', resource: 'cluster'},
-      {to: '/operations', label: 'Operation log', icon: 'activity', resource: 'cluster'},
-    ],
-  },
-  {
-    label: 'Organization',
-    items: [
-      {to: '/organization/modules', label: 'Modules', icon: 'module', resource: 'module'},
-      {to: '/organization/projects', label: 'Projects', icon: 'project', resource: 'project'},
-      {to: '/organization/users', label: 'Users', icon: 'users', resource: 'user'},
-      {to: '/organization/roles', label: 'Roles and permissions', icon: 'shield', resource: 'role'},
-    ],
-  },
+// The business is entered by project: workspaces and applications belong to
+// one and are reached from it. Modules are the view over the whole business.
+const business: NavEntry[] = [
+  {to: '/projects', label: 'Projects', icon: 'project', resource: 'project', also: ['/workspaces', '/applications']},
+  {to: '/modules', label: 'Modules', icon: 'module', resource: 'module'},
 ];
+// Pods sit inside clusters (and inside applications and workspaces), so the
+// platform has no separate entry for them.
+const platform: NavEntry[] = [
+  {to: '/clusters', label: 'Clusters', icon: 'cluster', resource: 'cluster'},
+  {to: '/operations', label: 'Operation log', icon: 'activity', resource: 'cluster'},
+];
+
+// The sections keep one order for everyone, so an entry is always where it
+// was: the business first, then the platform it runs on. A section shows to
+// anyone who can read it; access control only to those who manage it.
+function useSections() {
+  const {user} = useSession();
+  const readable = (items: NavEntry[]) => items.filter((item) => can(user, item.resource, 'read'));
+  const sections = [
+    {label: 'Business' as MessageKey, items: readable(business)},
+    {label: 'Platform' as MessageKey, items: readable(platform)},
+  ].filter((section) => section.items.length > 0);
+  return {sections, access: accessTabs(user).length > 0};
+}
+
+const within = (pathname: string, base: string) => pathname === base || pathname.startsWith(`${base}/`);
+
+function NavCount({count}: {count: number}) {
+  const {t} = useI18n();
+  if (count === 0) return null;
+  return (
+    <span className="nav__count" aria-label={t('{count} items need you', {count})}>
+      {count}
+    </span>
+  );
+}
+
+function SidebarNav() {
+  const {t} = useI18n();
+  const {pathname} = useLocation();
+  const {sections, access} = useSections();
+  const {tasks, loading} = useWorkbench();
+
+  return (
+    <nav className="nav" aria-label={t('Main navigation')}>
+      <NavLink to="/" end className="nav__item">
+        <Icon name="home" />
+        {t('Workbench')}
+        {!loading && <NavCount count={tasks.length} />}
+      </NavLink>
+      {sections.map((section) => (
+        <div key={section.label} className="nav">
+          <div className="nav__group">{t(section.label)}</div>
+          {section.items.map((item) => {
+            const current = [item.to, ...(item.also ?? [])].some((base) => within(pathname, base));
+            return (
+              <Link key={item.to} to={item.to} className="nav__item" aria-current={current ? 'page' : undefined}>
+                <Icon name={item.icon} />
+                {t(item.label)}
+              </Link>
+            );
+          })}
+        </div>
+      ))}
+      {access && (
+        <div className="nav">
+          <div className="nav__divider" />
+          <NavLink to="/access" className="nav__item">
+            <Icon name="shield" />
+            {t('Access control')}
+          </NavLink>
+        </div>
+      )}
+    </nav>
+  );
+}
 
 export function Shell() {
   const {t} = useI18n();
@@ -68,23 +120,7 @@ export function Shell() {
           </span>
           Kumquat
         </Link>
-        <nav className="nav" aria-label={t('Main navigation')}>
-          {groups.map((group, i) => {
-            const items = group.items.filter((item) => !item.resource || can(user, item.resource, 'read'));
-            if (items.length === 0) return null;
-            return (
-              <div key={group.label ?? i} className="nav">
-                {group.label && <div className="nav__group">{t(group.label)}</div>}
-                {items.map((item) => (
-                  <NavLink key={item.to} to={item.to} end={item.to === '/'} className="nav__item">
-                    <Icon name={item.icon} />
-                    {t(item.label)}
-                  </NavLink>
-                ))}
-              </div>
-            );
-          })}
-        </nav>
+        <SidebarNav />
       </aside>
       <div className="main">
         <header className="topbar">

@@ -195,10 +195,10 @@ function UserDrawer({id, onClose, onEdit}: {id: string; onClose: () => void; onE
               <dt>{t('Email')}</dt>
               <dd>{u.email}</dd>
               <dt>{t('Role')}</dt>
-              <dd>{u.role ? <Link to={`/organization/roles?selected=${u.role.id}`}>{u.role.name}</Link> : '—'}</dd>
+              <dd>{u.role ? <Link to={`/access/roles?selected=${u.role.id}`}>{u.role.name}</Link> : '—'}</dd>
               <dt>{t('Module')}</dt>
               <dd>
-                {u.module ? <Link to={`/organization/modules?selected=${u.module.id}`}>{u.module.path || u.module.name}</Link> : t('No module')}
+                {u.module ? <Link to={`/modules?selected=${u.module.id}`}>{u.module.path || u.module.name}</Link> : t('No module')}
               </dd>
               <dt>{t('Created')}</dt>
               <dd>{formatTime(u.createdAt, locale)}</dd>

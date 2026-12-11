@@ -21,8 +21,3 @@ export function isAdmin(user: Pick<User, 'role'> | null | undefined): boolean {
   return user?.role?.name === 'admin';
 }
 
-export const organizationResources = ['module', 'project', 'user', 'role'] as const;
-
-export function canSeeOrganization(user: Pick<User, 'permissions'> | null | undefined): boolean {
-  return organizationResources.some((resource) => can(user, resource, 'read'));
-}

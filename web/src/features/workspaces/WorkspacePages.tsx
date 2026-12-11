@@ -30,6 +30,7 @@ import {useScope} from '../../app/scope';
 import {useTab} from '../../app/urlState';
 import {
   AdoptDialog,
+  Breadcrumb,
   Conditions,
   DeleteResource,
  
@@ -38,6 +39,7 @@ import {
   ProjectLink,
   ResourceStatus,
   Revisions,
+  useOwnerTrail,
 } from '../resources/shared';
 import {PodsPanel} from '../resources/pods';
 import {ConstraintsView, SelectorText} from '../resources/specViews';
@@ -193,11 +195,12 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
   const observed = ws.observed.workspace;
   const projects = useAllProjects(adopting);
   const notTrue = (observed?.conditions ?? []).filter((c) => c.status !== 'True');
+  const trail = useOwnerTrail(ws.projectId);
 
   return (
     <>
       <PageHeader
-        breadcrumb={<Link to="/workspaces">{t('Workspaces')}</Link>}
+        breadcrumb={<Breadcrumb items={trail} />}
         title={
           <span className="row">
             {ws.name}
@@ -246,13 +249,8 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
             content: (
               <div className="stack">
                 <AppHealth apps={children} onOpen={() => setTab('apps')} />
-              <div className="grid-2">
                 <Card title={t('Summary')}>
                   <dl className="meta">
-                    <dt>{t('Namespace')}</dt>
-                    <dd>
-                      <code>{ws.desired.workspace.namespace}</code>
-                    </dd>
                     <dt>{t('Project')}</dt>
                     <dd>
                       <ProjectLink id={ws.projectId} />
@@ -261,43 +259,10 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
                     <dd>
                       <ModuleLink id={ws.moduleId} />
                     </dd>
-                    <dt>{t('Cluster selection')}</dt>
-                    <dd>
-                      <SelectorSummary ws={ws} />
-                    </dd>
                     <dt>{t('Revision')}</dt>
                     <dd>#{ws.revision}</dd>
-                    <dt>{t('Source')}</dt>
-                    <dd>
-                      <Tag>{ws.source}</Tag>
-                    </dd>
-                    <dt>{t('Observed at')}</dt>
-                    <dd title={formatTime(ws.observedAt, locale)}>{relativeTime(ws.observedAt, locale)}</dd>
                   </dl>
                 </Card>
-                <Card title={t('Cluster provisioning')}>
-                  {observed ? (
-                    <div className="stack">
-                      <div className="row">
-                        {(observed.appliedClusters ?? []).map((c) => (
-                          <Badge key={c} tone="success" icon="success">
-                            {c}
-                          </Badge>
-                        ))}
-                        {(observed.appliedClusters ?? []).length === 0 && <span className="text-secondary">{t('Not provisioned on any cluster yet')}</span>}
-                      </div>
-                      {(observed.failedClusters ?? []).map((f) => (
-                        <Message key={f.name} tone="danger" title={f.name}>
-                          <span>{f.message}</span>
-                          <span className="text-small text-secondary">{formatTime(f.lastTransitionTime, locale)}</span>
-                        </Message>
-                      ))}
-                    </div>
-                  ) : (
-                    <Empty title={t('Not observed yet')}>{t('Status appears after the engine reports it.')}</Empty>
-                  )}
-                </Card>
-              </div>
                 <QuotaUsage ws={ws} />
                 {notTrue.length > 0 && (
                   <Card title={t('Conditions not met')} flush>
@@ -350,7 +315,38 @@ function WorkspaceDetail({ws}: {ws: WorkspaceResource}) {
             content: (
               <div className="stack">
                 <Card title={t('Cluster selection')}>
-                  <SelectorSummary ws={ws} />
+                  <dl className="meta">
+                    <dt>{t('Namespace')}</dt>
+                    <dd>
+                      <code>{ws.desired.workspace.namespace}</code>
+                    </dd>
+                    <dt>{t('Cluster selection')}</dt>
+                    <dd>
+                      <SelectorSummary ws={ws} />
+                    </dd>
+                  </dl>
+                </Card>
+                <Card title={t('Cluster provisioning')}>
+                  {observed ? (
+                    <div className="stack">
+                      <div className="row">
+                        {(observed.appliedClusters ?? []).map((c) => (
+                          <Badge key={c} tone="success" icon="success">
+                            {c}
+                          </Badge>
+                        ))}
+                        {(observed.appliedClusters ?? []).length === 0 && <span className="text-secondary">{t('Not provisioned on any cluster yet')}</span>}
+                      </div>
+                      {(observed.failedClusters ?? []).map((f) => (
+                        <Message key={f.name} tone="danger" title={f.name}>
+                          <span>{f.message}</span>
+                          <span className="text-small text-secondary">{formatTime(f.lastTransitionTime, locale)}</span>
+                        </Message>
+                      ))}
+                    </div>
+                  ) : (
+                    <Empty title={t('Not observed yet')}>{t('Status appears after the engine reports it.')}</Empty>
+                  )}
                 </Card>
                 <Card title={t('Resource constraints')}>
                   <ConstraintsView constraints={ws.desired.workspace.resourceConstraints} />

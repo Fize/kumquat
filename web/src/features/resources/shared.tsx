@@ -1,4 +1,4 @@
-import {useState, type ReactNode} from 'react';
+import {Fragment, useState, type ReactNode} from 'react';
 import {Link, useNavigate} from 'react-router-dom';
 import {endpoints} from '../../api/endpoints';
 import {keys, useOperations, useProject, useRevisions, useSubmit} from '../../api/queries';
@@ -8,6 +8,7 @@ import {FieldPath, formatValue} from './fields';
 import {diff, type Change} from '../../lib/desired';
 import {formatTime, relativeTime, resourcePath} from '../../lib/format';
 import {
+  IconButton,
   Badge,
   Button,
   Card,
@@ -23,6 +24,7 @@ import {
   QueryState,
   Select,
   StatusBadge,
+  type Column,
   type Option,
 } from '../../design';
 import {useTrack} from '../../app/activity';
@@ -30,6 +32,7 @@ import {useScope} from '../../app/scope';
 import {useSession} from '../../app/session';
 import {can} from '../../lib/permissions';
 import {moduleLabel} from '../../lib/modules';
+import {setFavorite, useFavoriteApplications} from '../../lib/favorites';
 
 // useAccepted returns the onAccepted handler shared by every async write:
 // track the operation in the activity tray.
@@ -437,11 +440,82 @@ export function ProjectLink({id}: {id?: string}) {
   const {user} = useSession();
   const project = useProject(id, can(user, 'project', 'read'));
   if (!id) return <>—</>;
-  return <Link to={`/organization/projects?selected=${id}`}>{project.data?.name ?? id}</Link>;
+  return <Link to={`/projects/${id}`}>{project.data?.name ?? id}</Link>;
 }
 
 export function ModuleLink({id}: {id?: string}) {
   const {modules} = useScope();
   if (!id) return <>—</>;
-  return <Link to={`/organization/modules?selected=${id}`}>{moduleLabel(modules, id)}</Link>;
+  return <Link to={`/modules?selected=${id}`}>{moduleLabel(modules, id)}</Link>;
+}
+
+// Breadcrumb follows where a resource lives, not the menu: the list, then
+// its owners. The page title names the resource itself.
+export interface Crumb {
+  to?: string;
+  label: ReactNode;
+}
+
+export function Breadcrumb({items}: {items: (Crumb | false | null | undefined)[]}) {
+  const shown = items.filter((c): c is Crumb => !!c);
+  return (
+    <>
+      {shown.map((c, i) => (
+        <Fragment key={i}>
+          {i > 0 && <span aria-hidden="true">/</span>}
+          {c.to ? <Link to={c.to}>{c.label}</Link> : <span>{c.label}</span>}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+// useOwnerTrail is the breadcrumb of what a workspace or application
+// belongs to: Projects, its project, then its workspace. Owners the user
+// cannot read are shown without a link.
+export function useOwnerTrail(projectId: string | undefined, workspace?: {id: string; name?: string}): Crumb[] {
+  const {t} = useI18n();
+  const {user} = useSession();
+  const readable = can(user, 'project', 'read');
+  const project = useProject(projectId, readable);
+  const trail: Crumb[] = [{to: readable ? '/projects' : undefined, label: t('Projects')}];
+  if (projectId) trail.push({to: readable ? `/projects/${projectId}` : undefined, label: project.data?.name ?? projectId});
+  if (workspace) trail.push({to: can(user, 'workspace', 'read') ? `/workspaces/${workspace.id}` : undefined, label: workspace.name ?? workspace.id});
+  return trail;
+}
+
+// FavoriteButton marks an application the workbench lists first.
+export function FavoriteButton({id}: {id: string}) {
+  const {t} = useI18n();
+  const favorite = useFavoriteApplications().includes(id);
+  return (
+    <IconButton
+      icon="star"
+      label={favorite ? t('Remove from favorites') : t('Add to favorites')}
+      aria-pressed={favorite}
+      onClick={(e) => {
+        // Inside a table row, starring must not also open the row.
+        e.stopPropagation();
+        setFavorite(id, !favorite);
+      }}
+    />
+  );
+}
+
+// useApplicationColumns are the columns every list of applications shares:
+// a favorite star, then name, health and rollout state.
+export function useApplicationColumns(): Column<ApplicationResource>[] {
+  const {t} = useI18n();
+  return [
+    {key: 'favorite', header: <span className="visually-hidden">{t('Favorite')}</span>, render: (a) => <FavoriteButton id={a.id} />, className: 'table__icon'},
+    {key: 'name', header: t('Name'), render: (a) => <Link to={`/applications/${a.id}`}>{a.name}</Link>},
+    {key: 'status', header: t('Status'), render: (a) => <ResourceStatus resource={a} />},
+    {
+      key: 'ready',
+      header: t('Ready'),
+      render: (a) => (a.observed.application ? `${a.observed.application.globalReadyReplicas}/${a.observed.application.globalReplicas}` : '—'),
+    },
+    {key: 'clusters', header: t('Clusters'), render: (a) => a.observed.application?.clusters?.length ?? 0},
+    {key: 'revision', header: t('Revision'), render: (a) => `#${a.revision}`},
+  ];
 }

@@ -13,10 +13,12 @@ import {WorkspaceCreatePage, WorkspaceEditPage} from '../features/workspaces/Wor
 import {ClusterDetailPage, ClusterListPage} from '../features/clusters/ClusterPages';
 import {OperationDetailPage, OperationListPage} from '../features/operations/OperationPages';
 import {FleetPodsPage} from '../features/clusters/FleetPodsPage';
-import {ModulesPage} from '../features/organization/ModulesPage';
-import {ProjectsPage} from '../features/organization/ProjectsPage';
-import {UsersPage} from '../features/organization/UsersPage';
-import {RolesPage} from '../features/organization/RolesPage';
+import {ClustersLayout} from '../features/clusters/ClustersLayout';
+import {ModulesPage} from '../features/business/ModulesPage';
+import {ProjectDetailPage, ProjectsPage} from '../features/business/ProjectsPage';
+import {AccessLayout} from '../features/access/AccessLayout';
+import {UsersPage} from '../features/access/UsersPage';
+import {RolesPage} from '../features/access/RolesPage';
 import {AccountPage} from '../features/account/AccountPage';
 
 export function App() {
@@ -67,20 +69,23 @@ export function App() {
             <Route path="workspaces/:id/edit" element={<WorkspaceEditPage />} />
           </Route>
           <Route element={<RequirePermission resource="cluster" />}>
-            <Route path="clusters" element={<ClusterListPage />} />
+            <Route path="clusters" element={<ClustersLayout />}>
+              <Route index element={<ClusterListPage />} />
+              <Route path="pods" element={<FleetPodsPage />} />
+            </Route>
             <Route path="clusters/:id" element={<ClusterDetailPage />} />
-            <Route path="pods" element={<FleetPodsPage />} />
           </Route>
           <Route path="operations" element={<OperationListPage />} />
           <Route path="operations/:id" element={<OperationDetailPage />} />
-          <Route path="organization">
-            <Route index element={<Navigate to="modules" replace />} />
-            <Route element={<RequirePermission resource="module" />}>
-              <Route path="modules" element={<ModulesPage />} />
-            </Route>
-            <Route element={<RequirePermission resource="project" />}>
-              <Route path="projects" element={<ProjectsPage />} />
-            </Route>
+          <Route element={<RequirePermission resource="module" />}>
+            <Route path="modules" element={<ModulesPage />} />
+          </Route>
+          <Route element={<RequirePermission resource="project" />}>
+            <Route path="projects" element={<ProjectsPage />} />
+            <Route path="projects/:id" element={<ProjectDetailPage />} />
+          </Route>
+          <Route path="access" element={<AccessLayout />}>
+            <Route index element={null} />
             <Route element={<RequirePermission resource="user" />}>
               <Route path="users" element={<UsersPage />} />
             </Route>

@@ -345,6 +345,14 @@ export function nearlyFull(items: {name: string; used: string | undefined; hard:
     .sort((a, b) => b.ratio - a.ratio);
 }
 
+// quotaNearlyFull lists a workspace's quotas at or above NEARLY_FULL on any
+// cluster, named "<cluster> <resource>", fullest first.
+export function quotaNearlyFull(quota: {cluster: string; hard?: Record<string, string>; used?: Record<string, string>}[] | undefined): {name: string; ratio: number}[] {
+  return (quota ?? [])
+    .flatMap((q) => nearlyFull(Object.entries(q.hard ?? {}).map(([name, hard]) => ({name, used: q.used?.[name], hard}))).map((i) => ({...i, name: `${q.cluster} ${i.name}`})))
+    .sort((a, b) => b.ratio - a.ratio);
+}
+
 // usageRatio is used / hard between 0 and 1, or null when either is unknown.
 export function usageRatio(used: string | undefined, hard: string | undefined): number | null {
   const u = quantityValue(used ?? '0');

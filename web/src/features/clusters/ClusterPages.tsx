@@ -2,7 +2,7 @@ import {useState} from 'react';
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router-dom';
 import {endpoints} from '../../api/endpoints';
 import {keys, useApplications, useCluster, useClusterAddons, useClusters, useSave, useSubmit, useWorkspaces} from '../../api/queries';
-import type {ClusterAddon, ClusterAddons, ClusterResource, ClusterSource, Taint} from '../../api/types';
+import type {ClusterAddon, ClusterAddons, ClusterResource, Taint} from '../../api/types';
 import {useI18n, type MessageKey} from '../../i18n';
 import {can} from '../../lib/permissions';
 import {formatTime, relativeTime} from '../../lib/format';
@@ -45,20 +45,28 @@ import {NEARLY_FULL, labelCatalog, taintCatalog, usageRatio} from '../../lib/des
 // console from creation. Agent clusters dial Kumquat themselves and wait as
 // discovered until an administrator adopts them: until then Engine takes no
 // heartbeat from them and schedules nothing onto them.
-// Shown as one "joined via" fact: the source already fixes the connection
-// direction (api dials the cluster, agent dials Kumquat), so the console does
-// not show Engine's Hub/Edge connection mode as a separate column.
-const sourceLabel: Record<ClusterSource, MessageKey> = {api: 'Via kubeconfig', agent: 'Via agent', engine: 'Built into Engine'};
-const sourceHint: Record<ClusterSource, MessageKey> = {
-  api: 'Registered here with a kubeconfig; Kumquat connects to the cluster.',
-  agent: 'Registered by its agent, which connects to Kumquat.',
-  engine: 'Declared in Engine directly, such as the cluster hosting Kumquat.',
+//
+// The console shows a cluster's type, Engine's connection mode: Hub clusters
+// are dialed by Kumquat, Edge clusters dial Kumquat through their agent. Where
+// the cluster was registered is not shown. A registered cluster is always Hub,
+// so that holds before Engine first observes it.
+type ClusterType = 'Hub' | 'Edge';
+
+const typeHint: Record<ClusterType, MessageKey> = {
+  Hub: 'Kumquat connects to the cluster.',
+  Edge: 'The agent in the cluster connects to Kumquat.',
 };
 
-// Where a cluster came from is a fact, not a state: it takes no status tone.
-function SourceBadge({source}: {source: ClusterSource}) {
+function clusterType(cluster: ClusterResource): ClusterType | undefined {
+  return cluster.observed.cluster?.connectionMode ?? (cluster.source === 'api' ? 'Hub' : undefined);
+}
+
+// A cluster's type is a fact, not a state: it takes no status tone.
+function TypeBadge({cluster}: {cluster: ClusterResource}) {
   const {t} = useI18n();
-  return <Tag title={t(sourceHint[source])}>{t(sourceLabel[source])}</Tag>;
+  const type = clusterType(cluster);
+  if (!type) return <span className="text-secondary">—</span>;
+  return <Tag title={t(typeHint[type])}>{type}</Tag>;
 }
 
 function ApiServer({value}: {value?: string}) {
@@ -204,7 +212,7 @@ export function ClusterListPage() {
                     ),
                   },
                   {key: 'state', header: t('Status'), sortValue: (c) => c.status.phase, render: (c) => <ResourceStatus resource={c} />},
-                  {key: 'source', header: t('Joined via'), sortValue: (c) => c.source, render: (c) => <SourceBadge source={c.source} />},
+                  {key: 'type', header: t('Type'), sortValue: (c) => clusterType(c) ?? '', render: (c) => <TypeBadge cluster={c} />},
                   {key: 'version', header: t('Kubernetes'), render: (c) => c.observed.cluster?.kubernetesVersion ?? '—'},
                   {
                     key: 'nodes',
@@ -345,10 +353,9 @@ function ClusterDetail({cluster}: {cluster: ClusterResource}) {
                     <dd>
                       <StatusBadge kind="cluster" value={observed?.state} />
                     </dd>
-                    <dt>{t('Joined via')}</dt>
-                    <dd className="stack" style={{gap: 2, alignItems: 'flex-start'}}>
-                      <SourceBadge source={cluster.source} />
-                      <span className="text-small text-secondary">{t(sourceHint[cluster.source])}</span>
+                    <dt>{t('Type')}</dt>
+                    <dd>
+                      <TypeBadge cluster={cluster} />
                     </dd>
                     <dt>{t('API server')}</dt>
                     <dd>

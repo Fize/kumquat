@@ -236,6 +236,28 @@ function PodEvents({scope, id, pod}: {scope: PodScope; id: PublicID; pod: Pod}) 
   );
 }
 
+// Where a pod runs is the platform's concern. Pages of the fleet and of a
+// cluster serve operators and show it up front; pages of an application or
+// workspace serve its developers, who look for logs and restarts, so there it
+// is folded away.
+const operational = (scope: PodScope | PanelScope) => scope === 'cluster' || scope === 'fleet';
+
+function PodLocation({pod}: {pod: Pod}) {
+  const {t} = useI18n();
+  return (
+    <>
+      <dt>{t('Cluster')}</dt>
+      <dd>{pod.cluster}</dd>
+      <dt>{t('Namespace')}</dt>
+      <dd>{pod.namespace}</dd>
+      <dt>{t('Node')}</dt>
+      <dd>{pod.node || '—'}</dd>
+      <dt>{t('IP')}</dt>
+      <dd>{pod.podIP || '—'}</dd>
+    </>
+  );
+}
+
 // PodDrawer is where troubleshooting happens: status, then the log and the
 // events of the pod, without leaving the page.
 function PodDrawer({scope, id, pod, onClose}: {scope: PodScope; id: PublicID; pod: Pod; onClose: () => void}) {
@@ -255,14 +277,7 @@ function PodDrawer({scope, id, pod, onClose}: {scope: PodScope; id: PublicID; po
     >
       <div className="stack">
         <dl className="meta">
-          <dt>{t('Cluster')}</dt>
-          <dd>{pod.cluster}</dd>
-          <dt>{t('Namespace')}</dt>
-          <dd>{pod.namespace}</dd>
-          <dt>{t('Node')}</dt>
-          <dd>{pod.node || '—'}</dd>
-          <dt>{t('IP')}</dt>
-          <dd>{pod.podIP || '—'}</dd>
+          {operational(scope) && <PodLocation pod={pod} />}
           {pod.owner && (
             <>
               <dt>{t('Controlled by')}</dt>
@@ -290,6 +305,14 @@ function PodDrawer({scope, id, pod, onClose}: {scope: PodScope; id: PublicID; po
             {value: 'events', label: t('Events'), content: <PodEvents scope={scope} id={id} pod={pod} />},
           ]}
         />
+        {!operational(scope) && (
+          <details className="disclosure">
+            <summary>{t('Where it runs')}</summary>
+            <dl className="meta">
+              <PodLocation pod={pod} />
+            </dl>
+          </details>
+        )}
       </div>
     </Drawer>
   );
@@ -338,7 +361,7 @@ export function PodsPanel({scope, id = ''}: {scope: PanelScope; id?: PublicID}) 
   return (
     <div className="stack">
       <div className="toolbar">
-        {scope !== 'cluster' && (
+        {(scope === 'fleet' || (scope !== 'cluster' && (clusters.length > 1 || !!url.cluster))) && (
           <Field label={t('Cluster')}>
             <Select value={url.cluster} onChange={(v) => refine({cluster: v})} options={[{value: '', label: t('All')}, ...clusters.map((c) => ({value: c, label: c}))]} />
           </Field>
@@ -351,15 +374,17 @@ export function PodsPanel({scope, id = ''}: {scope: PanelScope; id?: PublicID}) 
         <Field label={t('Status')}>
           <Select value={url.phase} onChange={(v) => refine({phase: v})} options={phases.map((p) => ({value: p.value, label: t(p.label)}))} />
         </Field>
-        <Field label={t('Node')}>
-          <Input
-            value={node}
-            placeholder={t('Any node')}
-            onChange={(e) => setNode(e.target.value)}
-            onBlur={() => refine({node: node.trim()})}
-            onKeyDown={(e) => e.key === 'Enter' && refine({node: node.trim()})}
-          />
-        </Field>
+        {operational(scope) && (
+          <Field label={t('Node')}>
+            <Input
+              value={node}
+              placeholder={t('Any node')}
+              onChange={(e) => setNode(e.target.value)}
+              onBlur={() => refine({node: node.trim()})}
+              onKeyDown={(e) => e.key === 'Enter' && refine({node: node.trim()})}
+            />
+          </Field>
+        )}
       </div>
       <QueryState query={query}>
         {(data) => (
@@ -387,12 +412,16 @@ export function PodsPanel({scope, id = ''}: {scope: PanelScope; id?: PublicID}) 
                         p.name
                       ),
                   },
-                  ...(scope === 'cluster' ? [] : [{key: 'cluster', header: t('Cluster'), render: (p: Pod) => p.cluster}]),
+                  ...(scope === 'fleet' ? [{key: 'cluster', header: t('Cluster'), render: (p: Pod) => p.cluster}] : []),
                   {key: 'status', header: t('Status'), render: (p) => <PodStatus pod={p} />},
                   {key: 'ready', header: t('Ready'), render: (p) => `${p.readyContainers}/${p.containers.length}`},
                   {key: 'restarts', header: t('Restarts'), render: (p) => p.restarts},
-                  {key: 'node', header: t('Node'), render: (p) => p.node || '—'},
-                  {key: 'ip', header: t('IP'), render: (p) => p.podIP || '—'},
+                  ...(operational(scope)
+                    ? [
+                        {key: 'node', header: t('Node'), render: (p: Pod) => p.node || '—'},
+                        {key: 'ip', header: t('IP'), render: (p: Pod) => p.podIP || '—'},
+                      ]
+                    : []),
                   {key: 'age', header: t('Created'), render: (p) => <span title={formatTime(p.createdAt, locale)}>{relativeTime(p.createdAt, locale)}</span>},
                 ]}
               />
@@ -423,7 +452,6 @@ export function PodIssues({id, onOpen}: {id: PublicID; onOpen: (pod: Pod) => voi
         onRowClick={onOpen}
         columns={[
           {key: 'name', header: t('Name'), render: (p) => p.name},
-          {key: 'cluster', header: t('Cluster'), render: (p) => p.cluster},
           {key: 'status', header: t('Status'), render: (p) => <PodStatus pod={p} />},
           {key: 'restarts', header: t('Restarts'), render: (p) => p.restarts},
           {
