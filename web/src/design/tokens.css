@@ -1,5 +1,6 @@
 /*
- * Kumquat design tokens — Fluent 2 with the Kumquat orange brand ramp.
+ * Kumquat design tokens — Fluent 2 structure and density, with the Kumquat
+ * orange brand ramp and green-tinted warm neutrals (from web-demo).
  * Components reference these variables only; no raw colors elsewhere.
  */
 :root {
@@ -7,49 +8,49 @@
   --color-brand-rest: #c2410c;
   --color-brand-hover: #a9360a;
   --color-brand-pressed: #8d2f0a;
-  --color-brand-subtle: #fff4ed;
+  --color-brand-subtle: #fff2e9;
   --color-brand-stroke: #fdba8c;
   --color-on-brand: #ffffff;
 
   /* Neutral foreground */
-  --color-fg-1: #242424;
-  --color-fg-2: #424242;
-  --color-fg-3: #616161;
-  --color-fg-disabled: #bdbdbd;
+  --color-fg-1: #202523;
+  --color-fg-2: #46504a;
+  --color-fg-3: #626a65;
+  --color-fg-disabled: #b4bbb5;
 
   /* Neutral background */
   --color-bg-1: #ffffff;
-  --color-bg-2: #fafafa;
-  --color-bg-3: #f5f5f5;
-  --color-bg-hover: #f5f5f5;
-  --color-bg-pressed: #e0e0e0;
-  --color-bg-selected: #ebebeb;
-  --color-bg-disabled: #f0f0f0;
-  --color-bg-inverted: #292929;
+  --color-bg-2: #f7f8f7;
+  --color-bg-3: #f1f3f1;
+  --color-bg-hover: #f1f3f1;
+  --color-bg-pressed: #e5eae5;
+  --color-bg-selected: #ebeeeb;
+  --color-bg-disabled: #eff1ef;
+  --color-bg-inverted: #24392c;
 
   /* Strokes */
-  --color-stroke-1: #d1d1d1;
-  --color-stroke-2: #e0e0e0;
-  --color-stroke-accessible: #616161;
+  --color-stroke-1: #d5dcd5;
+  --color-stroke-2: #e3e8e3;
+  --color-stroke-accessible: #626a65;
   --color-focus-outer: #000000;
   --color-focus-inner: #ffffff;
 
   /* Status: foreground / background / stroke */
-  --color-success-fg: #0e700e;
-  --color-success-bg: #f1faf1;
-  --color-success-stroke: #9fd89f;
-  --color-warning-fg: #8a3707;
-  --color-warning-bg: #fff9f5;
-  --color-warning-stroke: #fdcfb4;
-  --color-danger-fg: #b10e1c;
-  --color-danger-bg: #fdf3f4;
-  --color-danger-stroke: #eeacb2;
-  --color-info-fg: #0f548c;
-  --color-info-bg: #ebf3fc;
-  --color-info-stroke: #b4d6fa;
-  --color-neutral-fg: #424242;
-  --color-neutral-bg: #f5f5f5;
-  --color-neutral-stroke: #d1d1d1;
+  --color-success-fg: #15734b;
+  --color-success-bg: #eaf6ef;
+  --color-success-stroke: #bcdfca;
+  --color-warning-fg: #925900;
+  --color-warning-bg: #fff5de;
+  --color-warning-stroke: #e9d7b4;
+  --color-danger-fg: #b42332;
+  --color-danger-bg: #fff0f1;
+  --color-danger-stroke: #efcbd0;
+  --color-info-fg: #285ca6;
+  --color-info-bg: #eef4ff;
+  --color-info-stroke: #cfddf3;
+  --color-neutral-fg: #46504a;
+  --color-neutral-bg: #f1f3f1;
+  --color-neutral-stroke: #d5dcd5;
 
   /* Typography */
   --font-base: 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei',
@@ -82,19 +83,19 @@
   --spacing-xxxl: 32px;
   --spacing-section: 48px;
 
-  /* Radius */
+  /* Radius: controls stay tight (4px); menus 8px; cards and dialogs 12px */
   --radius-small: 2px;
   --radius-medium: 4px;
-  --radius-large: 6px;
-  --radius-xlarge: 8px;
+  --radius-large: 8px;
+  --radius-xlarge: 12px;
   --radius-circular: 9999px;
 
   /* Elevation */
-  --shadow-2: 0 0 2px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.14);
-  --shadow-4: 0 0 2px rgba(0, 0, 0, 0.12), 0 2px 4px rgba(0, 0, 0, 0.14);
-  --shadow-8: 0 0 2px rgba(0, 0, 0, 0.12), 0 4px 8px rgba(0, 0, 0, 0.14);
-  --shadow-16: 0 0 2px rgba(0, 0, 0, 0.12), 0 8px 16px rgba(0, 0, 0, 0.14);
-  --shadow-64: 0 0 8px rgba(0, 0, 0, 0.12), 0 32px 64px rgba(0, 0, 0, 0.14);
+  --shadow-2: 0 0 2px rgba(24, 41, 29, 0.10), 0 1px 2px rgba(24, 41, 29, 0.12);
+  --shadow-4: 0 0 2px rgba(24, 41, 29, 0.10), 0 2px 4px rgba(24, 41, 29, 0.12);
+  --shadow-8: 0 0 2px rgba(24, 41, 29, 0.10), 0 4px 8px rgba(24, 41, 29, 0.12);
+  --shadow-16: 0 0 2px rgba(24, 41, 29, 0.10), 0 8px 16px rgba(24, 41, 29, 0.12);
+  --shadow-64: 0 0 8px rgba(24, 41, 29, 0.10), 0 32px 64px rgba(24, 41, 29, 0.12);
 
   /* Sizes */
   --size-control: 32px;
