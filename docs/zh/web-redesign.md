@@ -38,7 +38,7 @@
 | 工作空间 | `Deleting` › `AwaitingAdoption` › `Failed` › `Stale` › `PartiallyFailed` › `Progressing` › `Ready` |
 | 操作 | `pending` › `running`（被 worker 认领） › `retrying` › `succeeded` / `failed` |
 
-- 集群只有“已纳管且心跳正常”才是 `Ready`；来源和连接方式降级为属性。Engine 直接声明的集群显示属性“Engine 内置”。
+- 集群只有“已纳管且心跳正常”才是 `Ready`；集群只显示“类型”（Hub：Kumquat 主动连接；Edge：Agent 回连），不显示注册来源。
 - `reason` 是机器可读的原因码，`message` 是给人看的原因，来自 Engine Conditions、操作错误或删除阻塞原因。
 - 分维度明细（同步状态、连接状态、调度阶段、健康阶段）仍保留在 `syncState` 和 `observed` 中，前端放在主徽章的悬浮卡片里。
 
