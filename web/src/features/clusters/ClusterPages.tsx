@@ -138,7 +138,7 @@ export function ClusterListPage() {
   const [search, setSearch] = useState('');
   const [params, setParams] = useSearchParams();
   const filter = params.get('show') ?? '';
-  // ?register=1, from the workbench, opens the registration right away.
+  // ?register=1, from the dashboard, opens the registration right away.
   const [registering, setRegistering] = useState(params.get('register') === '1');
   return (
     <>

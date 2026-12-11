@@ -1,7 +1,7 @@
 import {useEffect} from 'react';
 
 // Recently opened applications, newest first, kept per browser. The
-// workbench lists them first under "my applications": a developer's own
+// dashboard lists them first under "my applications": a developer's own
 // applications are the ones they open.
 const KEY = 'kumquat_recent_applications';
 const MAX = 12;

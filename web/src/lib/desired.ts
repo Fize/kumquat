@@ -334,7 +334,7 @@ export function quantityValue(value: string | undefined): number {
 }
 
 // NEARLY_FULL is the share of a quota or of allocatable capacity from which
-// the console warns: meters turn amber and the workbench lists it.
+// the console warns: meters turn amber and the dashboard lists it.
 export const NEARLY_FULL = 0.85;
 
 // nearlyFull returns the resources at or above NEARLY_FULL, fullest first.

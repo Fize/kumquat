@@ -11,7 +11,7 @@ import {useScope} from '../../app/scope';
 import {ActionLabel, ResourceStatus} from '../resources/shared';
 import {promotable} from '../applications/ApplicationPages';
 
-// How long a failed operation stays on the workbench; older ones live in
+// How long a failed operation stays on the dashboard; older ones live in
 // the operation log.
 const FAILED_WINDOW = 3 * 24 * 3600 * 1000;
 
@@ -46,9 +46,9 @@ function latestPerResource(ops: Operation[]): Operation[] {
   return [...latest.values()];
 }
 
-// useWorkbench gathers what needs the signed-in user now and what is under
-// way. The workbench lists it; the navigation counts it, so both agree.
-export function useWorkbench() {
+// useDashboard gathers what needs the signed-in user now and what is under
+// way. The dashboard lists it; the navigation counts it, so both agree.
+export function useDashboard() {
   const {t, locale} = useI18n();
   const {user} = useSession();
   const {inScope} = useScope();

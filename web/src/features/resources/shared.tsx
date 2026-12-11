@@ -484,7 +484,7 @@ export function useOwnerTrail(projectId: string | undefined, workspace?: {id: st
   return trail;
 }
 
-// FavoriteButton marks an application the workbench lists first.
+// FavoriteButton marks an application the dashboard lists first.
 export function FavoriteButton({id}: {id: string}) {
   const {t} = useI18n();
   const favorite = useFavoriteApplications().includes(id);

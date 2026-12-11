@@ -1,6 +1,6 @@
 import {useSyncExternalStore} from 'react';
 
-// Applications someone marked as a favorite, kept per browser. The workbench
+// Applications someone marked as a favorite, kept per browser. The dashboard
 // lists them first. A favorite is an explicit choice, so the list only
 // changes when they change it, unlike the recently opened ones.
 const KEY = 'kumquat_favorite_applications';

@@ -5,7 +5,7 @@ import {useSession} from './session';
 import {Login} from './Login';
 import {NotFound, RequirePermission, Shell} from './Shell';
 import {ScopeProvider} from './scope';
-import {WorkbenchPage} from '../features/overview/WorkbenchPage';
+import {DashboardPage} from '../features/overview/DashboardPage';
 import {ApplicationDetailPage, ApplicationListPage} from '../features/applications/ApplicationPages';
 import {ApplicationCreatePage, ApplicationEditPage} from '../features/applications/ApplicationForm';
 import {WorkspaceDetailPage, WorkspaceListPage} from '../features/workspaces/WorkspacePages';
@@ -51,7 +51,7 @@ export function App() {
     <ScopeProvider>
       <Routes>
         <Route element={<Shell />}>
-          <Route index element={<WorkbenchPage />} />
+          <Route index element={<DashboardPage />} />
           <Route element={<RequirePermission resource="application" />}>
             <Route path="applications" element={<ApplicationListPage />} />
             <Route path="applications/:id" element={<ApplicationDetailPage />} />

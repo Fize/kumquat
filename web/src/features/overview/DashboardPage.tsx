@@ -11,7 +11,7 @@ import {Button, Card, DataTable, Empty, Icon, PageHeader, Skeleton, Stat, needsA
 import {useSession} from '../../app/session';
 import {useScope} from '../../app/scope';
 import {ActionLabel, ProjectLink, ResourceStatus, useApplicationColumns} from '../resources/shared';
-import {useWorkbench, type Task} from './tasks';
+import {useDashboard, type Task} from './tasks';
 
 function TaskList({tasks}: {tasks: Task[]}) {
   return (
@@ -34,17 +34,17 @@ function TaskList({tasks}: {tasks: Task[]}) {
   );
 }
 
-// WorkbenchPage is where everyone starts: what needs them now, what is under
+// DashboardPage is where everyone starts: what needs them now, what is under
 // way, and their applications. Platform admins also see the fleet.
-export function WorkbenchPage() {
+export function DashboardPage() {
   const {t, locale} = useI18n();
   const {moduleId, modules} = useScope();
   const navigate = useNavigate();
-  const {tasks, rolling, running, loading, scoped, spaces, allClusters, clusters, apps, canApps, canClusters, canWriteApps, appPath} = useWorkbench();
+  const {tasks, rolling, running, loading, scoped, spaces, allClusters, clusters, apps, canApps, canClusters, canWriteApps, appPath} = useDashboard();
   return (
     <>
       <PageHeader
-        title={t('Workbench')}
+        title={t('Dashboard')}
         description={moduleId ? t('Scope: {module}', {module: moduleLabel(modules, moduleId)}) : t('What needs you now, what is under way, and your applications.')}
         actions={
           canWriteApps && (
@@ -120,7 +120,7 @@ export function WorkbenchPage() {
 }
 
 // projectColumn tells which project an application belongs to; the
-// workbench lists applications across projects.
+// dashboard lists applications across projects.
 const projectColumn = {key: 'project', header: <ProjectHeader />, render: (a: ApplicationResource) => <ProjectLink id={a.projectId} />};
 
 function ProjectHeader() {

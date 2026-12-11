@@ -8,7 +8,7 @@ import {useSession} from './session';
 import {ActivityTray} from './activity';
 import {ScopeSelect} from './scope';
 import {GlobalSearch} from './search';
-import {useWorkbench} from '../features/overview/tasks';
+import {useDashboard} from '../features/overview/tasks';
 import {accessTabs} from '../features/access/AccessLayout';
 
 interface NavEntry {
@@ -63,13 +63,13 @@ function SidebarNav() {
   const {t} = useI18n();
   const {pathname} = useLocation();
   const {sections, access} = useSections();
-  const {tasks, loading} = useWorkbench();
+  const {tasks, loading} = useDashboard();
 
   return (
     <nav className="nav" aria-label={t('Main navigation')}>
       <NavLink to="/" end className="nav__item">
         <Icon name="home" />
-        {t('Workbench')}
+        {t('Dashboard')}
         {!loading && <NavCount count={tasks.length} />}
       </NavLink>
       {sections.map((section) => (
@@ -195,7 +195,7 @@ export function RequirePermission({resource, action = 'read'}: {resource: string
       <div className="empty">
         <span className="empty__title">{t('Access denied')}</span>
         <span>{t('Your role does not permit this page.')}</span>
-        <Link to="/">{t('Back to the workbench')}</Link>
+        <Link to="/">{t('Back to the dashboard')}</Link>
       </div>
     );
   }
@@ -209,8 +209,8 @@ export function NotFound() {
   return (
     <div className="empty">
       <span className="empty__title">{t('Page not found')}</span>
-      <span>{t('Nothing lives at this address. Check the link, or start again from the workbench.')}</span>
-      <Link to="/">{t('Back to the workbench')}</Link>
+      <span>{t('Nothing lives at this address. Check the link, or start again from the dashboard.')}</span>
+      <Link to="/">{t('Back to the dashboard')}</Link>
     </div>
   );
 }
